@@ -9,7 +9,7 @@
  */
 
 import { parsePortSelection } from "@plannotator/shared/port-range";
-import { loadConfig, resolveLocalUrlHostname } from "@plannotator/shared/config";
+import { getAsisEnv, loadConfig, resolveLocalUrlHostname } from "@plannotator/shared/config";
 import { resolveAdvertisedSessionUrl } from "@plannotator/shared/advertised-url";
 
 const DEFAULT_REMOTE_PORT = 19432;
@@ -56,7 +56,7 @@ export class PortInUseError extends Error {
 }
 
 function getRemoteOverride(): boolean | null {
-  const remote = process.env.PLANNOTATOR_REMOTE;
+  const remote = getAsisEnv("REMOTE");
   if (remote === undefined) {
     return null;
   }
@@ -112,7 +112,7 @@ function getServerPortConfiguration(): {
   ports: number[];
   isRange: boolean;
 } {
-  const envPort = process.env.PLANNOTATOR_PORT;
+  const envPort = getAsisEnv("PORT");
   if (envPort) {
     const parsed = parsePortSelection(envPort);
     if (parsed) {
@@ -147,7 +147,8 @@ export async function startBunServerOnAvailablePort<TServer>(
   startServer: (port: number) => TServer,
 ): Promise<TServer> {
   const { ports: configuredPorts, isRange } = getServerPortConfiguration();
-  const fromEnv = Boolean(process.env.PLANNOTATOR_PORT && parsePortSelection(process.env.PLANNOTATOR_PORT));
+  const configuredPort = getAsisEnv("PORT");
+  const fromEnv = Boolean(configuredPort && parsePortSelection(configuredPort));
   const portsToTry = isRange
     ? configuredPorts
     : Array(MAX_FIXED_PORT_RETRIES).fill(configuredPorts[0]);

@@ -104,6 +104,6 @@ export async function listFileBrowserFiles(
  * browser listed every file before the cap existed.
  */
 export function explicitFileBrowserMaxFiles(): number {
-	const value = Number.parseInt(process.env.PLANNOTATOR_FILE_BROWSER_MAX_FILES ?? "", 10);
+	const value = Number.parseInt(process.env.ASIS_FILE_BROWSER_MAX_FILES ?? process.env.PLANNOTATOR_FILE_BROWSER_MAX_FILES ?? "", 10);
 	return Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
 }

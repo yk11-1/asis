@@ -31,7 +31,52 @@ function resolveDataDir(env: Record<string, string>): string {
   return result.stdout.toString().trim();
 }
 
+function resolveUnusedDataDir(env: Record<string, string>): string | null {
+  const script = `console.log(JSON.stringify(require(${JSON.stringify(MODULE_PATH)}).getUnusedPlannotatorDataDir()));`;
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "-e", script],
+    env: { PATH: process.env.PATH ?? "", HOME: fakeHome, ...env },
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`unused data dir subprocess failed: ${result.stderr.toString()}`);
+  }
+  return JSON.parse(result.stdout.toString().trim()) as string | null;
+}
+
 describe("getPlannotatorDataDir", () => {
+  test("ASIS_DATA_DIR wins over PLANNOTATOR_DATA_DIR, legacy directory, and XDG_DATA_HOME", () => {
+    mkdirSync(join(fakeHome, ".plannotator"));
+    const xdg = join(fakeHome, "xdg-data");
+    mkdirSync(join(xdg, "plannotator"), { recursive: true });
+
+    const dir = resolveDataDir({
+      ASIS_DATA_DIR: join(fakeHome, "asis-data"),
+      PLANNOTATOR_DATA_DIR: join(fakeHome, "plannotator-data"),
+      XDG_DATA_HOME: xdg,
+    });
+
+    expect(dir).toBe(join(fakeHome, "asis-data"));
+    expect(resolveUnusedDataDir({
+      ASIS_DATA_DIR: join(fakeHome, "asis-data"),
+      XDG_DATA_HOME: xdg,
+    })).toBeNull();
+  });
+
+  test("blank ASIS_DATA_DIR falls back to PLANNOTATOR_DATA_DIR", () => {
+    const dir = resolveDataDir({
+      ASIS_DATA_DIR: "   ",
+      PLANNOTATOR_DATA_DIR: join(fakeHome, "plannotator-data"),
+    });
+
+    expect(dir).toBe(join(fakeHome, "plannotator-data"));
+  });
+
+  test("ASIS_DATA_DIR expands a leading ~", () => {
+    const dir = resolveDataDir({ ASIS_DATA_DIR: "~/asis-relocated" });
+
+    expect(dir).toBe(join(fakeHome, "asis-relocated"));
+  });
+
   test("PLANNOTATOR_DATA_DIR wins over the legacy directory and XDG_DATA_HOME", () => {
     mkdirSync(join(fakeHome, ".plannotator"));
 

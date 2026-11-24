@@ -27,6 +27,8 @@ describe("resolveBrowserIntent", () => {
     [{ PLANNOTATOR_BROWSER: "  NONE  " }, "NONE"], // no-browser-guard: sentinel under test
     [{ PLANNOTATOR_BROWSER: "Off" }, "Off"],
     [{ PLANNOTATOR_BROWSER: "none", BROWSER: "/usr/bin/firefox" }, "none"], // no-browser-guard: sentinel under test
+    [{ ASIS_BROWSER: "none", PLANNOTATOR_BROWSER: "firefox", BROWSER: "/usr/bin/firefox" }, "none"], // no-browser-guard: sentinel under test
+    [{ ASIS_BROWSER: "  Off  ", PLANNOTATOR_BROWSER: "Google Chrome" }, "Off"],
   ];
   test.each(none)("%p opens nothing", (env, value) => {
     expect(resolveBrowserIntent(env)).toEqual({ kind: "none", value });
@@ -59,6 +61,9 @@ describe("resolveBrowserIntent", () => {
     [{ PLANNOTATOR_BROWSER: "Google Chrome" }, { kind: "explicit", browser: "Google Chrome", source: "PLANNOTATOR_BROWSER" }],
     [{ PLANNOTATOR_BROWSER: "/usr/bin/true" }, { kind: "explicit", browser: "/usr/bin/true", source: "PLANNOTATOR_BROWSER" }],
     [{ PLANNOTATOR_BROWSER: "open-in-vscode", BROWSER: "firefox" }, { kind: "explicit", browser: "open-in-vscode", source: "PLANNOTATOR_BROWSER" }],
+    [{ ASIS_BROWSER: "custom-browser", PLANNOTATOR_BROWSER: "Google Chrome", BROWSER: "firefox" }, { kind: "explicit", browser: "custom-browser", source: "ASIS_BROWSER" }],
+    [{ ASIS_BROWSER: "custom-browser", PLANNOTATOR_BROWSER: "none" }, { kind: "explicit", browser: "custom-browser", source: "ASIS_BROWSER" }], // no-browser-guard: sentinel under test
+    [{ ASIS_BROWSER: "   ", PLANNOTATOR_BROWSER: "Google Chrome" }, { kind: "explicit", browser: "Google Chrome", source: "PLANNOTATOR_BROWSER" }],
     [{ BROWSER: "firefox" }, { kind: "explicit", browser: "firefox", source: "BROWSER" }],
     // BROWSER keeps #756's six values only: anything else is a command.
     [{ BROWSER: "off" }, { kind: "explicit", browser: "off", source: "BROWSER" }],

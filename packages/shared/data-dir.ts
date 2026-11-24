@@ -49,21 +49,25 @@ import { homedir } from "os";
 import { isAbsolute, join, resolve } from "path";
 
 /**
- * Resolve the Plannotator data directory.
+ * Resolve the Plannotator/asis data directory.
  *
- * If PLANNOTATOR_DATA_DIR is set and non-empty, the value is used
- * as the base directory. Leading ~ is expanded to the user's home
- * directory.
+ * If ASIS_DATA_DIR or PLANNOTATOR_DATA_DIR is set and non-empty (`ASIS_DATA_DIR`
+ * takes precedence), the value is used as the base directory. Leading ~ is
+ * expanded to the user's home directory.
  *
  * Otherwise, ~/.plannotator is used when it exists (unless it is a stray
  * folder, see getDefaultPlannotatorDataDir); failing that,
  * $XDG_DATA_HOME/plannotator when XDG_DATA_HOME holds an absolute
  * path; failing that, ~/.plannotator.
  */
+function getEnvDataDir(): string | undefined {
+  return process.env.ASIS_DATA_DIR?.trim() || process.env.PLANNOTATOR_DATA_DIR?.trim() || undefined;
+}
+
 export function getPlannotatorDataDir(): string {
   const home = homedir();
 
-  const envDir = process.env.PLANNOTATOR_DATA_DIR?.trim();
+  const envDir = getEnvDataDir();
   if (envDir) {
     // Expand ~ to home directory
     if (envDir === "~") return home;
@@ -131,13 +135,13 @@ export function getDefaultPlannotatorDataDir(home: string = homedir()): string {
 }
 
 /**
- * When PLANNOTATOR_DATA_DIR is unset and both ~/.plannotator and
- * $XDG_DATA_HOME/plannotator exist: the one `getDefaultPlannotatorDataDir`
+ * When ASIS_DATA_DIR and PLANNOTATOR_DATA_DIR are unset and both ~/.plannotator
+ * and $XDG_DATA_HOME/plannotator exist: the one `getDefaultPlannotatorDataDir`
  * did not pick. Null otherwise. `plannotator data-dir` names it on stderr, so
  * a person whose files are split between the two can see why.
  */
 export function getUnusedPlannotatorDataDir(home: string = homedir()): string | null {
-  if (process.env.PLANNOTATOR_DATA_DIR?.trim()) return null;
+  if (getEnvDataDir()) return null;
   const legacyDir = join(home, ".plannotator");
   const xdgDir = xdgPlannotatorDataDir();
   if (!xdgDir || !existsSync(legacyDir) || !existsSync(xdgDir)) return null;

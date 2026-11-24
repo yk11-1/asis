@@ -67,7 +67,7 @@ export interface RequestHostGuard {
  */
 export function createRequestHostGuard(options: { localOnly?: boolean } = {}): RequestHostGuard {
   const remote = options.localOnly ? false : isRemoteSession();
-  const allowed = parseAllowedHosts(process.env[ALLOWED_HOSTS_ENV]);
+  const allowed = parseAllowedHosts(process.env.ASIS_ALLOWED_HOSTS ?? process.env[ALLOWED_HOSTS_ENV]);
   // A browser IDE's port proxy (code-server, Coder) forwards its own Host.
   const portHostPatterns = forwardedPortHostPatterns(process.env.VSCODE_PROXY_URI);
   // Remote-mode names are resolved on the first request that needs them, so

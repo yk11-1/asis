@@ -83,11 +83,11 @@ export function getAgentTerminalManagedRuntimeDir(
 }
 
 export function isAgentTerminalRemoteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isTruthy(env.PLANNOTATOR_AGENT_TERMINAL_REMOTE);
+  return isTruthy(env.ASIS_AGENT_TERMINAL_REMOTE ?? env.PLANNOTATOR_AGENT_TERMINAL_REMOTE);
 }
 
 export function shouldSkipAgentTerminalRuntimeInstall(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isTruthy(env.PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL);
+  return isTruthy(env.ASIS_SKIP_AGENT_TERMINAL_INSTALL ?? env.PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL);
 }
 
 export async function resolveAgentTerminalRuntime(): Promise<ResolvedAgentTerminalRuntime | UnresolvedAgentTerminalRuntime> {

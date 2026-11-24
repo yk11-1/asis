@@ -351,7 +351,7 @@ export async function handleServerReady(
   port: number,
   options: ServerReadyOptions = {},
 ): Promise<void> {
-  const readyFile = options.readyFile ?? process.env.PLANNOTATOR_READY_FILE;
+  const readyFile = options.readyFile ?? process.env.ASIS_READY_FILE ?? process.env.PLANNOTATOR_READY_FILE;
   if (readyFile) {
     try {
       writeServerReadyMetadata(readyFile, {
@@ -390,7 +390,7 @@ export async function handleServerReady(
     }
   }
 
-  const skipBrowserOpen = options.skipBrowserOpen ?? process.env.PLANNOTATOR_SKIP_BROWSER_OPEN === "1";
+  const skipBrowserOpen = options.skipBrowserOpen ?? (process.env.ASIS_SKIP_BROWSER_OPEN ?? process.env.PLANNOTATOR_SKIP_BROWSER_OPEN) === "1";
   // PLANNOTATOR_BROWSER=none (or --browser none): open nothing, anywhere, and
   // say so under the URL instead of reporting a failed launch. A host that
   // opens the browser itself (skipBrowserOpen) has nothing to explain.

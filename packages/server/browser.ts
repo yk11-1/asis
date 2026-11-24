@@ -177,9 +177,9 @@ async function openGlimpse(url: string): Promise<boolean> {
 
   const args = [
     "--width",
-    String(Number(process.env.PLANNOTATOR_GLIMPSE_WIDTH || 1280)),
+    String(Number(process.env.ASIS_GLIMPSE_WIDTH || process.env.PLANNOTATOR_GLIMPSE_WIDTH || 1280)),
     "--height",
-    String(Number(process.env.PLANNOTATOR_GLIMPSE_HEIGHT || 900)),
+    String(Number(process.env.ASIS_GLIMPSE_HEIGHT || process.env.PLANNOTATOR_GLIMPSE_HEIGHT || 900)),
     "--title",
     "Plannotator",
     "--open-links",
@@ -294,6 +294,17 @@ const DETACHED_IPC_TIMEOUT_MS = 2_000;
  * Answers `opened`, `none` (a "none" PLANNOTATOR_BROWSER), `remote` (remote,
  * nothing could open it here) or `failed`.
  */
+type CustomBrowser = { browser: string; source: "ASIS_BROWSER" | "PLANNOTATOR_BROWSER" };
+
+function customBrowserFromIntent(
+  intent: ReturnType<typeof resolveBrowserIntent>,
+): CustomBrowser | undefined {
+  if (intent.kind === "explicit" && (intent.source === "ASIS_BROWSER" || intent.source === "PLANNOTATOR_BROWSER")) {
+    return { browser: intent.browser, source: intent.source };
+  }
+  return undefined;
+}
+
 export async function openBrowserDetached(
   url: string,
   options: { isRemote?: boolean } = {},
@@ -307,9 +318,8 @@ export async function openBrowserDetached(
     return (await tryVscodeIpc(url, { timeoutMs: DETACHED_IPC_TIMEOUT_MS })) ? "opened" : "remote";
   }
   const browser = intent.kind === "explicit" ? intent.browser : undefined;
-  const plannotatorBrowser = intent.kind === "explicit" && intent.source === "PLANNOTATOR_BROWSER"
-    ? intent.browser
-    : undefined;
+  const customBrowser = customBrowserFromIntent(intent);
+  const plannotatorBrowser = customBrowser?.browser;
   const argv = await browserLaunchArgv(url, browser, plannotatorBrowser);
   const started = await new Promise<string | null>((resolve) => {
     try {
@@ -329,8 +339,8 @@ export async function openBrowserDetached(
     }
   });
   if (started === null) return "opened";
-  if (plannotatorBrowser) {
-    process.stderr.write(`Plannotator: could not launch PLANNOTATOR_BROWSER="${plannotatorBrowser}": ${started}\n`);
+  if (customBrowser) {
+    process.stderr.write(`Plannotator: could not launch ${customBrowser.source}="${customBrowser.browser}": ${started}\n`);
   }
   return (await tryVscodeIpc(url, { timeoutMs: DETACHED_IPC_TIMEOUT_MS })) ? "opened" : "failed";
 }
@@ -344,9 +354,8 @@ export async function openBrowser(
     process.stderr.write(`  ${browserNoneReason(intent)}\n`);
     return false;
   }
-  const plannotatorBrowser = intent.kind === "explicit" && intent.source === "PLANNOTATOR_BROWSER"
-    ? intent.browser
-    : undefined;
+  const customBrowser = customBrowserFromIntent(intent);
+  const plannotatorBrowser = customBrowser?.browser;
   try {
     const browser = intent.kind === "explicit" ? intent.browser : undefined;
     const isRemote = options?.isRemote ?? false;
@@ -370,10 +379,10 @@ export async function openBrowser(
   } catch (error) {
     // An explicitly configured browser that fails is otherwise invisible:
     // warn before falling back to the VS Code IPC registry (#1472).
-    if (plannotatorBrowser) {
+    if (customBrowser) {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(
-        `Plannotator: could not launch PLANNOTATOR_BROWSER="${plannotatorBrowser}": ${message}\n`,
+        `Plannotator: could not launch ${customBrowser.source}="${customBrowser.browser}": ${message}\n`,
       );
     }
     // Shell-based open failed — try VS Code IPC registry as fallback

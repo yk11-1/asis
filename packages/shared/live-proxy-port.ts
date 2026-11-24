@@ -2,7 +2,7 @@ import { parsePortSelection, type ParsedPortSelection } from "./port-range";
 
 /** Live proxies never inherit the editor's remote-mode port or bind address. */
 export function getLiveProxyPortSelection(): ParsedPortSelection {
-  const value = process.env.PLANNOTATOR_LIVE_PORT;
+  const value = process.env.ASIS_LIVE_PORT ?? process.env.PLANNOTATOR_LIVE_PORT;
   if (value) {
     const parsed = parsePortSelection(value);
     if (parsed) return parsed;

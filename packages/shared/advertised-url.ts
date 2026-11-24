@@ -1,4 +1,4 @@
-import { loadConfig, resolvePublicUrl, resolveUrlHost } from "./config";
+import { getAsisEnv, loadConfig, resolvePublicUrl, resolveUrlHost } from "./config";
 import { parsePortSelection } from "./port-range";
 import { isAutoUrlHost, resolveAutoHostCached } from "./tailscale";
 import { isLocalhostHostname } from "./loopback-host";
@@ -15,7 +15,7 @@ function localhostUrl(port: number): string {
 
 /** The public origin fronts one port: the fixed port or a range's first. PLANNOTATOR_PORT=0 (random) never matches. */
 function publicUrlAppliesToPort(port: number): boolean {
-  const configured = process.env.PLANNOTATOR_PORT;
+  const configured = getAsisEnv("PORT");
   if (!configured) {
     return true;
   }

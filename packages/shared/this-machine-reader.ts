@@ -49,7 +49,7 @@ export function isLoopbackPeerAddress(address: string | null | undefined): boole
 export function isThisMachineReader(remote: boolean, headers: Headers): boolean {
 	if (remote) return false;
 	if (process.env.CODESPACES?.trim().toLowerCase() === "true") return false;
-	if (process.env[ALLOWED_HOSTS_ENV]?.trim()) return false;
+	if ((process.env.ASIS_ALLOWED_HOSTS ?? process.env[ALLOWED_HOSTS_ENV])?.trim()) return false;
 	if (!isLocalHostName(headers.get("host"))) return false;
 	if (headers.has("x-forwarded-host") && !isLocalHostName(headers.get("x-forwarded-host"))) return false;
 	if (headers.has("forwarded") || headers.has("x-real-ip")) return false;

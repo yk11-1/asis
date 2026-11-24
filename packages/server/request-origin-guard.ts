@@ -35,7 +35,7 @@ export function isSameOriginRequest(req: Request): boolean {
   const site = req.headers.get("sec-fetch-site");
   const host = req.headers.get("host") ?? new URL(req.url).host;
   if (isSameOriginOrNoOrigin(origin, host, site)) return true;
-  return isOriginNamedInAllowedHosts(origin, site, parseAllowedHosts(process.env[ALLOWED_HOSTS_ENV]));
+  return isOriginNamedInAllowedHosts(origin, site, parseAllowedHosts(process.env.ASIS_ALLOWED_HOSTS ?? process.env[ALLOWED_HOSTS_ENV]));
 }
 
 /** A 403 response when a state-changing request came from another site, else null. */

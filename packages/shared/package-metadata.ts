@@ -403,8 +403,8 @@ export async function lookupPackages(
 ): Promise<PackageLookupResult> {
   const env = deps.env ?? {};
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const registry = baseUrl(env.PLANNOTATOR_PACKAGE_REGISTRY_URL, NPM_REGISTRY);
-  const api = baseUrl(env.PLANNOTATOR_PACKAGE_DOWNLOADS_URL, NPM_API);
+  const registry = baseUrl(env.ASIS_PACKAGE_REGISTRY_URL ?? env.PLANNOTATOR_PACKAGE_REGISTRY_URL, NPM_REGISTRY);
+  const api = baseUrl(env.ASIS_PACKAGE_DOWNLOADS_URL ?? env.PLANNOTATOR_PACKAGE_DOWNLOADS_URL, NPM_API);
   const results: PackageMetadata[] = requests.map((r) => ({ name: r.name, version: r.version, status: "ok" }));
   let offline = false;
   let failure: string | undefined;

@@ -36,7 +36,7 @@ export function normalizeSpacesUrl(input: string): string | null {
 
 /** The Spaces origin. An empty or unusable value falls back to the next one, never breaking a launch. */
 export function resolveSpacesUrl(config: PlannotatorConfig = loadConfig({ quiet: true }), env: NodeJS.ProcessEnv = process.env): string {
-  for (const raw of [env.PLANNOTATOR_SPACES_URL, config.spacesUrl]) {
+  for (const raw of [env.ASIS_SPACES_URL, env.PLANNOTATOR_SPACES_URL, config.spacesUrl]) {
     if (typeof raw !== "string" || raw.trim() === "") continue;
     const normalized = normalizeSpacesUrl(raw);
     if (normalized) return normalized;

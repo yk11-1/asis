@@ -22,7 +22,7 @@ import { codexAskAiConfigArgs, readCodexConfigTexts } from "@plannotator/ai/prov
 // Debug log — only active when PLANNOTATOR_DEBUG is set
 // ---------------------------------------------------------------------------
 
-const DEBUG_ENABLED = !!process.env.PLANNOTATOR_DEBUG;
+const DEBUG_ENABLED = !!(process.env.ASIS_DEBUG ?? process.env.PLANNOTATOR_DEBUG);
 
 async function debugLog(label: string, data?: unknown): Promise<void> {
   if (!DEBUG_ENABLED) return;

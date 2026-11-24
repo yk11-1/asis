@@ -30,9 +30,9 @@ export const INBOX_DEBUG_BODY_BYTES = 256 * 1024;
 /** The most records in one body: the window's batch, and past it a refusal, so one request cannot hold up the Inbox. */
 export const INBOX_DEBUG_BATCH_RECORDS = 500;
 
-/** On with `PLANNOTATOR_INBOX_DEBUG=1`, or the config-only `inboxDebug: true`. Read at start. */
+/** On with `ASIS_INBOX_DEBUG=1` or `PLANNOTATOR_INBOX_DEBUG=1`, or the config-only `inboxDebug: true`. Read at start. */
 export function resolveInboxDebug(config: { inboxDebug?: unknown }, env: Record<string, string | undefined>): boolean {
-  return env.PLANNOTATOR_INBOX_DEBUG === "1" || config.inboxDebug === true;
+  return (env.ASIS_INBOX_DEBUG ?? env.PLANNOTATOR_INBOX_DEBUG) === "1" || config.inboxDebug === true;
 }
 
 const ROUTE_WORDS = new Set(

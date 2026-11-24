@@ -38,7 +38,7 @@ export type CfAccessResolution =
   | { on: true; configured: true; settings: null; error: string };
 
 export function parseCfAccessEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env[CF_ACCESS_ENV]?.trim().toLowerCase();
+  const v = (env.ASIS_INBOX_CF_ACCESS ?? env[CF_ACCESS_ENV])?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;

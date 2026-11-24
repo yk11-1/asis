@@ -308,7 +308,7 @@ export async function resolveCallFlowRuntime(): Promise<CallFlowRuntimeResolutio
   const nodeCheck = await checkCallFlowNode(nodePath);
   if (!nodeCheck.ok) return { ok: false, reason: "node-version", message: nodeCheck.message };
 
-  const override = process.env.PLANNOTATOR_CALLDIFF_PATH?.trim();
+  const override = (process.env.ASIS_CALLDIFF_PATH ?? process.env.PLANNOTATOR_CALLDIFF_PATH)?.trim();
   if (override && !isAbsolute(override)) {
     return {
       ok: false,
@@ -1394,7 +1394,7 @@ export class CallFlowService {
     const usage = getCallFlowPatchLanguageUsage(input?.rawPatch ?? "");
     const required = new Map(usage.map(({ language, files }) => [language.id, files.length]));
     if (!enabled) {
-      const managed = !process.env.PLANNOTATOR_CALLDIFF_PATH;
+      const managed = !(process.env.ASIS_CALLDIFF_PATH ?? process.env.PLANNOTATOR_CALLDIFF_PATH);
       const consentIds = [
         CALL_FLOW_CORE_LANGUAGE_ID,
         ...usage.filter(({ language }) => language.kind === "pack").map(({ language }) => language.id),
@@ -1417,7 +1417,7 @@ export class CallFlowService {
       };
     }
     const resolved = await this.resolveRuntimeCached();
-    const managedInstallState = !process.env.PLANNOTATOR_CALLDIFF_PATH && [
+    const managedInstallState = !(process.env.ASIS_CALLDIFF_PATH ?? process.env.PLANNOTATOR_CALLDIFF_PATH) && [
       "node-unavailable",
       "node-version",
       "runtime-unavailable",

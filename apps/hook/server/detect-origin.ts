@@ -44,7 +44,7 @@ import { inboxHostSessionFromEnv } from "./inbox-mcp-shim";
  * packages/core/agents.ts (see header comment there).
  */
 export function detectOrigin(env: Record<string, string | undefined>): Origin {
-  const originOverride = env.PLANNOTATOR_ORIGIN as Origin | undefined;
+  const originOverride = (env.ASIS_ORIGIN?.trim() || env.PLANNOTATOR_ORIGIN?.trim()) as Origin | undefined;
   return (originOverride && originOverride in AGENT_CONFIG) ? originOverride :
     env.CODEX_THREAD_ID ? "codex" :
     env.COPILOT_CLI ? "copilot-cli" :

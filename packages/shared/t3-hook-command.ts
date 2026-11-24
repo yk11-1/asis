@@ -37,11 +37,22 @@ export function isAgentSdkEntrypoint(value: string | undefined): boolean {
     && T3_ENTRYPOINT_PATTERNS.some((pattern) => pattern.endsWith("*") ? value.startsWith(pattern.slice(0, -1)) : value === pattern);
 }
 
+const T3_HOOK_EXECUTABLES = new Set(["asis", "plannotator"]);
+const T3_HOOK_BINARY_NAMES = new Set(["asis", "asis.exe", "plannotator", "plannotator.exe"]);
+
+/** Whether `executable` names an `asis` or `plannotator` hook binary (bare or absolute path). */
+function isSupportedT3HookExecutable(executable: string): boolean {
+  if (T3_HOOK_EXECUTABLES.has(executable)) return true;
+  if (!isAbsolute(executable)) return false;
+  return T3_HOOK_BINARY_NAMES.has(basename(executable).toLowerCase());
+}
+
 /**
  * The executable a T3 hook command runs, or undefined when the command is not
  * one. Accepts the gated form `t3HookCommand` writes, the SDK-only gate and
  * the ungated form earlier builds of this integration wrote, so reinstall and
- * uninstall clean up any of them.
+ * uninstall clean up any of them. Supports both `asis` and `plannotator`
+ * binaries and `ASIS_DATA_DIR=` / `PLANNOTATOR_DATA_DIR=` prefixes.
  */
 export function parseT3HookCommand(command: string): { executable: string } | undefined {
   let inner = command.trim();
@@ -49,9 +60,8 @@ export function parseT3HookCommand(command: string): { executable: string } | un
   if (gate) inner = inner.slice(gate.length, -T3_HOOK_GATE_CLOSE.length);
   const words = simpleShellCommandWords(inner);
   if (!words) return;
-  if (words[0]?.startsWith("PLANNOTATOR_DATA_DIR=")) words.shift();
+  if (words[0]?.startsWith("ASIS_DATA_DIR=") || words[0]?.startsWith("PLANNOTATOR_DATA_DIR=")) words.shift();
   if (words.length !== 2 || words[1] !== "t3-hook") return;
   const executable = words[0]!;
-  const name = basename(executable);
-  if (executable === "plannotator" || (isAbsolute(executable) && (name === "plannotator" || name === "plannotator.exe"))) return { executable };
+  if (isSupportedT3HookExecutable(executable)) return { executable };
 }

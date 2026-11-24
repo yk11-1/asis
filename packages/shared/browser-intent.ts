@@ -35,23 +35,28 @@ export function isNoOpBrowserSentinel(value: string | undefined): boolean {
 }
 
 export type BrowserIntent =
-  /** Open nothing. `value` is what PLANNOTATOR_BROWSER held, trimmed. */
+  /** Open nothing. `value` is what ASIS_BROWSER / PLANNOTATOR_BROWSER held, trimmed. */
   | { kind: "none"; value: string }
   /** Run the default chain: IPC (remote), Glimpse (local), the system opener. */
   | { kind: "default" }
   /** Launch this handler. `source` names the variable it came from. */
-  | { kind: "explicit"; browser: string; source: "PLANNOTATOR_BROWSER" | "BROWSER" };
+  | { kind: "explicit"; browser: string; source: "ASIS_BROWSER" | "PLANNOTATOR_BROWSER" | "BROWSER" };
 
 /** Decide from the environment what opening a browser should do. */
 export function resolveBrowserIntent(
   env: Record<string, string | undefined> = process.env,
 ): BrowserIntent {
-  const plannotatorBrowser = env.PLANNOTATOR_BROWSER;
-  if (plannotatorBrowser && plannotatorBrowser.trim()) {
-    if (isBrowserNoneValue(plannotatorBrowser)) {
-      return { kind: "none", value: plannotatorBrowser.trim() };
+  const customSource = env.ASIS_BROWSER?.trim()
+    ? ("ASIS_BROWSER" as const)
+    : env.PLANNOTATOR_BROWSER?.trim()
+      ? ("PLANNOTATOR_BROWSER" as const)
+      : undefined;
+  if (customSource) {
+    const customBrowser = env[customSource]!;
+    if (isBrowserNoneValue(customBrowser)) {
+      return { kind: "none", value: customBrowser.trim() };
     }
-    return { kind: "explicit", browser: plannotatorBrowser, source: "PLANNOTATOR_BROWSER" };
+    return { kind: "explicit", browser: customBrowser, source: customSource };
   }
   const browser = env.BROWSER;
   if (browser && browser.trim() && !isNoOpBrowserSentinel(browser)) {

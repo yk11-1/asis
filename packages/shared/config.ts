@@ -1034,9 +1034,20 @@ export function parsePackageChangesConfig(value: unknown): PlannotatorConfig["pa
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+/**
+ * Read an environment variable using `ASIS_<suffix>` first, falling back to
+ * `PLANNOTATOR_<suffix>` for backward compatibility.
+ */
+export function getAsisEnv(
+  suffix: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string | undefined {
+  return env[`ASIS_${suffix}`] ?? env[`PLANNOTATOR_${suffix}`];
+}
+
 /** PLANNOTATOR_PACKAGE_LOOKUP: `0` / `false` / `off` / `disabled` is a hard off; anything else decides nothing. */
 export function parsePackageLookupEnv(env: NodeJS.ProcessEnv = process.env): false | undefined {
-  const v = env.PLANNOTATOR_PACKAGE_LOOKUP?.trim().toLowerCase();
+  const v = getAsisEnv("PACKAGE_LOOKUP", env)?.trim().toLowerCase();
   return v === "0" || v === "false" || v === "off" || v === "disabled" ? false : undefined;
 }
 
@@ -2020,7 +2031,7 @@ function parseConfigBoolean(value: unknown): boolean | undefined {
  *   PLANNOTATOR_GLIMPSE env var  →  config.glimpse  →  default true
  */
 export function resolveUseGlimpse(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_GLIMPSE;
+  const envVal = getAsisEnv("GLIMPSE");
   if (envVal !== undefined) {
     return envVal === "1" || envVal.toLowerCase() === "true";
   }
@@ -2040,7 +2051,7 @@ export function resolveUseGlimpse(config: PlannotatorConfig): boolean {
  *   PLANNOTATOR_ANNOTATE_HISTORY env var  →  config.annotateHistory  →  default true
  */
 export function resolveAnnotateHistory(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_ANNOTATE_HISTORY;
+  const envVal = getAsisEnv("ANNOTATE_HISTORY");
   if (envVal !== undefined) {
     return envVal === "1" || envVal.toLowerCase() === "true";
   }
@@ -2059,7 +2070,7 @@ export function resolveAnnotateHistory(config: PlannotatorConfig): boolean {
  * without touching the first. Annotate surfaces honor both.
  */
 export function resolveFeedbackHistory(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_FEEDBACK_HISTORY;
+  const envVal = getAsisEnv("FEEDBACK_HISTORY");
   if (envVal !== undefined) {
     return envVal === "1" || envVal.toLowerCase() === "true";
   }
@@ -2073,7 +2084,7 @@ export function resolveFeedbackHistory(config: PlannotatorConfig): boolean {
  *   PLANNOTATOR_GUIDE_HISTORY env var  →  config.guideHistory  →  default true
  */
 export function resolveGuideHistory(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_GUIDE_HISTORY;
+  const envVal = getAsisEnv("GUIDE_HISTORY");
   if (envVal !== undefined) {
     return envVal === "1" || envVal.toLowerCase() === "true";
   }
@@ -2094,7 +2105,7 @@ export function resolveReviewProgress(
   config: PlannotatorConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const v = env.PLANNOTATOR_REVIEW_PROGRESS?.trim().toLowerCase();
+  const v = getAsisEnv("REVIEW_PROGRESS", env)?.trim().toLowerCase();
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   if (v === "1" || v === "true" || v === "on") return true;
   return coerceConfigBoolean(config.reviewProgress, true);
@@ -2165,7 +2176,7 @@ export function parseTelemetryEnvOff(env: NodeJS.ProcessEnv = process.env): Tele
 
 /** The PLANNOTATOR_UPDATE_CHECK override, or undefined when it does not decide. */
 export function parseUpdateCheckEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_UPDATE_CHECK?.trim().toLowerCase();
+  const v = getAsisEnv("UPDATE_CHECK", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2186,7 +2197,7 @@ export function resolveClaudeCodeMod(
   config: PlannotatorConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const v = env.PLANNOTATOR_CLAUDE_MOD?.trim().toLowerCase();
+  const v = getAsisEnv("CLAUDE_MOD", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return coerceConfigBoolean(config.claudeCodeMod, true);
@@ -2237,7 +2248,7 @@ export function agentToolHostOf(host: string | null | undefined): AgentToolHost 
 
 /** The PLANNOTATOR_AGENT_TOOL override, or undefined when it does not decide. */
 export function parseAgentToolEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_AGENT_TOOL?.trim().toLowerCase();
+  const v = getAsisEnv("AGENT_TOOL", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2262,7 +2273,7 @@ export const AUTO_RELOAD_DEFAULT = true;
  * empty or unrecognized value counts as unset.
  */
 export function resolveAutoReload(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env.PLANNOTATOR_AUTO_RELOAD?.trim().toLowerCase();
+  const v = getAsisEnv("AUTO_RELOAD", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return parseConfigBoolean(config.autoReload) ?? AUTO_RELOAD_DEFAULT;
@@ -2291,7 +2302,7 @@ export function resolveAgentTool(
 
 /** The PLANNOTATOR_PLAN_REVIEW override, or undefined when it does not decide. */
 export function parsePlanReviewEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_PLAN_REVIEW?.trim().toLowerCase();
+  const v = getAsisEnv("PLAN_REVIEW", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2345,7 +2356,7 @@ export const INBOX_REMINDER_HOSTS: readonly InboxToolHost[] = ["claude-code", "p
 
 /** The PLANNOTATOR_INBOX_TOOL override, or undefined when it does not decide. */
 export function parseInboxToolEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_INBOX_TOOL?.trim().toLowerCase();
+  const v = getAsisEnv("INBOX_TOOL", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2453,7 +2464,7 @@ export function resolveInboxPhones(
   config: PlannotatorConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const v = env.PLANNOTATOR_INBOX_PHONES?.trim().toLowerCase();
+  const v = getAsisEnv("INBOX_PHONES", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return coerceConfigBoolean(config.inboxPhones, false);
@@ -2478,7 +2489,7 @@ export type ExperimentalFeature = keyof typeof EXPERIMENTAL_FEATURES;
  * names are trimmed and compared case-insensitively, and unknown names are ignored.
  */
 export function parseExperimentalEnv(name: ExperimentalFeature, env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const raw = env.PLANNOTATOR_EXPERIMENTAL;
+  const raw = getAsisEnv("EXPERIMENTAL", env);
   if (!raw) return undefined;
   let decided: boolean | undefined;
   for (const part of raw.split(",")) {
@@ -2509,7 +2520,7 @@ export function resolveExperimental(
 
 /** The PLANNOTATOR_INBOX_TAILSCALE override, or undefined when it does not decide. */
 export function parseInboxTailscaleEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_INBOX_TAILSCALE?.trim().toLowerCase();
+  const v = getAsisEnv("INBOX_TAILSCALE", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2561,7 +2572,7 @@ export function resolveSessionTailscale(
   flag = false,
 ): { on: boolean; source: SessionTailscaleSource } {
   if (flag) return { on: true, source: "flag" };
-  const v = env.PLANNOTATOR_TAILSCALE?.trim().toLowerCase();
+  const v = getAsisEnv("TAILSCALE", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return { on: true, source: "env" };
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return { on: false, source: "env" };
   const fromConfig = parseConfigBoolean(config.tailscale);
@@ -2614,7 +2625,7 @@ export function agentToolSaveFailed(toSave: { agentTool?: unknown }): boolean {
 
 /** The PLANNOTATOR_AUTO_UPDATE override, or undefined when it does not decide. */
 export function parseAutoUpdateEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
-  const v = env.PLANNOTATOR_AUTO_UPDATE?.trim().toLowerCase();
+  const v = getAsisEnv("AUTO_UPDATE", env)?.trim().toLowerCase();
   if (v === "1" || v === "true" || v === "on") return true;
   if (v === "0" || v === "false" || v === "off" || v === "disabled") return false;
   return undefined;
@@ -2625,7 +2636,7 @@ export function resolveUseJina(cliNoJina: boolean, config: PlannotatorConfig): b
   if (cliNoJina) return false;
 
   // Environment variable
-  const envVal = process.env.PLANNOTATOR_JINA;
+  const envVal = getAsisEnv("JINA");
   if (envVal !== undefined) {
     return envVal === "1" || envVal.toLowerCase() === "true";
   }
@@ -2641,7 +2652,7 @@ export function resolveUseJina(cliNoJina: boolean, config: PlannotatorConfig): b
  *   PLANNOTATOR_SHARE env var  →  config.share  →  default true
  */
 export function resolveSharingEnabled(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): boolean {
-  const envVal = env.PLANNOTATOR_SHARE;
+  const envVal = getAsisEnv("SHARE", env);
   if (envVal !== undefined) return envVal !== "disabled";
   if (config.share !== undefined) return config.share !== "disabled";
   return true;
@@ -2681,7 +2692,7 @@ const warnedInvalidGuideShareUrls = new Set<string>();
  * allowed at all is a separate question (`resolveSharingEnabled`).
  */
 export function resolveGuideShareUrl(config: PlannotatorConfig, env: NodeJS.ProcessEnv = process.env): string {
-  const envVal = env.PLANNOTATOR_GUIDE_SHARE_URL;
+  const envVal = getAsisEnv("GUIDE_SHARE_URL", env);
   const raw = envVal !== undefined && envVal.trim() !== "" ? envVal : config.guideShareUrl;
   if (typeof raw !== "string" || raw.trim() === "") return DEFAULT_GUIDE_SHARE_URL;
   const normalized = normalizeGuideShareUrl(raw);
@@ -2723,7 +2734,7 @@ const warnedInvalidPublicUrls = new Set<string>();
  * back to urlHost or localhost at the caller.
  */
 export function resolvePublicUrl(config: PlannotatorConfig): string | undefined {
-  const envVal = process.env.PLANNOTATOR_PUBLIC_URL;
+  const envVal = getAsisEnv("PUBLIC_URL");
   const raw = envVal !== undefined ? envVal : config.publicUrl;
   if (typeof raw !== "string") return undefined;
   const publicUrl = raw.trim();
@@ -2774,7 +2785,7 @@ const warnedInvalidUrlHosts = new Set<string>();
  * (packages/server/remote.ts and the Pi network.ts mirror).
  */
 export function resolveUrlHost(config: PlannotatorConfig): string | undefined {
-  const envVal = process.env.PLANNOTATOR_URL_HOST;
+  const envVal = getAsisEnv("URL_HOST");
   const raw = envVal !== undefined ? envVal : config.urlHost;
   if (typeof raw !== "string") return undefined;
   const host = raw.trim();
@@ -2827,7 +2838,7 @@ function otherConfigUrlHost(config: PlannotatorConfig): string | undefined {
 }
 
 export function cookieHostState(config: PlannotatorConfig = loadConfig(), env: NodeJS.ProcessEnv = process.env): CookieHostState {
-  const envValue = env.PLANNOTATOR_URL_HOST;
+  const envValue = getAsisEnv("URL_HOST", env);
   if (envValue !== undefined) return { on: envValue.trim().toLowerCase() === ISOLATED_COOKIE_HOST, env: envValue };
   const urlHost = otherConfigUrlHost(config);
   if (urlHost !== undefined) return { on: false, urlHost };
@@ -2844,7 +2855,7 @@ export type CookieHostSaveOutcome = "saved" | "env" | "url_host" | "failed";
  * under the config lock, so a value written meanwhile is never replaced.
  */
 export function saveCookieHost(on: boolean, env: NodeJS.ProcessEnv = process.env): { outcome: CookieHostSaveOutcome; state: CookieHostState } {
-  if (env.PLANNOTATOR_URL_HOST !== undefined) return { outcome: "env", state: cookieHostState(loadConfig(), env) };
+  if (getAsisEnv("URL_HOST", env) !== undefined) return { outcome: "env", state: cookieHostState(loadConfig(), env) };
   let lockPath: string | null = null;
   let locked = false;
   let outcome: CookieHostSaveOutcome = "failed";
@@ -2899,7 +2910,7 @@ export function cookieHostConfigWrite(value: unknown, exposed: boolean): { statu
 export function resolveAIEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return env.PLANNOTATOR_AI?.toLowerCase() !== "disabled";
+  return getAsisEnv("AI", env)?.toLowerCase() !== "disabled";
 }
 
 /**
@@ -2913,7 +2924,7 @@ export function resolveAIEnabled(
  * anything else — including `1` / `true` / `enabled` — keeps the default.
  */
 export function resolveCursorSandbox(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_CURSOR_SANDBOX;
+  const envVal = getAsisEnv("CURSOR_SANDBOX");
   if (envVal !== undefined) {
     const v = envVal.toLowerCase();
     return v !== "0" && v !== "false" && v !== "disabled";
@@ -2932,7 +2943,7 @@ export function resolveCursorSandbox(config: PlannotatorConfig): boolean {
  * default. See `claudeSandbox` on PlannotatorConfig for why (#1627).
  */
 export function resolveClaudeSandbox(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_CLAUDE_SANDBOX;
+  const envVal = getAsisEnv("CLAUDE_SANDBOX");
   if (envVal !== undefined) {
     const v = envVal.toLowerCase();
     return v !== "0" && v !== "false" && v !== "disabled";
@@ -2961,7 +2972,7 @@ export function resolveGitRemoteCheck(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (cliNoGitRemoteCheck) return false;
-  const envVal = env.PLANNOTATOR_GIT_REMOTE_CHECK;
+  const envVal = getAsisEnv("GIT_REMOTE_CHECK", env);
   if (envVal !== undefined) {
     const v = envVal.trim().toLowerCase();
     return v !== "0" && v !== "false" && v !== "disabled";
@@ -2982,7 +2993,7 @@ export function resolveGitRemoteCheck(
  * provider present, the progress widget is the whole experience either way.
  */
 export function resolveTodoProviderEnabled(config: PlannotatorConfig): boolean {
-  const envVal = process.env.PLANNOTATOR_TODO_PROVIDER;
+  const envVal = getAsisEnv("TODO_PROVIDER");
   if (envVal !== undefined) {
     const v = envVal.toLowerCase();
     return v !== "off" && v !== "0" && v !== "false" && v !== "disabled";
@@ -3019,9 +3030,9 @@ export function resolveBitbucketCredentials(
 ): BitbucketCredentials | null {
   const clean = (v: unknown): string | undefined =>
     typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
-  const envToken = clean(env.PLANNOTATOR_BITBUCKET_TOKEN);
+  const envToken = clean(getAsisEnv("BITBUCKET_TOKEN", env));
   if (envToken) {
-    const email = clean(env.PLANNOTATOR_BITBUCKET_EMAIL);
+    const email = clean(getAsisEnv("BITBUCKET_EMAIL", env));
     return { token: envToken, ...(email ? { email } : {}) };
   }
   if (resolveBitbucketTokenCommand(config, env)) return null;
@@ -3048,7 +3059,8 @@ export function resolveBitbucketTokenCommand(
   config: PlannotatorConfig,
   env: Record<string, string | undefined> = process.env,
 ): BitbucketTokenCommand | null {
-  if (typeof env.PLANNOTATOR_BITBUCKET_TOKEN === "string" && env.PLANNOTATOR_BITBUCKET_TOKEN.trim() !== "") return null;
+  const envToken = getAsisEnv("BITBUCKET_TOKEN", env);
+  if (typeof envToken === "string" && envToken.trim() !== "") return null;
   const argv = config.bitbucketTokenCommand;
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === "string" && part !== "")) return null;
   const email = typeof config.bitbucketEmail === "string" && config.bitbucketEmail.trim() !== "" ? config.bitbucketEmail.trim() : undefined;
@@ -3092,8 +3104,8 @@ export function resolveForgejoToken(
   if (!wanted) return null;
   const clean = (v: unknown): string | undefined =>
     typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
-  const envToken = clean(env.PLANNOTATOR_FORGEJO_TOKEN);
-  const envUrl = clean(env.PLANNOTATOR_FORGEJO_URL);
+  const envToken = clean(getAsisEnv("FORGEJO_TOKEN", env));
+  const envUrl = clean(getAsisEnv("FORGEJO_URL", env));
   if (envToken && envUrl && normalizeForgejoOrigin(envUrl) === wanted) return envToken;
   const tokens = config.forgejoTokens;
   if (tokens && typeof tokens === "object" && !Array.isArray(tokens)) {
@@ -3112,7 +3124,7 @@ export function resolveForgejoToken(
  * loopback host — is refused with a warning and the default is used.
  */
 export function resolveBitbucketApiUrl(env: Record<string, string | undefined> = process.env): string {
-  const raw = env.PLANNOTATOR_BITBUCKET_API_URL?.trim();
+  const raw = getAsisEnv("BITBUCKET_API_URL", env)?.trim();
   if (!raw) return DEFAULT_BITBUCKET_API_URL;
   try {
     const u = new URL(raw);

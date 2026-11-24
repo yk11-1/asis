@@ -20,7 +20,7 @@ import {
 import { createTestEnvironment } from "../../tests/helpers/environment";
 
 const savedEnv: Record<string, string | undefined> = {};
-const envKeys = ["PLANNOTATOR_BROWSER", "BROWSER"];
+const envKeys = ["ASIS_BROWSER", "PLANNOTATOR_BROWSER", "BROWSER"];
 
 function clearEnv() {
   for (const key of envKeys) {
@@ -59,6 +59,12 @@ describe("shouldTryRemoteBrowserFallback", () => {
   test("false for remote sessions with PLANNOTATOR_BROWSER configured", () => {
     clearEnv();
     process.env.PLANNOTATOR_BROWSER = "/usr/bin/browser";
+    expect(shouldTryRemoteBrowserFallback(true)).toBe(false);
+  });
+
+  test("false for remote sessions with ASIS_BROWSER configured", () => {
+    clearEnv();
+    process.env.ASIS_BROWSER = "/usr/bin/browser";
     expect(shouldTryRemoteBrowserFallback(true)).toBe(false);
   });
 
@@ -227,6 +233,48 @@ describe("WSL configured browser launch", () => {
     } finally {
       (process.stderr as { write: unknown }).write = originalWrite;
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ASIS_BROWSER takes precedence over PLANNOTATOR_BROWSER", async () => {
+    const dir = makeTempDir();
+    const log = join(dir, "args.txt");
+    const asisBrowser = writeExecutable(dir, "asis-browser", `printf '%s' "$1" > '${log}'`);
+    const plannotatorBrowser = writeExecutable(dir, "plannotator-browser", "exit 1");
+    try {
+      clearEnv();
+      mockWsl();
+      process.env.ASIS_BROWSER = asisBrowser;
+      process.env.PLANNOTATOR_BROWSER = plannotatorBrowser;
+
+      expect(await openBrowser(URL)).toBe(true);
+      expect(readFileSync(log, "utf8")).toBe(URL);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("names ASIS_BROWSER on launch failure when ASIS_BROWSER is set", async () => {
+    const brokenDir = makeTempDir();
+    const brokenScript = writeExecutable(brokenDir, "broken-asis-browser", "exit 3");
+    const originalWrite = process.stderr.write;
+    const chunks: string[] = [];
+    (process.stderr as { write: unknown }).write = (chunk: string) => {
+      chunks.push(String(chunk));
+      return true;
+    };
+    try {
+      clearEnv();
+      mockWsl();
+      process.env.ASIS_BROWSER = brokenScript;
+
+      expect(await openBrowser(URL)).toBe(false);
+      const warning = chunks.join("");
+      expect(warning).toContain(brokenScript);
+      expect(warning).toContain("ASIS_BROWSER");
+    } finally {
+      (process.stderr as { write: unknown }).write = originalWrite;
+      rmSync(brokenDir, { recursive: true, force: true });
     }
   });
 });
