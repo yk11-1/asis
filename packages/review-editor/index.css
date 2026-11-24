@@ -1,0 +1,2569 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist-mono";
+@import "tailwindcss";
+@import "dockview-react/dist/styles/dockview.css";
+
+@plugin "tailwindcss-animate";
+
+/* Tell Tailwind where to scan for classes */
+@source "../ui/components/**/*.tsx";
+@source "../ui/hooks/**/*.ts";
+/* The shared chat window has no host in this app, so its classes stay out of this stylesheet. */
+@source not "../ui/components/chat/**";
+@source not "../ui/components/frame/**";
+@source "./*.tsx";
+@source "./components/**/*.tsx";
+@source "../guide-viewer/**/*.tsx";
+@source "./dock/**/*.tsx";
+@source "./workspace/**/*.tsx";
+@source "./utils/**/*.tsx";
+@source "./live/**/*.tsx";
+
+@import "../ui/theme.css";
+@import "./comments.css";
+@import "./semantic-colors.css";
+@import "./components/callTree/callTree.css";
+@import "./live/live.css";
+
+/* =====================================================
+   Code Review Specific Styles
+   ===================================================== */
+
+/* Shared panel header height — keeps file header, sidebar headers, and
+   search bar vertically aligned across all three columns. */
+:root {
+  --panel-header-h: 32px;
+
+  /* Code-review-only readable-text bump. `text-xs` is the app's small/body
+     tier; Tailwind's default leaves it at 12px, which reads cramped here.
+     This stylesheet ships only in the review bundle, so overriding the token
+     is scoped to code review — the plan/annotate apps are untouched. Only the
+     `text-xs` tier moves; the 10/11px micro-labels (counts, letters, badges,
+     eyebrows) are arbitrary escapes and stay as-is. Rollback = delete these
+     two lines. */
+  --text-xs: 0.8125rem; /* 13px */
+  --text-xs--line-height: calc(1 / 0.75); /* reference xs ratio (≈1.33), unitless — holds at 13px */
+}
+
+/* =====================================================
+   Dockview Theme Bridge
+   Maps dockview CSS variables to Plannotator theme tokens
+   so tabs, separators, and drag overlays inherit our theme.
+   ===================================================== */
+
+.dockview-theme-dark,
+.dockview-theme-light,
+.dv-dockview {
+  --dv-group-view-background-color: var(--background);
+  --dv-tabs-and-actions-container-background-color: var(--muted);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-tab-divider-color: var(--border);
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-separator-border: var(--border);
+  --dv-paneview-header-border-color: var(--border);
+  --dv-drag-over-background-color: oklch(from var(--primary) l c h / 0.1);
+  --dv-drag-over-border-color: var(--primary);
+  --dv-icon-hover-background-color: var(--muted);
+  --dv-tabs-and-actions-container-height: 33px;
+  --dv-tabs-and-actions-container-font-size: 0.75rem;
+  --dv-tab-font-size: 0.75rem;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* Remove focus outline from dockview tabs after click */
+.dv-dockview .dv-tab:focus-within::after,
+.dv-dockview .dv-tab:focus::after {
+  outline: none !important;
+  content: none;
+}
+
+/* Dockview custom tab renderer */
+.dv-review-tab {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0 0 0.75rem;
+  width: 100%;
+  height: 100%;
+  font-size: 0.75rem;
+  user-select: none;
+  min-width: 0;
+}
+
+.dv-review-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dv-review-tab-close {
+  flex-shrink: 0;
+  margin-left: auto;
+  margin-right: 0.375rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 3px;
+  opacity: 0.25;
+  color: var(--muted-foreground);
+  transition: opacity 150ms, background 150ms, color 150ms;
+}
+
+.dv-review-tab:hover .dv-review-tab-close {
+  opacity: 1;
+}
+
+.dv-review-tab-close:hover {
+  opacity: 1;
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+/* Chrome-style dock tabs — rounded top corners with the tabs inset slightly
+   into the muted strip. Inactive tabs are transparent (blend into the strip,
+   via the --dv-* vars above); the active tab takes the panel background so it
+   reads as connected to the content below. This rule handles shape + spacing +
+   hover only; the per-state background colors come from the bridge vars. */
+.dv-dockview .dv-tabs-and-actions-container {
+  padding: 5px 6px 0;
+}
+
+.dv-dockview .dv-tab {
+  border-radius: 8px 8px 0 0;
+  margin-right: 2px;
+}
+
+/* The tab strip's `padding: 5px 6px 0` insets the TABS from the top (so their
+   rounded corners connect to the content below). The right-side actions
+   (Split/Unified, options, collapse-all) inherit that asymmetric top padding
+   and end up ~2.5px below the strip's true vertical center. Lift them by half
+   the asymmetry so they center in the full strip. */
+.dv-dockview .dv-right-actions-container {
+  align-items: center;
+  margin-top: -2.5px;
+}
+
+.dv-dockview .dv-tab.dv-inactive-tab:hover {
+  background-color: color-mix(in oklch, var(--foreground) 6%, transparent) !important;
+}
+
+/* @pierre/diffs theme integration — pass plannotator theme colors into shadow DOM */
+diffs-container {
+  --diffs-dark-bg: var(--background);
+  --diffs-light-bg: var(--background);
+  --diffs-dark: var(--foreground);
+  --diffs-light: var(--foreground);
+}
+
+/* Review-specific file tree states; shared base styles live in theme.css. */
+.file-tree-item.scroll-active {
+  background: oklch(from var(--foreground) l c h / 0.06);
+}
+
+
+/* Semantic diff terminal view */
+.semantic-diff-panel {
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* Centered terminal column — capped width, auto margins */
+.semantic-diff-terminal {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+/* File section — flat, no box; grouping comes from a quiet underlined header */
+.semantic-diff-file {
+  margin: 0 0 1.5rem;
+}
+
+.semantic-diff-file-header {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  padding: 0 0.5rem 0.375rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.7);
+}
+
+.semantic-diff-path {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  font-variant-numeric: normal;
+}
+
+.semantic-diff-path-dir {
+  min-width: 0;
+  flex-shrink: 1000;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  color: var(--muted-foreground);
+}
+
+.semantic-diff-path-name {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.semantic-diff-rows {
+  padding: 0;
+}
+
+.semantic-diff-loading,
+.semantic-diff-empty,
+.semantic-diff-error,
+.semantic-diff-summary {
+  color: var(--muted-foreground);
+}
+
+.semantic-diff-error {
+  color: var(--destructive);
+}
+
+.semantic-diff-unread {
+  margin-top: 0.25rem;
+  color: var(--warning);
+  cursor: help;
+}
+
+/* Entity row — grid-aligned, full-width, rounded hover target */
+.semantic-diff-row {
+  display: grid;
+  grid-template-columns: 14px 9ch minmax(0, 1fr) max-content;
+  column-gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  min-height: 1.75rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0.1875rem 0.5rem;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+
+.semantic-diff-retry {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  margin-top: 0.5rem;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.semantic-diff-row:focus-visible,
+.semantic-diff-retry:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.semantic-diff-row:has(> .semantic-diff-kind:empty) {
+  grid-template-columns: 14px minmax(0, 1fr) max-content;
+}
+
+.semantic-diff-kind:empty {
+  display: none;
+}
+
+@media (hover: hover) {
+  .semantic-diff-row:hover,
+  .semantic-diff-retry:hover {
+    background: oklch(from var(--foreground) l c h / 0.045);
+  }
+}
+
+.semantic-diff-symbol {
+  color: var(--muted-foreground);
+}
+
+.semantic-diff-symbol-added {
+  color: var(--success);
+}
+
+.semantic-diff-symbol-deleted {
+  color: var(--destructive);
+}
+
+.semantic-diff-symbol-moved,
+.semantic-diff-symbol-reordered {
+  color: var(--semantic-moved);
+}
+
+.semantic-diff-symbol-renamed {
+  color: var(--semantic-edited);
+}
+
+.semantic-diff-symbol-reformatted {
+  color: var(--semantic-reformatted);
+}
+
+.semantic-diff-kind,
+.semantic-diff-status {
+  color: var(--muted-foreground);
+}
+
+.semantic-diff-name {
+  font-family: var(--diff-font-override, var(--font-mono));
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.semantic-diff-status {
+  justify-self: end;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+
+.semantic-diff-summary {
+  margin-top: 0.5rem;
+  padding: 0 0.5rem;
+}
+
+/* Call-flow Dock + file-header Lens */
+.call-flow-panel {
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.call-flow-shell {
+  width: min(100%, 72rem);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 1.5rem clamp(1rem, 3vw, 2rem) 3rem;
+  font-family: var(--diff-font-override, var(--font-mono));
+  font-size: 0.75rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.call-flow-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0 0.5rem;
+}
+.call-flow-header > div:first-child { min-width: 0; flex: 1 1 14rem; }
+
+.call-flow-empty-kicker {
+  margin-bottom: 0.25rem;
+  color: var(--primary);
+  font-family: var(--font-sans);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.call-flow-header h2 {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.call-flow-header p {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+/* One summary line under the title: "14 new · 1 removed · 4 files · 2 entries". */
+.call-flow-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.875rem;
+  font-family: var(--font-sans);
+}
+.call-flow-summary-item,
+.call-flow-legend-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.call-flow-summary-changed {
+  color: var(--foreground);
+  font-weight: 550;
+}
+
+/* Status marker: a dot, shared by the rows, the summary and the legend.
+   Unchanged context is a hollow ring; new is green, removed is red. */
+.call-flow-marker {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.25px oklch(from var(--muted-foreground) l c h / 0.7);
+}
+.call-flow-marker-added {
+  background: var(--success);
+  box-shadow: none;
+}
+.call-flow-marker-removed {
+  background: var(--destructive);
+  box-shadow: none;
+}
+
+.call-flow-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+
+.call-flow-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.call-flow-view-switch button,
+.call-flow-info,
+.call-flow-languages-trigger {
+  min-height: 1.875rem;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.call-flow-view-switch button {
+  min-width: 3.25rem;
+  padding: 0 0.625rem;
+}
+
+.call-flow-view-switch button[aria-pressed="true"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px oklch(from var(--foreground) l c h / 0.08);
+}
+
+.call-flow-info {
+  display: grid;
+  width: 1.875rem;
+  place-items: center;
+}
+
+.call-flow-languages-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.call-flow-languages-trigger-count {
+  min-width: 2.5ch;
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.call-flow-languages-trigger[data-popup-open] {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.call-flow-view-switch button:focus-visible,
+.call-flow-info:focus-visible,
+.call-flow-languages-trigger:focus-visible,
+.call-flow-raw button:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-view-switch button:not([aria-pressed="true"]):hover,
+  .call-flow-info:hover,
+  .call-flow-languages-trigger:hover { color: var(--foreground); }
+}
+
+.call-flow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.25rem 0 0.5rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.5);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+}
+
+.call-flow-legend-hint { margin-left: auto; }
+
+/* Call paths as cards. Row geometry lives in these variables so the tree
+   lines always meet the markers: a row at depth d puts its marker centre at
+   d * indent + base + toggle + marker / 2. Every mode must keep
+   indent >= toggle + marker / 2, or a child's toggle cell starts left of its
+   caller's line and the elbow collapses (CallFlowTreeView.geometry.test.ts). */
+.call-flow-trees {
+  --call-flow-indent: 22px;
+  --call-flow-base: 8px;
+  --call-flow-toggle: 14px;
+  --call-flow-marker-cell: 14px;
+  --call-flow-row-height: 30px;
+  --call-flow-line: oklch(from var(--muted-foreground) l c h / 0.32);
+  --call-flow-dim: oklch(from var(--muted-foreground) l c h / 0.78);
+  display: grid;
+  gap: 1.25rem;
+  padding-top: 0.5rem;
+  font-size: 0.78125rem;
+}
+
+.call-flow-tree-toolbar {
+  display: flex;
+  min-height: 1.875rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.625rem;
+}
+.call-flow-context-summary { margin-right: auto; }
+.call-flow-tree-actions {
+  display: flex;
+  min-width: 0;
+  margin-left: auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+}
+.call-flow-tree-actions-searching { flex: 1 1 24rem; }
+.call-flow-tree-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.875rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+.call-flow-tree-toolbar button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.call-flow-tree-toolbar .call-flow-icon-button {
+  width: 1.875rem;
+  padding: 0;
+}
+.call-flow-tree-toolbar button:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 1px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-tree-toolbar button:not(:disabled):hover {
+    background: var(--muted);
+    color: var(--foreground);
+  }
+}
+
+/* Each entry point is a card. */
+.call-flow-entry {
+  border: 1px solid oklch(from var(--border) l c h / 0.8);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: 0 1px 2px oklch(from var(--foreground) l c h / 0.04);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 20rem;
+}
+
+.call-flow-entry-header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  min-height: 2.5rem;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: var(--radius-lg);
+  padding: 0 0.75rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.call-flow-entry-header[aria-expanded="true"] {
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.6);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.call-flow-chevron { transition: transform 120ms ease; }
+.call-flow-entry-mark {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.call-flow-entry-header[aria-expanded="true"] .call-flow-entry-mark,
+.call-flow-expand[aria-expanded="true"] .call-flow-chevron { transform: rotate(90deg); }
+.call-flow-entry-kicker {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.call-flow-entry-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The quiet "N changed" count. */
+.call-flow-entry-meta {
+  flex: none;
+  margin-left: auto;
+  padding: 0.0625rem 0.5rem;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.call-flow-entry-header:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-entry-header:hover { background: oklch(from var(--foreground) l c h / 0.04); }
+}
+
+.call-flow-tree,
+.call-flow-children {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.call-flow-tree { padding: 0.375rem 0 0.5rem; }
+.call-flow-node { position: relative; }
+
+.call-flow-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--call-flow-toggle) var(--call-flow-marker-cell) minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  min-height: var(--call-flow-row-height);
+  padding-left: calc(var(--call-flow-depth) * var(--call-flow-indent) + var(--call-flow-base));
+}
+.call-flow-row.call-flow-row-search-current {
+  background: oklch(from var(--warning) l c h / 0.08);
+  box-shadow: inset 2px 0 0 oklch(from var(--warning) l c h / 0.72);
+}
+.call-flow-tree-match {
+  border-radius: 2px;
+  padding: 0;
+  background: oklch(from var(--warning) l c h / 0.32);
+  color: inherit;
+}
+
+/* Tree lines: a rounded elbow from the caller's marker into each child row,
+   and a rail on to the next sibling. Leaves carry the elbow through the empty
+   toggle cell to their marker; a parent shows its chevron there instead. */
+.call-flow-children > .call-flow-node::before,
+.call-flow-children > .call-flow-node:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  top: calc((var(--call-flow-row-height) - 8px) / -2);
+  left: calc((var(--call-flow-depth) - 1) * var(--call-flow-indent) + var(--call-flow-base) + var(--call-flow-toggle) + var(--call-flow-marker-cell) / 2 - 0.5px);
+  pointer-events: none;
+}
+.call-flow-children > .call-flow-node::before {
+  width: calc(var(--call-flow-indent) - var(--call-flow-toggle) - var(--call-flow-marker-cell) / 2 + 0.5px);
+  height: calc(var(--call-flow-row-height) / 2 + (var(--call-flow-row-height) - 8px) / 2);
+  border-bottom: 1px solid var(--call-flow-line);
+  border-left: 1px solid var(--call-flow-line);
+  border-bottom-left-radius: 7px;
+}
+.call-flow-children > .call-flow-node:not(:last-child)::after {
+  bottom: 0;
+  width: 1px;
+  background: var(--call-flow-line);
+}
+.call-flow-children .call-flow-expand-leaf { position: relative; }
+.call-flow-children .call-flow-expand-leaf::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  left: 0;
+  border-top: 1px solid var(--call-flow-line);
+}
+
+.call-flow-row-selectable::after {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset: 1px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.call-flow-row-selectable:hover::after,
+.call-flow-row-selectable:focus-within::after {
+  border-color: oklch(from var(--primary) l c h / 0.58);
+  background: oklch(from var(--primary) l c h / 0.035);
+  box-shadow: 0 0 0 1px oklch(from var(--background) l c h / 0.7);
+}
+
+.call-flow-row-selected::after,
+.call-flow-row-selected:hover::after {
+  border-color: var(--primary);
+  background: oklch(from var(--primary) l c h / 0.075);
+  box-shadow: 0 0 0 1px oklch(from var(--primary) l c h / 0.12);
+}
+
+.call-flow-row > * {
+  position: relative;
+  z-index: 1;
+}
+
+.call-flow-row-focused {
+  box-shadow: inset 2px 0 0 var(--primary);
+  background: oklch(from var(--primary) l c h / 0.06);
+}
+
+/* Positioned so a coarse pointer's larger touch area (::after) is placed
+   around the chevron, not against the row. */
+.call-flow-expand {
+  position: relative;
+  display: grid;
+  width: var(--call-flow-toggle);
+  min-height: var(--call-flow-row-height);
+  place-items: center;
+  border: 0;
+  border-radius: 3px;
+  padding: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.call-flow-status {
+  display: grid;
+  min-height: var(--call-flow-row-height);
+  place-items: center;
+  pointer-events: none;
+}
+/* A changed step's dot carries a soft halo. */
+.call-flow-row .call-flow-marker-added { box-shadow: 0 0 0 3px oklch(from var(--success) l c h / 0.16); }
+.call-flow-row .call-flow-marker-removed { box-shadow: 0 0 0 3px oklch(from var(--destructive) l c h / 0.16); }
+
+.call-flow-node-target {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--call-flow-row-height);
+  gap: 0.625rem;
+  border: 0;
+  padding: 0 0.75rem 0 0.5rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.call-flow-node-target:disabled { cursor: default; }
+.call-flow-node-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.call-flow-node-branch-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-flow-node-kind {
+  padding: 0.0625rem 0.3125rem;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+}
+
+/* The called name leads; the receiver and the arguments recede, and the
+   arguments truncate first. */
+.call-flow-signature {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.call-flow-signature-receiver {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+}
+.call-flow-signature-name {
+  flex: none;
+  color: var(--foreground);
+  font-weight: 600;
+}
+/* The large shrink weight takes the arguments down to nothing before the
+   receiver gives up any width. */
+.call-flow-signature-rest {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--call-flow-dim);
+  text-overflow: ellipsis;
+}
+.call-flow-row-removed .call-flow-signature-name,
+.call-flow-row-removed .call-flow-node-branch-label {
+  color: var(--destructive);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.call-flow-row-removed .call-flow-signature-receiver,
+.call-flow-row-removed .call-flow-signature-rest { opacity: 0.75; }
+
+.call-flow-node-location,
+.call-flow-node-location-placeholder {
+  min-width: 0;
+  min-height: var(--call-flow-row-height);
+}
+.call-flow-node-location {
+  display: grid;
+  max-width: 18rem;
+  align-content: center;
+  justify-items: end;
+  overflow: hidden;
+  border: 0;
+  padding: 0 0.625rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.call-flow-node-location:disabled { cursor: default; }
+
+/* file:line chip: strong where the call moves into another file, faint where
+   it stays in its caller's file. */
+.call-flow-node-chip {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 5px;
+  font-size: 0.92em;
+}
+.call-flow-node-file {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--call-flow-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-flow-node-line {
+  flex: none;
+  color: var(--call-flow-dim);
+}
+.call-flow-node-location-cross-file .call-flow-node-chip {
+  background: var(--muted);
+  box-shadow: inset 0 0 0 1px oklch(from var(--border) l c h / 0.7);
+}
+.call-flow-node-location-cross-file .call-flow-node-file {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.call-flow-expand:focus-visible,
+.call-flow-node-target:focus-visible,
+.call-flow-node-location:focus-visible,
+.call-flow-file-badge:focus-visible,
+.call-flow-open-dock:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-row:hover {
+    background: oklch(from var(--foreground) l c h / 0.035);
+  }
+  .call-flow-node-location:not(:disabled):hover .call-flow-node-file,
+  .call-flow-node-location:not(:disabled):hover .call-flow-node-line {
+    color: var(--primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+.call-flow-empty {
+  display: grid;
+  justify-items: start;
+  /* align-content is load-bearing: this element also carries
+     .call-flow-shell's min-height:100%, and without it the auto rows
+     stretch across the whole panel, spreading the copy apart and pulling
+     the button into a tall rectangle. */
+  align-content: start;
+  gap: 0.625rem;
+  max-width: 34rem;
+  padding: clamp(1.75rem, 7vh, 3.5rem) 0.75rem 3rem;
+  color: var(--muted-foreground);
+  /* Prose, not code: the shell defaults to the mono diff face. */
+  font-family: var(--font-sans);
+}
+.call-flow-empty .call-flow-empty-kicker {
+  margin-bottom: 0;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+.call-flow-empty strong {
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.call-flow-empty p {
+  max-width: 58ch;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.call-flow-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-height: 5rem;
+  border-bottom: 1px solid var(--border);
+}
+.call-flow-loading div { display: grid; gap: 0.125rem; }
+.call-flow-loading strong { font-family: var(--font-sans); font-size: 0.875rem; }
+.call-flow-loading span:last-child { color: var(--muted-foreground); font-size: 0.6875rem; }
+.call-flow-spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: call-flow-spin 750ms linear infinite;
+}
+@keyframes call-flow-spin { to { transform: rotate(360deg); } }
+.call-flow-raw {
+  margin-top: 1rem;
+  overflow: hidden;
+  border: 1px solid oklch(from var(--border) l c h / 0.72);
+  border-radius: var(--radius-md);
+  background: oklch(from var(--muted) l c h / 0.16);
+}
+
+.call-flow-raw-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 2.25rem;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.5rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.6);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+}
+.call-flow-raw-hint {
+  margin-right: auto;
+  color: var(--muted-foreground);
+}
+
+.call-flow-raw-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.875rem;
+  gap: 0.375rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.call-flow-raw-toolbar button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.call-flow-raw-toolbar .call-flow-icon-button {
+  width: 1.875rem;
+  justify-content: center;
+  padding: 0;
+}
+
+.call-flow-search {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
+}
+.call-flow-search-field {
+  position: relative;
+  display: flex;
+  width: min(18rem, 100%);
+  min-width: 8rem;
+  align-items: center;
+}
+.call-flow-search-field > svg {
+  position: absolute;
+  left: 0.5rem;
+  z-index: 1;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.call-flow-search input {
+  width: 100%;
+  min-height: 1.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0 0.5rem 0 1.625rem;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  outline: none;
+}
+.call-flow-search input::placeholder { color: var(--muted-foreground); }
+.call-flow-search input::-webkit-search-cancel-button { display: none; }
+.call-flow-search input:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px oklch(from var(--ring) l c h / 0.18);
+}
+.call-flow-search-count {
+  min-width: 3.5rem;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-raw-toolbar button:hover { background: var(--muted); color: var(--foreground); }
+}
+
+.call-flow-raw pre {
+  max-height: calc(100vh - 14rem);
+  margin: 0;
+  overflow: auto;
+  padding: 0.75rem 0;
+  color: var(--foreground);
+  font: inherit;
+  line-height: 1.6;
+  tab-size: var(--diffs-tab-size, 4);
+  white-space: pre;
+}
+
+.call-flow-raw pre code { display: block; min-width: max-content; }
+.call-flow-raw-line {
+  display: block;
+  width: 100%;
+  min-height: 1.6em;
+  min-width: max-content;
+  appearance: none;
+  border: 0;
+  padding: 0 1rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: text;
+}
+.call-flow-raw-line-added {
+  background: oklch(from var(--success) l c h / 0.08);
+  color: oklch(from var(--success) 0.78 c h);
+}
+.call-flow-raw-line-removed {
+  background: oklch(from var(--destructive) l c h / 0.075);
+  color: oklch(from var(--destructive) 0.76 c h);
+}
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-raw-line:hover {
+    box-shadow: inset 0 0 0 1px oklch(from var(--primary) l c h / 0.38);
+  }
+}
+.call-flow-raw-line[aria-pressed="true"] {
+  box-shadow:
+    inset 2px 0 0 var(--primary),
+    inset 0 0 0 1px oklch(from var(--primary) l c h / 0.68);
+}
+.call-flow-raw-line:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+.call-flow-raw mark {
+  border-radius: 2px;
+  padding: 0;
+  background: oklch(from var(--warning) l c h / 0.28);
+  color: inherit;
+}
+.call-flow-raw mark.call-flow-raw-match-current {
+  background: oklch(from var(--warning) l c h / 0.58);
+  box-shadow: 0 0 0 1px oklch(from var(--warning) l c h / 0.65);
+}
+
+.call-flow-raw pre:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.call-flow-diagnostics {
+  margin-top: 1rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid oklch(from var(--warning) l c h / 0.3);
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+.call-flow-diagnostics summary { color: var(--warning); cursor: pointer; }
+.call-flow-diagnostics ul { margin: 0.5rem 0 0; padding-left: 1.25rem; }
+
+.call-flow-language-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.55);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+.call-flow-language-notice button,
+.call-flow-languages-popover button {
+  flex: none;
+  min-height: 1.75rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 0.5rem;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.call-flow-language-notice button:disabled,
+.call-flow-languages-popover button:disabled { opacity: 0.55; cursor: default; }
+.call-flow-language-notice .call-flow-language-error { display: block; margin-top: 0.125rem; }
+.call-flow-language-progress {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: normal;
+}
+.call-flow-languages-popover {
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: min(32rem, 72vh);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  outline: none;
+}
+.call-flow-languages-popover-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.call-flow-languages-popover-header div { display: grid; gap: 0.125rem; }
+.call-flow-languages-popover-header strong { color: var(--foreground); font-size: 0.8125rem; font-weight: 600; }
+.call-flow-languages-popover-header span { color: var(--muted-foreground); font-size: 0.625rem; }
+.call-flow-languages-popover-header > span {
+  flex: none;
+  padding-top: 0.125rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.call-flow-languages-popover ul {
+  max-height: min(26rem, calc(72vh - 4rem));
+  margin: 0;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+}
+.call-flow-languages-popover li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3rem;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.45);
+}
+.call-flow-languages-popover li:last-child { border-bottom: 0; }
+.call-flow-languages-popover li > span { display: grid; min-width: 0; gap: 0.125rem; }
+.call-flow-languages-popover li strong { color: var(--foreground); font-size: 0.75rem; font-weight: 550; }
+.call-flow-languages-popover li small { color: var(--muted-foreground); font-size: 0.625rem; font-variant-numeric: tabular-nums; }
+.call-flow-languages-popover button:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+}
+.call-flow-language-error { flex-basis: 100%; color: var(--destructive) !important; font-variant-numeric: normal !important; line-height: 1.35; }
+
+.call-flow-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3125rem;
+  height: 1.5rem;
+  min-width: 4.375rem;
+  padding: 0 0.4375rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.call-flow-file-badge-disabled { cursor: default; opacity: 0.45; }
+.call-flow-file-badge-missing { cursor: pointer; opacity: 0.7; }
+.call-flow-file-badge-error { color: var(--destructive); }
+.call-flow-file-badge-label { font-weight: 650; letter-spacing: 0.02em; }
+.call-flow-file-badge-count {
+  min-width: 1.5em;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: oklch(from var(--primary) l c h / 0.14);
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.call-flow-file-badge-disabled .call-flow-file-badge-count { background: var(--muted); color: var(--muted-foreground); }
+.call-flow-file-badge-error .call-flow-file-badge-count { background: oklch(from var(--destructive) l c h / 0.12); color: var(--destructive); }
+@media (hover: hover) and (pointer: fine) {
+  .call-flow-file-badge:not(:disabled):hover,
+  .call-flow-file-badge[data-popup-open] { background: var(--muted); color: var(--foreground); }
+}
+
+.call-flow-popover {
+  width: min(38rem, 94vw);
+  max-height: min(30rem, 78vh);
+  overflow: auto;
+  /* Momentum scroll that hits the Lens's edge must not chain to the page:
+     the page scroll moves the anchor, drags the popup out from under the
+     pointer, and hover-closes the Lens (worst under Safari rubber-banding). */
+  overscroll-behavior: contain;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: var(--diff-font-override, var(--font-mono));
+  font-size: 0.75rem;
+  outline: none;
+}
+.call-flow-popover-header {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.5rem;
+  padding: 0.3125rem 0.5rem 0.3125rem 0.625rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--popover);
+}
+.call-flow-popover-title {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 0.0625rem;
+}
+.call-flow-popover-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-flow-popover-meta {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.5625rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-flow-popover-view-switch {
+  display: inline-flex;
+  flex: none;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.call-flow-popover-view-switch button {
+  min-height: 1.625rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  padding: 0 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.625rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.call-flow-popover-view-switch button[aria-pressed="true"] {
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px oklch(from var(--foreground) l c h / 0.08);
+}
+.call-flow-popover-view-switch button:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.call-flow-trees-compact {
+  --call-flow-indent: 19px;
+  --call-flow-base: 4px;
+  --call-flow-toggle: 12px;
+  --call-flow-marker-cell: 12px;
+  --call-flow-row-height: 26px;
+  gap: 0.5rem;
+  padding: 0 0.375rem 0.375rem;
+  font-size: 0.6875rem;
+}
+
+.call-flow-trees-compact .call-flow-entry-header {
+  min-height: 2rem;
+  padding-inline: 0.5rem;
+}
+
+.call-flow-trees-compact .call-flow-entry-meta { display: none; }
+.call-flow-trees-compact .call-flow-tree { padding-block: 0.25rem; }
+.call-flow-trees-compact .call-flow-node-target {
+  gap: 0.375rem;
+  padding-right: 0.375rem;
+}
+.call-flow-trees-compact .call-flow-node-location {
+  max-width: 14rem;
+  padding: 0 0.375rem;
+}
+.call-flow-trees-compact .call-flow-tree-toolbar {
+  position: sticky;
+  z-index: 2;
+  top: 2.5rem;
+  min-height: 1.75rem;
+  gap: 0.25rem;
+  margin-inline: -0.375rem;
+  padding: 0.125rem 0.375rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.6);
+  background: var(--popover);
+}
+.call-flow-trees-compact .call-flow-tree-toolbar button {
+  min-height: 1.625rem;
+  padding-inline: 0.375rem;
+}
+.call-flow-trees-compact .call-flow-tree-toolbar .call-flow-icon-button {
+  width: 1.625rem;
+}
+.call-flow-open-dock {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 2rem;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: 0 0.625rem;
+  background: var(--popover);
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.call-flow-raw-sections { min-width: 0; }
+.call-flow-raw-section-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  overflow: hidden;
+  padding: 0.25rem 0.625rem;
+  border-bottom: 1px solid oklch(from var(--border) l c h / 0.45);
+  background: var(--popover);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-flow-raw-section + .call-flow-raw-section {
+  border-top: 1px solid var(--border);
+}
+.call-flow-raw-compact {
+  margin: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.call-flow-raw-compact .call-flow-raw-toolbar {
+  position: sticky;
+  z-index: 2;
+  top: 2.5rem;
+  min-height: 1.875rem;
+  padding: 0.125rem 0.375rem;
+  background: var(--popover);
+}
+.call-flow-raw-compact .call-flow-raw-toolbar button {
+  min-height: 1.625rem;
+}
+.call-flow-raw-compact pre {
+  max-height: none;
+  padding: 0.375rem 0;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+.call-flow-raw-compact .call-flow-raw-line {
+  padding-inline: 0.625rem;
+}
+.call-flow-raw-compact .call-flow-raw-section-title { top: 4.375rem; }
+
+.call-flow-retry {
+  min-height: 1.875rem;
+  margin-top: 0.25rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.call-flow-retry:hover { background: var(--muted); }
+.call-flow-retry:focus-visible { outline: 1px solid var(--ring); outline-offset: 2px; }
+
+/* Background runtime setup (runtime-missing advert only). */
+
+/* Keep the explicit recovery action separate from the failure explanation. */
+.call-flow-install-action {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  width: 100%;
+  margin-top: 0.75rem;
+  padding-top: 1.125rem;
+  border-top: 1px solid oklch(from var(--border) l c h / 0.55);
+}
+
+.call-flow-install-cta {
+  min-height: 2rem;
+  padding: 0 0.9375rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 100ms ease;
+}
+.call-flow-install-cta:hover { filter: brightness(1.1); }
+/* Feedback on press, not on release. */
+.call-flow-install-cta:active { transform: scale(0.97); }
+.call-flow-install-cta:focus-visible { outline: 1px solid var(--ring); outline-offset: 2px; }
+
+.call-flow-install-disclosure {
+  max-width: 58ch;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.call-flow-install-disclosure strong {
+  color: var(--foreground);
+  font-size: inherit;
+  font-weight: 600;
+}
+.call-flow-install-detail { font-size: 0.6875rem; }
+.call-flow-install-stages {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+}
+.call-flow-install-stages li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+}
+.call-flow-install-stages li[data-stage-state='active'] { color: var(--foreground); font-weight: 600; }
+.call-flow-install-stages li[data-stage-state='complete'] { color: var(--foreground); }
+.call-flow-install-stages li[data-stage-state='complete'] svg { color: var(--primary); }
+.call-flow-install-stage-dot {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+}
+.call-flow-spinner-small {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  border-width: 1.5px;
+  flex: none;
+}
+
+.panel-utility-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.panel-utility-button:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--primary) 65%, transparent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .panel-utility-button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  .call-flow-trees,
+  .call-flow-trees-compact { --call-flow-row-height: 2.75rem; }
+  /* The toggle cell keeps its width so the tree lines hold; the button's
+     touch area grows over the indent and the (decorative) marker cell. */
+  button.call-flow-expand::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: calc(-1 * var(--call-flow-marker-cell));
+    bottom: 0;
+    width: 2.75rem;
+  }
+  .call-flow-file-badge,
+  .call-flow-open-dock,
+  .call-flow-view-switch button,
+  .call-flow-info,
+  .call-flow-languages-trigger,
+  .call-flow-languages-popover button,
+  .call-flow-tree-toolbar button,
+  .call-flow-raw-toolbar button,
+  .call-flow-search input { min-height: 2.75rem; }
+  .call-flow-search input { font-size: 1rem; }
+}
+
+@media (max-width: 42rem) {
+  .call-flow-header { align-items: stretch; flex-direction: column; }
+  /* In a column the 14rem basis would be a height. */
+  .call-flow-header > div:first-child { flex: none; }
+  .call-flow-header-actions { align-self: stretch; justify-content: space-between; margin-left: 0; }
+  .call-flow-legend-hint { width: 100%; margin-left: 0; }
+  .call-flow-node-kind { display: none; }
+  .call-flow-node-location { max-width: 9rem; padding-inline: 0.375rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-flow-spinner { animation: none; }
+  .call-flow-file-badge { transition: none; }
+  .call-flow-popover.popover-enter { animation: none; }
+  .call-flow-retry { transition: none; }
+  .call-flow-install-cta { transition: none; }
+  .call-flow-install-cta:active { transform: none; }
+  .call-flow-row-selectable::after { transition: none; }
+  .call-flow-chevron { transition: none; }
+}
+
+/* Search result highlight in sidebar */
+.search-match-highlight {
+  background: oklch(from var(--warning) l c h / 0.25);
+  color: var(--foreground);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.light .search-match-highlight {
+  background: oklch(from var(--warning) l c h / 0.3);
+}
+
+/* Toast animations */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-in-from-bottom-2 {
+  from { transform: translateY(0.5rem) translateX(-50%); }
+  to { transform: translateY(0) translateX(-50%); }
+}
+
+.animate-in {
+  animation-duration: 200ms;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+.fade-in {
+  animation-name: fade-in;
+}
+
+.slide-in-from-bottom-2 {
+  animation-name: slide-in-from-bottom-2;
+}
+
+/* AI Chat — toolbar divider, bubbles, line references, streaming cursor */
+
+.ai-ask-divider {
+  border-top: 1px solid var(--border);
+  margin-top: 0.5rem;
+  opacity: 0.5;
+}
+
+.ai-line-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color 150ms, background 150ms;
+  border: none;
+}
+
+.ai-line-ref:hover {
+  background: oklch(from var(--primary) l c h / 0.1);
+  color: var(--primary);
+}
+
+.ai-streaming-cursor {
+  display: inline-block;
+  width: 0.375rem;
+  height: 0.75rem;
+  background: var(--primary);
+  border-radius: 1px;
+  animation: ai-blink 1s step-end infinite;
+  vertical-align: text-bottom;
+}
+
+@keyframes ai-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.ai-preview-link {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  margin-top: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: oklch(from var(--primary) l c h / 0.05);
+  border: 1px solid oklch(from var(--primary) l c h / 0.12);
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background 150ms, border-color 150ms;
+  text-align: left;
+}
+
+.ai-preview-link:hover {
+  background: oklch(from var(--primary) l c h / 0.1);
+  border-color: oklch(from var(--primary) l c h / 0.2);
+}
+
+/* AI inline markers in diff */
+.ai-marker {
+  color: var(--muted-foreground);
+  border-left: 2px solid oklch(from var(--primary) l c h / 0.3);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  transition: background 0ms, border-color 0ms;
+}
+
+.ai-marker:hover {
+  background: oklch(from var(--primary) l c h / 0.08);
+  border-left-color: var(--primary);
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.ai-marker-answered .ai-marker-icon {
+  color: var(--primary);
+}
+
+/* AI markdown — rendered responses from marked */
+.ai-markdown {
+  line-height: 1.5;
+}
+
+.ai-markdown p {
+  margin: 0.25rem 0;
+}
+
+.ai-markdown p:first-child {
+  margin-top: 0;
+}
+
+.ai-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.ai-markdown h1, .ai-markdown h2, .ai-markdown h3,
+.ai-markdown h4, .ai-markdown h5, .ai-markdown h6 {
+  font-weight: 600;
+  margin: 0.5rem 0 0.25rem;
+  line-height: 1.3;
+}
+
+.ai-markdown h1 { font-size: 0.875rem; }
+.ai-markdown h2 { font-size: 0.8125rem; }
+.ai-markdown h3 { font-size: 0.75rem; }
+
+.ai-markdown ul, .ai-markdown ol {
+  padding-left: 1.25rem;
+  margin: 0.25rem 0;
+}
+
+.ai-markdown li {
+  margin: 0.125rem 0;
+}
+
+.ai-markdown ul { list-style: disc; }
+.ai-markdown ol { list-style: decimal; }
+
+.ai-markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  background: var(--muted);
+  padding: 0.125rem 0.25rem;
+  border-radius: var(--radius-sm);
+}
+
+.ai-markdown pre {
+  margin: 0.375rem 0;
+  padding: 0.5rem;
+  background: var(--muted);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+}
+
+.ai-markdown pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.6875rem;
+}
+
+.ai-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.5rem 0;
+}
+
+.ai-markdown strong {
+  font-weight: 600;
+}
+
+.ai-markdown a {
+  color: var(--primary);
+}
+
+.ai-markdown a:hover {
+  text-decoration: underline;
+}
+
+.ai-markdown blockquote {
+  border-left: 2px solid var(--border);
+  padding-left: 0.625rem;
+  margin: 0.375rem 0;
+  color: var(--muted-foreground);
+}
+
+/* AI sidebar — file group flash highlight (on marker click) */
+.ai-file-group-highlight {
+  animation: ai-file-flash 1.2s ease-out;
+}
+
+@keyframes ai-file-flash {
+  0% { background: transparent; }
+  10% { background: var(--muted); }
+  30% { background: transparent; }
+  45% { background: var(--muted); }
+  65% { background: transparent; }
+  100% { background: transparent; }
+}
+
+/* Custom diff font overrides — user-level, must come last to win over element styles.
+   Variables are set on :root by App.tsx when the user picks a custom font/size. */
+.review-comment-markdown .inline-code,
+.review-comment-body .inline-code,
+.review-comment-markdown .inline-code-block,
+.review-comment-body .inline-code-block,
+.review-comment-markdown .inline-code-block code,
+.review-comment-body .inline-code-block code,
+.export-code-block,
+.suggestion-block-code code,
+.suggestion-modal-original,
+.suggestion-modal-original code,
+.suggestion-diff,
+.ai-markdown code {
+  font-family: var(--diff-font-override, var(--font-mono)) !important;
+}
+
+/* Font size override — only takes effect when --diff-font-size-override is set on :root */
+:root[style*="--diff-font-size-override"] .review-comment-markdown .inline-code,
+:root[style*="--diff-font-size-override"] .review-comment-body .inline-code,
+:root[style*="--diff-font-size-override"] .review-comment-markdown .inline-code-block,
+:root[style*="--diff-font-size-override"] .review-comment-body .inline-code-block,
+:root[style*="--diff-font-size-override"] .review-comment-markdown .inline-code-block code,
+:root[style*="--diff-font-size-override"] .review-comment-body .inline-code-block code,
+:root[style*="--diff-font-size-override"] .export-code-block,
+:root[style*="--diff-font-size-override"] .suggestion-block-code code,
+:root[style*="--diff-font-size-override"] .suggestion-modal-original,
+:root[style*="--diff-font-size-override"] .suggestion-modal-original code,
+:root[style*="--diff-font-size-override"] .suggestion-diff,
+:root[style*="--diff-font-size-override"] .ai-markdown code {
+  font-size: var(--diff-font-size-override) !important;
+}
+
+/* Popover animation */
+@keyframes popover-in {
+  from { opacity: 0; transform: scale(0.97) translateY(-4px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+.popover-enter { animation: popover-in 0.12s ease-out; }
+
+/* =====================================================
+   PR Switch Loading Indicators
+   ===================================================== */
+
+@keyframes shimmer-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
+.pr-switch-shimmer {
+  height: 2px;
+  overflow: hidden;
+}
+
+.pr-switch-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 25%;
+  background: linear-gradient(90deg, transparent, oklch(from var(--accent) l c h / 0.8), transparent);
+  animation: shimmer-slide 1.2s ease-in-out infinite;
+}
+
+/*  3×3 grid — one lit block chases clockwise around the perimeter.
+    DOM order:  1 2 3 / 4 5 6 / 7 8 9     (5 = center, hidden)
+    Chase order: 0 1 2 / 7 · 3 / 6 5 4    */
+
+@keyframes block-chase {
+  0%, 12% { opacity: 1; }
+  13%, 100% { opacity: 0.1; }
+}
+
+.pr-switch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 6px);
+  grid-template-rows: repeat(3, 6px);
+  gap: 3px;
+}
+
+.pr-switch-grid > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: oklch(from var(--accent) l c h);
+  opacity: 0.1;
+  animation: block-chase 1s linear infinite;
+}
+
+.pr-switch-grid > span:nth-child(5) { opacity: 0.1; animation: none; }
+
+.pr-switch-grid > span:nth-child(1) { animation-delay: 0s; }
+.pr-switch-grid > span:nth-child(2) { animation-delay: 0.125s; }
+.pr-switch-grid > span:nth-child(3) { animation-delay: 0.25s; }
+.pr-switch-grid > span:nth-child(6) { animation-delay: 0.375s; }
+.pr-switch-grid > span:nth-child(9) { animation-delay: 0.5s; }
+.pr-switch-grid > span:nth-child(8) { animation-delay: 0.625s; }
+.pr-switch-grid > span:nth-child(7) { animation-delay: 0.75s; }
+.pr-switch-grid > span:nth-child(4) { animation-delay: 0.875s; }
+
+@keyframes overlay-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.pr-switch-overlay {
+  animation: overlay-fade-in 0.15s ease-out both;
+}
+
+/* Fenced code in a Markdown preview (including Mermaid and Graphviz fences,
+   which the review shows as code, never as diagrams): the plan editor's
+   `pre code.pn-code` layout (packages/editor/index.css), which this app's
+   stylesheet does not otherwise carry. */
+[data-markdown-preview] pre code.pn-code {
+  display: block;
+  padding: 1rem;
+  border-radius: var(--radius);
+  background: var(--code-bg) !important;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-markdown-preview] pre code.pn-code[data-keep-layout] {
+  white-space: pre;
+  overflow-wrap: normal;
+  min-width: max-content;
+}
+
+/* Code navigation peek panel — strip the syntax theme's block background */
+.code-nav-peek code,
+.code-nav-peek .pn-code {
+  background: transparent !important;
+}
+
+/* =====================================================
+   Scroll-fade
+   Soft mask fade on the top/bottom edges of a scroll container so
+   content dissolves into the surface instead of hard-cutting at the
+   edge. Applied directly to the scrolling element (OverlayScrollArea
+   renders the scroll node), e.g. the PR Overview panel regions.
+
+   Scroll-aware where supported (top crisp at the start, bottom crisp
+   at the end, both faded mid-scroll); falls back to a static both-edge
+   fade otherwise. The mask is painted on the viewport box, so it stays
+   pinned to the edges while content scrolls underneath.
+   ===================================================== */
+@property --sf-top {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --sf-bottom {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.scroll-fade {
+  --sf-size: min(2.5rem, 12%);
+  /* Fallback (no scroll-driven animations): static fade on both edges. */
+  --sf-top: var(--sf-size);
+  --sf-bottom: var(--sf-size);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sf-top), #000 calc(100% - var(--sf-bottom)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sf-top), #000 calc(100% - var(--sf-bottom)), transparent 100%);
+}
+
+@supports (animation-timeline: scroll()) {
+  .scroll-fade {
+    --sf-top: 0px;
+    --sf-bottom: var(--sf-size);
+    animation: sf-fade-top linear both, sf-fade-bottom linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0 var(--sf-reveal, 96px), calc(100% - var(--sf-reveal, 96px)) 100%;
+  }
+  @keyframes sf-fade-top { to { --sf-top: var(--sf-size); } }
+  @keyframes sf-fade-bottom { to { --sf-bottom: 0px; } }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-fade {
+    animation: none;
+    --sf-top: var(--sf-size);
+    --sf-bottom: var(--sf-size);
+  }
+}
+
+/* =====================================================
+   Compact markdown (PR Overview)
+   The shared BlockRenderer (RenderedMarkdown) is sized for full-page plans —
+   24px headings, 15px body, wide margins. `.md-compact` shrinks it to fit the
+   dense PR panel by overriding those inline utilities via specificity, so no
+   changes to the shared renderer components are needed.
+   ===================================================== */
+.md-compact {
+  font-size: 0.8125rem; /* 13px base */
+  line-height: 1.55;
+}
+.md-compact > :first-child { margin-top: 0; }
+.md-compact h1 { font-size: 0.9375rem; line-height: 1.35; margin: 0.75rem 0 0.375rem; letter-spacing: normal; } /* 15px */
+.md-compact h2 { font-size: 0.875rem;  line-height: 1.35; margin: 0.75rem 0 0.25rem; }  /* 14px */
+.md-compact h3 { font-size: 0.8125rem; line-height: 1.4;  margin: 0.625rem 0 0.25rem; } /* 13px */
+.md-compact h4,
+.md-compact h5,
+.md-compact h6 { font-size: 0.8125rem; line-height: 1.4; margin: 0.5rem 0 0.25rem; }
+.md-compact p  { font-size: 0.8125rem; line-height: 1.6; margin-bottom: 0.5rem; } /* 13px */
+/* list items (and other text-sm prose) render at the plan's 14px — bring them
+   down to the 13px body and give a matching line-height. */
+.md-compact .text-sm { font-size: 0.8125rem; line-height: 1.55; }
+.md-compact hr { margin: 0.875rem 0; }
+.md-compact blockquote { margin: 0.5rem 0; }
+/* Code blocks: the plan-sized CodeBlock keeps text-[13px] + a 20px my-5 margin,
+   so it reads bulky next to the 13px body. Shrink the font below the body and
+   tighten the box. `.my-5` is unique to the code-block wrapper in this renderer. */
+.md-compact .my-5 { margin-top: 0.625rem; margin-bottom: 0.625rem; } /* was 20px */
+.md-compact pre { font-size: 0.75rem; }                              /* 12px, under the body */
+.md-compact pre code.pn-code { padding: 0.5rem 0.625rem; }           /* tighter than the 1rem default */
+
+/* PR description + comment media: cap wide screenshots/videos to the card width
+   (GitHub embeds them at their natural size, e.g. width="1440"), and wrap long
+   unbroken tokens (Vercel bot hashes, long URLs) so content never bleeds past
+   the card edge. */
+.md-compact img,
+.md-compact video,
+.review-comment-markdown img,
+.review-comment-markdown video {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.md-compact,
+.review-comment-markdown {
+  overflow-wrap: anywhere;
+}
+
+/* =====================================================
+   The code review sidebar (approved design record
+   "review-sidebar-aligned"). Two left edges for the whole panel: containers
+   (row fills, the Go to file field, the pills) on x = 8, content (icons,
+   chevrons, tab text, the sentence, the progress words) on x = 16; labels on
+   x = 34. Numbers in two right-aligned columns ending on the row's right
+   edge. One spacing scale: 12 px between sections, 8 or 4 between related
+   rows, 28 px rows touching. One line: the tabs' track (plus the sticky
+   block's edge while files scroll under it). Selected and pressed states are
+   a quiet grey fill: no coloured bars, no added borders, glows or gradients.
+   Unlayered on purpose: these win over the shared .file-tree-item rules
+   (theme.css) and the Tailwind utilities in the rows.
+   ===================================================== */
+.review-sidebar {
+  --sidebar-fill: color-mix(in oklab, var(--foreground) 6%, transparent);
+  --sidebar-fill-strong: color-mix(in oklab, var(--foreground) 9%, transparent);
+  --sidebar-line: color-mix(in oklab, var(--foreground) 9%, transparent);
+  --sidebar-text-tertiary: var(--muted-foreground);
+  --sidebar-row-fg: color-mix(in oklab, var(--foreground) 88%, var(--background));
+  background: var(--background);
+  border-right-color: color-mix(in oklab, var(--border) 50%, transparent);
+}
+
+/* The tools and progress rows stuck over the list: a hairline only while
+   files are scrolled under them. */
+.review-sticky-tools {
+  transition: box-shadow 150ms ease-out;
+}
+.review-sticky-tools[data-stuck] {
+  box-shadow: 0 1px 0 var(--sidebar-line);
+}
+/* Keep a row brought into view clear of the sticky block. */
+.review-sidebar :is(.file-tree-item, .review-folder-row, .panel-section-heading) {
+  scroll-margin-top: 36px;
+}
+
+/* File rows: 28 px, touching; the selected row a grey fill. A row with
+   comments or a staged file keeps no tint (its badge and + say it). */
+.review-sidebar .file-tree-item {
+  min-height: 24px;
+  height: 24px;
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-right: 8px;
+  gap: 6px;
+  border-radius: 4px;
+  font-weight: 400;
+  color: color-mix(in oklab, var(--foreground) 88%, var(--background));
+}
+.review-sidebar .file-tree-item.viewed {
+  color: var(--muted-foreground);
+}
+.review-sidebar .file-tree-item .stage-plus {
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.review-sidebar .file-tree-item:is(:hover, :focus-within, .active) .stage-plus,
+.review-sidebar .file-tree-item .stage-plus:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .review-sidebar .file-tree-item .stage-plus {
+    opacity: 1;
+  }
+}
+.review-sidebar .file-tree-item.has-annotations {
+  background: transparent;
+}
+.review-sidebar .file-tree-item:hover {
+  background: var(--sidebar-fill);
+  color: var(--foreground);
+}
+.review-sidebar .file-tree-item.scroll-active {
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+}
+.review-sidebar .file-tree-item.active,
+.review-sidebar .file-tree-item.active.has-annotations {
+  background: var(--sidebar-fill-strong);
+  color: var(--foreground);
+}
+.review-sidebar .file-tree-item.active .stage-plus:not(:hover) {
+  border-color: var(--border);
+}
+.review-sidebar .file-tree-item:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+  outline-offset: -2px;
+}
+
+/* A file row's lead: [viewed][git add][letter] name [badges]. The room the
+   12 px indent costs comes out of the gaps around the change letter and the
+   comment badge, so names keep their width. */
+.review-file-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.review-change-letter {
+  display: flex;
+  flex-shrink: 0;
+  margin: 0 -2px;
+}
+.review-file-row-main > .truncate ~ * {
+  margin-left: -2px;
+}
+
+/* 24 px targets for the 16 px Viewed and Git add controls (WCAG 2.2): the
+   hit area grows 4 px each way, and 2 px more space keeps the two from
+   overlapping. */
+.review-sidebar .file-tree-item :is([role="checkbox"], .stage-plus) {
+  position: relative;
+}
+.review-sidebar .file-tree-item :is([role="checkbox"], .stage-plus)::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.review-sidebar .file-tree-item .review-file-row-main > .w-4.h-4:not([role="checkbox"]) {
+  width: 10px;
+}
+.review-sidebar .file-tree-item .review-file-row-main > .stage-plus {
+  margin: 0 -3px;
+}
+
+/* The +/- number columns (CountColumns). The panel sets the widths from its
+   widest numbers (--count-add-w / --count-del-w). */
+.review-count-columns {
+  display: grid;
+  grid-template-columns:
+    minmax(var(--count-add-w, 3ch), max-content)
+    minmax(var(--count-del-w, 3ch), max-content);
+  column-gap: 4px;
+  justify-items: end;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.review-count-columns[data-count-columns="quiet"],
+.review-count-columns[data-count-columns="quiet"] :is(.additions, .deletions),
+.review-kind-viewed {
+  color: var(--sidebar-text-tertiary);
+}
+.review-kind-viewed {
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* All files' "changed on disk" dot on a changed row: just left of the + column,
+   whose width the panel sets. 11 px so `ch` in the widths is the numbers' ch.
+   Without numbers (a narrow panel) it takes their place. */
+.review-on-disk-dot {
+  font-size: 12px;
+  right: calc(8px + var(--count-del-w, 3ch) + 4px + var(--count-add-w, 3ch) + 6px);
+}
+.review-sidebar[data-compact-rows] .review-on-disk-dot {
+  right: 8px;
+}
+/* The name ends before the dot instead of running under it. */
+[data-repo-changed]:has(> .review-on-disk-dot) .review-file-row-main {
+  padding-right: 10px;
+}
+
+/* Folder rows of the Changes tree: the chevron on the content edge, the name
+   on the label edge; tertiary grey, lighter than a group heading. */
+.review-folder-row {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  color: var(--muted-foreground);
+  transition: background-color 120ms, color 120ms;
+}
+.review-folder-row:hover {
+  background: var(--sidebar-fill);
+  color: var(--foreground);
+}
+.review-folder-row:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+  outline-offset: -2px;
+}
+
+/* Group headings (PanelSectionHeader): flush, heavier and darker than
+   folders. The chevron after the label shows on a folded group, on hover and
+   on keyboard focus, and always on touch screens. */
+.panel-section-heading {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 4px;
+  text-align: left;
+  cursor: pointer;
+  color: color-mix(in oklab, var(--foreground) 78%, var(--background));
+  transition: background-color 120ms, color 120ms;
+}
+.panel-section-heading:hover {
+  background: var(--sidebar-fill);
+  color: var(--foreground);
+}
+.panel-section-heading:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+  outline-offset: -2px;
+}
+.panel-heading-icon {
+  width: 12px;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  color: var(--sidebar-text-tertiary);
+}
+.panel-section-heading:hover .panel-heading-icon {
+  color: var(--muted-foreground);
+}
+.panel-heading-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+}
+.panel-heading-chevron {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  margin-left: -2px;
+  color: var(--sidebar-text-tertiary);
+  opacity: 0;
+  transform: rotate(90deg);
+  transition: opacity 120ms, transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.panel-section-heading[data-collapsed] .panel-heading-chevron {
+  opacity: 1;
+  transform: none;
+}
+.panel-section-heading:is(:hover, :focus-visible) .panel-heading-chevron {
+  opacity: 1;
+  color: var(--muted-foreground);
+}
+@media (hover: none) {
+  .panel-heading-chevron {
+    opacity: 1;
+  }
+}
+
+/* A narrow panel (COMPACT_ROWS_WIDTH): headings, folders and files drop their
+   numbers so names keep the room; All changes keeps its totals, the
+   heading's spoken name keeps its numbers, and the progress line wraps
+   between its parts. */
+.review-sidebar[data-compact-rows] :is(.file-tree-item, .review-folder-row) > .review-count-columns,
+.review-sidebar[data-compact-rows] .panel-section-heading [data-kind-counts],
+.review-sidebar[data-compact-rows] [data-progress-dot] {
+  display: none;
+}
+
+/* Groups: 12 px between them. */
+.review-panel-group + .review-panel-group {
+  margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-sticky-tools,
+  .review-folder-row,
+  .panel-section-heading,
+  .panel-heading-chevron {
+    transition: none;
+  }
+}
+
+.review-sidebar :is([data-review-panel-header], [data-review-views-nav], [data-panel-controls-row], [data-panel-search-field]) .font-mono {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-sidebar [data-go-to-file-button],
+.review-sidebar .panel-utility-button {
+  border-radius: 4px;
+}
+
+.review-sidebar :is([data-go-to-file-button], [data-panel-view], .panel-utility-button) svg {
+  width: 16px;
+  height: 16px;
+}
+
+.review-sidebar [data-panel-sentence] {
+  margin-top: 4px;
+  padding-inline: 0;
+  column-gap: 0;
+  line-height: 28px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.review-sidebar [data-panel-sentence] button {
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding-inline: 8px;
+  gap: 4px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 28px;
+  font-weight: 500;
+  color: var(--foreground);
+  text-decoration-line: none;
+}
+
+.review-sidebar [data-panel-sentence] button[data-popup-open] {
+  background: var(--sidebar-fill-strong);
+}
+
+.review-sidebar [data-panel-sentence] button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.review-sidebar [data-nav-row] {
+  height: 28px;
+  padding-inline: 8px;
+  gap: 4px;
+  border-radius: 4px;
+  font-weight: 400;
+}
+
+.review-sidebar [data-nav-row]:not([aria-current]):not(:hover) {
+  color: var(--sidebar-row-fg);
+}
+
+.review-sidebar [data-nav-row] > :first-child {
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+}
+
+.review-sidebar [data-nav-count] {
+  margin-left: auto;
+  padding: 0;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-sidebar [data-nav-count]:not(.text-warning) {
+  color: var(--muted-foreground);
+}
+
+.review-sidebar [data-review-sticky-tools] {
+  padding-bottom: 0;
+}
+
+.review-sidebar [data-review-file-filter] [data-review-sticky-tools] {
+  padding-block: 12px;
+}
+
+.review-sidebar [data-panel-controls-row] {
+  min-height: 28px;
+}
+
+.review-sidebar [data-tree-scope] {
+  height: 28px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 4px;
+  font-weight: 400;
+}
+
+.review-sidebar [data-tree-scope="all"] {
+  padding-right: 10px;
+}
+
+.review-sidebar [data-tree-scope="all"] [data-repo-listing-dot] {
+  top: 6px;
+  right: 3px;
+}
+
+.review-sidebar [data-tree-scope]:not([aria-pressed="true"]):not(:hover) {
+  color: var(--sidebar-row-fg);
+}
+
+.review-sidebar [data-panel-tools] {
+  margin-right: 4px;
+}
+
+.review-sidebar [data-panel-search-field] {
+  height: 28px !important;
+  margin-top: 4px;
+  padding-inline: 0;
+  border-bottom: 0;
+}
+
+.review-sidebar [data-panel-search-field] input {
+  height: 28px;
+  padding-left: 28px;
+  border-radius: 4px;
+  background: var(--sidebar-fill);
+  font-size: 13px;
+}
+
+.review-sidebar [data-panel-search-field] input + div {
+  right: 6px;
+}
+
+.review-sidebar [data-panel-search-field] .relative > svg:first-child {
+  width: 16px;
+  height: 16px;
+}
+
+html:has([data-pn-compact-touch-layout='true']) :is(.review-sidebar .file-tree-item, .review-sidebar .review-folder-row, .review-sidebar .panel-section-heading, .review-sidebar [data-nav-row]) {
+  min-height: var(--pn-touch-target);
+  height: var(--pn-touch-target);
+}
+html:has([data-pn-compact-touch-layout='true']) :is([data-panel-view], [data-tree-scope], [data-panel-sentence] button, [data-menu-version] a) {
+  min-block-size: var(--pn-touch-target);
+  touch-action: manipulation;
+}
+html:has([data-pn-compact-touch-layout='true']) :is([data-go-to-file-button], [data-tree-collapse-all-files]) {
+  min-block-size: var(--pn-touch-target);
+  min-inline-size: var(--pn-touch-target);
+}
+html:has([data-pn-compact-touch-layout='true']) [data-menu-version] a {
+  display: inline-flex;
+  align-items: center;
+}
+
+html:has([data-pn-compact-touch-layout='true']) [data-review-sidebar-tab] {
+  min-width: var(--pn-touch-target);
+}
