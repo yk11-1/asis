@@ -247,11 +247,27 @@ export class T3Reviews {
     this.openingIds.add(id);
     try {
       const [executable, ...prefix] = this.command;
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PLANNOTATOR_DATA_DIR: this.dataDir,
+        PLANNOTATOR_CWD: this.cwd,
+        PLANNOTATOR_ORIGIN: "claude-code",
+        PLANNOTATOR_REMOTE: "0",
+        PLANNOTATOR_READY_FILE: this.path(review, "ready.jsonl"),
+        PLANNOTATOR_HOST_RESULT_FILE: this.path(review, "result.json"),
+        PLANNOTATOR_HOST_REVIEW_ID: id,
+        PLANNOTATOR_SESSION_BRIDGE_TOKEN: review.token,
+        PLANNOTATOR_SESSION_BRIDGE_HOST: "t3",
+        PLANNOTATOR_SESSION_BRIDGE_MODES: "turn",
+      };
+      // ASIS_* variables take precedence over PLANNOTATOR_* in asis builds; clear
+      // inherited values so the spawned CLI always uses this T3 launch's overrides.
+      delete childEnv.ASIS_DATA_DIR;
+      delete childEnv.ASIS_ORIGIN;
+      delete childEnv.ASIS_REMOTE;
+      delete childEnv.ASIS_READY_FILE;
       const child = spawn(executable!, [...prefix, ...args], { cwd: this.cwd, detached: true, windowsHide: true, stdio: [stdin === undefined ? "ignore" : "pipe", log, log],
-        env: { ...process.env, PLANNOTATOR_DATA_DIR: this.dataDir, PLANNOTATOR_CWD: this.cwd,
-          PLANNOTATOR_ORIGIN: "claude-code", PLANNOTATOR_REMOTE: "0", PLANNOTATOR_READY_FILE: this.path(review, "ready.jsonl"),
-          PLANNOTATOR_HOST_RESULT_FILE: this.path(review, "result.json"), PLANNOTATOR_HOST_REVIEW_ID: id,
-          PLANNOTATOR_SESSION_BRIDGE_TOKEN: review.token, PLANNOTATOR_SESSION_BRIDGE_HOST: "t3", PLANNOTATOR_SESSION_BRIDGE_MODES: "turn" } });
+        env: childEnv });
       let exited = false;
       let failure: Error | undefined;
       child.once("error", (error) => { failure = error; });

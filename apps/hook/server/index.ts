@@ -3435,7 +3435,7 @@ if (args[0] === "sessions") {
       stopHookActive: !!event.stop_hook_active,
     });
     if (skipReason) {
-      logCodexStopSkip(skipReason, { debug: process.env.PLANNOTATOR_DEBUG });
+      logCodexStopSkip(skipReason, { debug: process.env.ASIS_DEBUG ?? process.env.PLANNOTATOR_DEBUG });
     }
     if (fallbackTurnId) {
       logCodexStopTurnIdFallback(fallbackTurnId);

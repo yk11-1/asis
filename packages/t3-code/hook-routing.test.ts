@@ -42,7 +42,9 @@ describe("T3 routing from Claude's actual tool-call identity", () => {
   test("preserves ordinary commands without a configured connection or for scripted gates", async () => {
     const event = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: tool, session_id: "session", cwd: "/same-folder", tool_input: { command: "plannotator review" } };
     expect(await prepareT3Hook(event, ["plannotator"], "/a-data-directory-that-does-not-exist", sdk)).toEqual({});
+    expect(await prepareT3Hook({ ...event, tool_input: { command: "asis review" } }, ["asis"], "/a-data-directory-that-does-not-exist", sdk)).toEqual({});
     expect(await prepareT3Hook({ ...event, tool_input: { command: "plannotator annotate notes.md --require-approval" } }, ["plannotator"], "/missing", sdk)).toEqual({});
+    expect(await prepareT3Hook({ ...event, tool_input: { command: "asis annotate notes.md --gate --json --result-file out.json" } }, ["asis"], "/missing", sdk)).toEqual({});
     expect(await prepareT3Hook({ ...event, agent_id: "subagent" }, ["plannotator"], "/missing", sdk)).toEqual({});
   });
   test("Bedrock and Vertex tool-call ids are routed like first-party ones", async () => {

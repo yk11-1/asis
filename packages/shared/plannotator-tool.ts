@@ -899,8 +899,8 @@ const COMMAND_ACTIONS: Record<string, PlannotatorToolAction> = {
  * for the CLI.
  *
  * Taken over: one simple command (see `simpleShellCommandWords`) whose first
- * word is exactly `plannotator` (the installed binary on PATH; a path such as
- * `./plannotator` is a dev build and runs for real), with subcommand
+ * word is exactly `plannotator` or `asis` (the installed binary on PATH; a path such as
+ * `./plannotator` or `./asis` is a dev build and runs for real), with subcommand
  * `annotate`, `review`, `annotate-last` or `last`, carrying only what the tool
  * represents: annotate `<target>` (or several targets that all read as file
  * paths, `looksLikeFilePath`, which become `target: [...]`, a review of
@@ -926,7 +926,7 @@ export function plannotatorCommandToToolInput(
   const words = simpleShellCommandWords(command)
   if (!words || words.length < 2) return null
   const program = words[0] as string
-  if (program !== 'plannotator') return null
+  if (program !== 'plannotator' && program !== 'asis') return null
   const action = COMMAND_ACTIONS[words[1] as string]
   if (!action) return null
 

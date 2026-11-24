@@ -68,6 +68,20 @@ describe('plannotatorCommandToToolInput: taken over', () => {
       expect(parsePlannotatorToolInput(take(command)).ok).toBe(true)
     }
   })
+
+  test('asis binary commands follow the same take-over rules as plannotator', () => {
+    expect(take('asis annotate notes.md --gate --json')).toEqual({ action: 'annotate', target: 'notes.md', gate: true })
+    expect(take('asis review --base main ../wt')).toEqual({ action: 'review', target: '../wt', options: { base: 'main' } })
+    expect(take('asis last')).toEqual({ action: 'last' })
+    expect(take('asis annotate-last --json')).toEqual({ action: 'last' })
+    expectPassThrough([
+      'asis annotate a.md --gate --json --result-file out.json',
+      'asis annotate a.md --gate --json --require-approval',
+      './asis review',
+      '/tmp/dev/asis annotate x.md',
+      'asisx annotate a.md',
+    ])
+  })
 })
 
 describe('plannotatorCommandToToolInput: passed through', () => {
