@@ -11,7 +11,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -77,6 +77,17 @@ describe("strict annotate exit policy", () => {
     expect(
       annotateOutcomeExitCode(
         { approved: false, exit: false, feedback: "revise" },
+        true,
+      ),
+    ).toBe(1);
+    expect(
+      annotateOutcomeExitCode(
+        {
+          approved: false,
+          exit: false,
+          nothingToSend: true,
+          feedback: "User reviewed the document and has no feedback.",
+        },
         true,
       ),
     ).toBe(1);
@@ -230,10 +241,12 @@ describe("atomic annotate result publication", () => {
     expect(await readdir(directory)).toEqual(["result.json"]);
   });
 
-  test("rejects a missing parent and an existing destination", async () => {
+  test("rejects a missing parent, a non-directory parent, and an existing destination", async () => {
     const directory = await makeTemporaryDirectory();
     const missingParentResult = join(directory, "missing", "result.json");
+    const fileAsParent = join(directory, "not-a-dir");
     const existingResult = join(directory, "existing.json");
+    await writeFile(fileAsParent, "regular file", "utf8");
     await writeFile(existingResult, "existing", "utf8");
 
     await expect(
@@ -242,9 +255,15 @@ describe("atomic annotate result publication", () => {
       `Result file parent does not exist: ${join(directory, "missing")}`,
     );
     await expect(
+      assertResultPathAvailable(join(fileAsParent, "result.json")),
+    ).rejects.toThrow();
+    await expect(
       assertResultPathAvailable(existingResult),
     ).rejects.toThrow(`Result file already exists: ${existingResult}`);
-    expect(await readdir(directory)).toEqual(["existing.json"]);
+    expect((await readdir(directory)).sort()).toEqual([
+      "existing.json",
+      "not-a-dir",
+    ]);
   });
 
   test.skipIf(process.platform === "win32")(
@@ -257,6 +276,27 @@ describe("atomic annotate result publication", () => {
       await expect(
         assertResultPathAvailable(resultFile),
       ).rejects.toThrow(`Result file already exists: ${resultFile}`);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "never follows or overwrites a dangling symlink created after validation",
+    async () => {
+      const directory = await makeTemporaryDirectory();
+      const target = join(directory, "missing-target");
+      const resultFile = join(directory, "result.json");
+      await assertResultPathAvailable(resultFile);
+      await symlink(target, resultFile);
+
+      await expect(
+        writeAnnotateResultFile(
+          resultFile,
+          '{"decision":"approved"}',
+        ),
+      ).rejects.toThrow();
+
+      expect(existsSync(target)).toBe(false);
+      expect(await readdir(directory)).toEqual(["result.json"]);
     },
   );
 
