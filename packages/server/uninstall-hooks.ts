@@ -30,18 +30,18 @@ function commandParts(command: string) {
   return { executable, args: /[\r\n]/.test(tail) ? null : simpleShellCommandWords(tail) };
 }
 
-function isPlannotatorExecutable(
+function isAsisExecutable(
   executable: string,
   binaryPaths: readonly string[],
   platform: NodeJS.Platform,
   allowRelocatedBinary: boolean,
 ): boolean {
-  if (executable === "plannotator") return true;
-  if (platform === "win32" && /^(?:plannotator|plannotator\.exe)$/i.test(executable)) return true;
+  if (executable === "asis") return true;
+  if (platform === "win32" && /^(?:asis|asis\.exe)$/i.test(executable)) return true;
   if (binaryPaths.some((path) => sameCommand(executable, path, platform))) return true;
   if (!allowRelocatedBinary || !isAbsolute(executable)) return false;
   const name = basename(executable).toLowerCase();
-  return name === "plannotator" || name === "plannotator.exe";
+  return name === "asis" || name === "asis.exe";
 }
 
 /** The whole command is an install path, as written: install.sh writes the Codex hook unquoted, so a path with spaces is one word there. */
@@ -50,23 +50,28 @@ function isBinaryPathCommand(command: string, binaryPaths: readonly string[], ta
   return binaryPaths.some((path) => sameCommand(trimmed, `${path}${tail}`, platform));
 }
 
-/** Only supported hook arguments are safe to remove automatically. */
+/** Only supported Asis hook arguments are safe to remove automatically. */
 export function isManagedHook(
   value: unknown,
   binaryPaths: readonly string[],
   suffix: HookSuffix,
   platform: NodeJS.Platform,
   allowRelocatedBinary = false,
+  recordedCommands?: ReadonlySet<string>,
 ): boolean {
   const hook = asRecord(value);
   if (!hook || hook.type !== "command" || typeof hook.command !== "string") return false;
   if (suffix === "t3-hook") {
     const parsed = parseT3HookCommand(hook.command);
-    return parsed !== undefined && isPlannotatorExecutable(parsed.executable, binaryPaths, platform, false);
+    return parsed !== undefined && isAsisExecutable(parsed.executable, binaryPaths, platform, false);
+  }
+  if (recordedCommands?.has(hook.command.trim())) {
+    const parsed = commandParts(hook.command);
+    if (parsed && isAsisExecutable(parsed.executable, binaryPaths, platform, true)) return true;
   }
   if (isBinaryPathCommand(hook.command, binaryPaths, suffix ? ` ${suffix}` : "", platform)) return true;
   const parsed = commandParts(hook.command);
-  if (!parsed || !parsed.args || !isPlannotatorExecutable(parsed.executable, binaryPaths, platform, allowRelocatedBinary)) return false;
+  if (!parsed || !parsed.args || !isAsisExecutable(parsed.executable, binaryPaths, platform, allowRelocatedBinary)) return false;
 
   const remaining: string[] = [];
   let browserSeen = false;
@@ -151,24 +156,25 @@ export function remainingHookReferences(
   allowRelocatedBinary: boolean,
   projectedRemovals: readonly ManagedHookSpec[] = [],
   removedVibeIndices: ReadonlySet<number> = new Set(),
+  recordedCommands?: ReadonlySet<string>,
 ): string[] {
   const root = asRecord(config);
-  const invokesPlannotator = (command: unknown): boolean => {
+  const invokesAsis = (command: unknown): boolean => {
     if (typeof command !== "string") return false;
     // An install path written unquoted, spaces and all, as its first word.
     const trimmed = command.trim();
     if (binaryPaths.some((path) => sameCommand(trimmed.slice(0, path.length), path, platform) && /^(?:\s|$)/.test(trimmed.slice(path.length)))) return true;
     const gated = parseT3HookCommand(command)?.executable;
-    if (gated && isPlannotatorExecutable(gated, binaryPaths, platform, allowRelocatedBinary)) return true;
+    if (gated && isAsisExecutable(gated, binaryPaths, platform, allowRelocatedBinary)) return true;
     return commandSegments(command).some((segment) => {
       const executable = commandParts(withoutAssignments(segment))?.executable;
-      return executable !== undefined && isPlannotatorExecutable(executable, binaryPaths, platform, allowRelocatedBinary);
+      return executable !== undefined && isAsisExecutable(executable, binaryPaths, platform, allowRelocatedBinary);
     });
   };
   // Vibe stores commands directly in [[hooks]], rather than nested event entries.
   if (Array.isArray(root?.hooks)) {
     return root.hooks.flatMap((value: unknown, index) =>
-      !removedVibeIndices.has(index) && invokesPlannotator(asRecord(value)?.command) ? [`hooks[${index}].command`] : [],
+      !removedVibeIndices.has(index) && invokesAsis(asRecord(value)?.command) ? [`hooks[${index}].command`] : [],
     );
   }
   const hooks = root ? asRecord(root.hooks) : null;
@@ -184,8 +190,8 @@ export function remainingHookReferences(
         if (!hook || hook.type !== "command" || typeof hook.command !== "string") return;
         const willRemove = projectedRemovals.some((spec) => spec.event === event
           && (spec.matcher === undefined || spec.matcher === entry.matcher)
-          && isManagedHook(hook, binaryPaths, spec.suffix, platform, allowRelocatedBinary));
-        if (!willRemove && invokesPlannotator(hook.command)) {
+          && isManagedHook(hook, binaryPaths, spec.suffix, platform, allowRelocatedBinary, recordedCommands));
+        if (!willRemove && invokesAsis(hook.command)) {
           references.push(`hooks.${event}[${entryIndex}].hooks[${hookIndex}].command`);
         }
       });

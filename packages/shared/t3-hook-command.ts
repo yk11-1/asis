@@ -3,6 +3,26 @@ import { simpleShellCommandWords } from "./plannotator-tool";
 
 /** `<settings.json><suffix>`: the copy `t3-hook install` keeps of settings before its first change; uninstall removes it. */
 export const T3_SETTINGS_BACKUP_SUFFIX = ".plannotator-t3.bak";
+export const ASIS_T3_SETTINGS_BACKUP_SUFFIX = ".asis-t3.bak";
+
+export type T3HookProduct = "asis" | "plannotator";
+
+export function t3HookProduct(executable: string): T3HookProduct | undefined {
+  const trimmed = executable.trim();
+  if (trimmed === "asis" || trimmed === "asis.exe") return "asis";
+  if (trimmed === "plannotator" || trimmed === "plannotator.exe") return "plannotator";
+  if (!isAbsolute(trimmed)) return undefined;
+  const name = basename(trimmed).toLowerCase();
+  if (name === "asis" || name === "asis.exe") return "asis";
+  if (name === "plannotator" || name === "plannotator.exe") return "plannotator";
+  return undefined;
+}
+
+export function t3SettingsBackupSuffix(executable: string): string {
+  return t3HookProduct(executable) === "asis"
+    ? ASIS_T3_SETTINGS_BACKUP_SUFFIX
+    : T3_SETTINGS_BACKUP_SUFFIX;
+}
 
 export function quoteHookWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -28,7 +48,8 @@ const T3_HOOK_GATE_OPEN_SDK_ONLY = 'case "$CLAUDE_CODE_ENTRYPOINT" in sdk*) ';
 const T3_HOOK_GATE_CLOSE = ";; esac";
 
 export function t3HookCommand(executable: string, dataDir: string): string {
-  return `${T3_HOOK_GATE_OPEN}PLANNOTATOR_DATA_DIR=${quoteHookWord(dataDir)} ${quoteHookWord(executable)} t3-hook${T3_HOOK_GATE_CLOSE}`;
+  const envVar = t3HookProduct(executable) === "asis" ? "ASIS_DATA_DIR" : "PLANNOTATOR_DATA_DIR";
+  return `${T3_HOOK_GATE_OPEN}${envVar}=${quoteHookWord(dataDir)} ${quoteHookWord(executable)} t3-hook${T3_HOOK_GATE_CLOSE}`;
 }
 
 /** Whether a Claude session can be T3's: only Agent SDK sessions (T3's own `t3-code` included) are. */

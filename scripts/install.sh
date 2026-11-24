@@ -60,6 +60,9 @@ WITH_CALL_FLOW_FLAG=-1
 # T3 support is installed only by an explicit flag, never by the plugin,
 # environment auto-detection, config.json or the guided-install wizard.
 T3_HOOK_FLAG=-1
+# Explicit opt-in to register Asis's Codex Stop hook when an active Plannotator
+# Stop hook already exists in ~/.codex/hooks.json.
+CODEX_HOOK_FLAG=0
 # Guided-install answers. Precedence: CLI flags > wizard (terminal, first run
 # or --reconfigure) > saved prefs from a previous run > defaults (no extras,
 # nothing model-invocable). Empty string = not set by a flag.
@@ -103,7 +106,7 @@ usage() {
     cat <<'USAGE'
 Usage: install.sh [--version <tag>] [--verify-attestation | --skip-attestation]
                   [--extras | --no-extras] [--model-invocable <list>|none]
-                  [--minimal | --no-minimal] [--skip-codex] [--skip-gemini]
+                  [--minimal | --no-minimal] [--codex-hook] [--skip-codex] [--skip-gemini]
                   [--skip-kiro] [--skip-vibe] [--skip-opencode] [--skip-skills]
                   [--skip-qwen] [--with-t3 | --without-t3]
                   [--skip-claude-plugin] [--non-interactive] [--reconfigure] [--help]
@@ -148,6 +151,9 @@ Options:
                          enabled by exporting PLANNOTATOR_MINIMAL=1.
   --no-minimal           Force a full install even when PLANNOTATOR_MINIMAL is
                          set in the environment.
+  --codex-hook           Register Asis's Codex Stop hook even when an active
+                         Plannotator Stop hook already exists in ~/.codex/hooks.json
+                         (preserves the existing Plannotator hook and order).
   --skip-codex           Do not write the Codex integration (hooks.json /
                          config.toml under CODEX_HOME) even when Codex is
                          detected. Never removes an existing integration.
@@ -357,6 +363,10 @@ while [ $# -gt 0 ]; do
             T3_HOOK_FLAG="$_t3_value"
             shift
             ;;
+        --codex-hook)
+            CODEX_HOOK_FLAG=1
+            shift
+            ;;
         --skip-codex)
             SKIP_CODEX_FLAG=1
             shift
@@ -439,17 +449,31 @@ case "$(uname -m)" in
 esac
 
 platform="${os}-${arch}"
-binary_name="plannotator-${platform}"
+binary_name="asis-${platform}"
+local_artifacts_dir="${ASIS_RELEASE_ARTIFACTS_DIR:-}"
 
 # Clean up old Windows install locations (for users running bash on Windows)
+# Never touch upstream plannotator binaries.
 if [ -n "$USERPROFILE" ]; then
-    # Running on Windows (Git Bash, MSYS, etc.) - clean up old locations
-    rm -f "$USERPROFILE/.local/bin/plannotator" "$USERPROFILE/.local/bin/plannotator.exe" 2>/dev/null || true
-    rm -f "$LOCALAPPDATA/plannotator/plannotator.exe" 2>/dev/null || true
-    echo "Cleaned up old Windows install locations"
+    rm -f "$USERPROFILE/.local/bin/asis.exe" 2>/dev/null || true
+    rm -f "$LOCALAPPDATA/asis/asis.exe" 2>/dev/null || true
+    echo "Cleaned up old Windows asis install locations"
 fi
 
-if [ "$VERSION" = "latest" ]; then
+if [ -n "$local_artifacts_dir" ]; then
+    if [ "$VERSION" = "latest" ]; then
+        if [ -f "$local_artifacts_dir/latest" ]; then
+            latest_tag=$(tr -d ' \t\r\n' < "$local_artifacts_dir/latest")
+        else
+            latest_tag="v0.0.0-local"
+        fi
+    else
+        case "$VERSION" in
+            v*) latest_tag="$VERSION" ;;
+            *)  latest_tag="v$VERSION" ;;
+        esac
+    fi
+elif [ "$VERSION" = "latest" ]; then
     echo "Fetching latest version..."
 
     # api.github.com caps unauthenticated requests at 60/hour per source IP,
@@ -522,7 +546,7 @@ else
     esac
 fi
 
-echo "Installing plannotator ${latest_tag}..."
+echo "Installing asis ${latest_tag}..."
 
 # Resolve SLSA build-provenance verification opt-in BEFORE the download so we
 # can fail fast without wasting bandwidth if the requested tag predates
@@ -571,6 +595,25 @@ case "$_raw_dir" in
     *)       _config_dir="$_raw_dir" ;;
 esac
 # END data-dir resolution
+
+# Resolve Asis's own state directory outside ~/.plannotator so upstream
+# plannotator uninstall (--purge or not) never deletes Asis's ownership manifest,
+# journal, prefs, or install flags.
+_asis_state_raw="${ASIS_STATE_DIR:-}"
+case "$_asis_state_raw" in
+    "")
+        _xdg_state_home=$(printf '%s' "${XDG_STATE_HOME:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        case "$_xdg_state_home" in
+            /*) _asis_state_dir="$_xdg_state_home/asis" ;;
+            *)  _asis_state_dir="$HOME/.local/state/asis" ;;
+        esac
+        ;;
+    "~")   _asis_state_dir="$HOME" ;;
+    "~/"*) _asis_state_dir="$HOME/${_asis_state_raw#\~/}" ;;
+    *)     _asis_state_dir="$_asis_state_raw" ;;
+esac
+_asis_manifest_file="$_asis_state_dir/install-manifest.json"
+_asis_journal_file="$_asis_state_dir/install-journal.json"
 if [ -f "$_config_dir/config.json" ]; then
     if grep -q '"verifyAttestation"[[:space:]]*:[[:space:]]*true' "$_config_dir/config.json" 2>/dev/null; then
         verify_attestation=1
@@ -879,6 +922,535 @@ checksum_url="${binary_url}.sha256"
 
 mkdir -p "$INSTALL_DIR"
 
+sha256_of() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        sha256sum "$1" | cut -d' ' -f1
+    fi
+}
+
+# Atomic Asis ownership manifest & intent journal helper (same schema as
+# packages/server/install-ownership.ts). Uses node when available, else python3.
+asis_ownership_run() {
+    _ao_op="$1"
+    shift
+    if command -v node >/dev/null 2>&1; then
+        node - "$_asis_manifest_file" "$_asis_journal_file" "$_ao_op" "$@" <<'NODE'
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+
+const [manifestPath, journalPath, op, ...args] = process.argv.slice(2);
+
+function canonicalize(p) {
+  const res = path.resolve(p);
+  try { return path.normalize(fs.realpathSync(res)); } catch {}
+  const segs = [];
+  let cur = res;
+  while (true) {
+    try { return path.normalize(path.join(fs.realpathSync(cur), ...segs.reverse())); } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.normalize(res);
+    segs.push(path.basename(cur));
+    cur = parent;
+  }
+}
+
+function sha256Buf(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
+function sha256File(p) { return sha256Buf(fs.readFileSync(p)); }
+
+function snapshotDir(dir) {
+  const dirEntries = {};
+  let hasSymlink = false;
+  function visit(cur, relPrefix) {
+    for (const name of fs.readdirSync(cur).sort()) {
+      const full = path.join(cur, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) { hasSymlink = true; continue; }
+      if (st.isDirectory()) visit(full, rel);
+      else if (st.isFile()) dirEntries[rel] = sha256File(full);
+    }
+  }
+  visit(dir, "");
+  const h = crypto.createHash("sha256");
+  for (const rel of Object.keys(dirEntries).sort()) h.update(`${rel}:${dirEntries[rel]}\n`);
+  return { sha256: h.digest("hex"), dirEntries, hasSymlink };
+}
+
+function writeAtomic(filePath, content, mode = 0o600) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content, { flag: "wx", mode });
+    fs.renameSync(tmp, filePath);
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  }
+}
+
+function readManifest() {
+  if (!fs.existsSync(manifestPath)) return { status: "missing" };
+  try {
+    const st = fs.lstatSync(manifestPath);
+    if (st.isSymbolicLink() || !st.isFile()) return { status: "corrupt", reason: "manifest is not a regular file" };
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    if (!parsed || parsed.version !== 1 || parsed.product !== "asis" || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+      return { status: "corrupt", reason: "invalid manifest schema" };
+    }
+    return { status: "valid", manifest: parsed };
+  } catch (e) {
+    return { status: "corrupt", reason: e.message || "invalid JSON" };
+  }
+}
+
+function capturePreState(targetPath, kind) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return { existed: true, isSymlink: true, mode: st.mode & 0o777 };
+    if (st.isDirectory() && kind === "skill") {
+      const snap = snapshotDir(targetPath);
+      return { existed: true, isSymlink: false, sha256: snap.sha256, mode: st.mode & 0o777 };
+    }
+    if (st.isFile()) return { existed: true, isSymlink: false, sha256: sha256File(targetPath), mode: st.mode & 0o777 };
+    return { existed: true, isSymlink: false, mode: st.mode & 0o777 };
+  } catch {
+    return { existed: false };
+  }
+}
+
+function buildEntryFromDisk(key, kind, origin, targetPath, preState, cmd, installedAt) {
+  const now = new Date().toISOString();
+  const resolved = path.resolve(targetPath);
+  const canPath = canonicalize(resolved);
+  const entry = {
+    key, product: "asis", kind, path: resolved, canonicalPath: canPath, origin,
+    installedAt: installedAt || now, updatedAt: now,
+  };
+  if (preState) entry.previousState = preState;
+  if (cmd) entry.command = cmd;
+  if (fs.existsSync(resolved)) {
+    const st = fs.lstatSync(resolved);
+    entry.mode = st.mode & 0o777;
+    if (kind === "skill" && st.isDirectory()) {
+      const snap = snapshotDir(resolved);
+      entry.sha256 = snap.sha256;
+      entry.dirEntries = snap.dirEntries;
+    } else if (st.isFile()) {
+      entry.sha256 = sha256File(resolved);
+    }
+  }
+  if (!entry.sha256 && cmd) entry.sha256 = sha256Buf(cmd);
+  return entry;
+}
+
+if (op === "recover") {
+  if (!fs.existsSync(journalPath)) process.exit(0);
+  try {
+    const jst = fs.lstatSync(journalPath);
+    if (jst.isSymbolicLink() || !jst.isFile()) process.exit(0);
+    const j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+    const ms = readManifest();
+    if (ms.status === "corrupt") process.exit(0);
+    const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
+    const planned = j.plannedEntry;
+    let completed = false;
+    if (planned && fs.existsSync(j.targetPath)) {
+      const st = fs.lstatSync(j.targetPath);
+      if (!st.isSymbolicLink()) {
+        if (j.kind === "skill" && st.isDirectory()) {
+          const snap = snapshotDir(j.targetPath);
+          completed = !snap.hasSymlink && (!planned.sha256 || snap.sha256 === planned.sha256);
+        } else if (st.isFile()) {
+          if (j.kind === "shared-config" && planned.command) {
+            completed = fs.readFileSync(j.targetPath, "utf8").includes(planned.command);
+          } else {
+            completed = !planned.sha256 || sha256File(j.targetPath) === planned.sha256;
+          }
+        }
+      }
+    }
+    if (completed) {
+      base.entries[j.entryKey] = planned;
+      base.updatedAt = new Date().toISOString();
+      writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
+      fs.rmSync(journalPath, { force: true });
+    } else {
+      const pre = j.preState || { existed: false };
+      let untouched = false;
+      if (!pre.existed) untouched = !fs.existsSync(j.targetPath);
+      else if (fs.existsSync(j.targetPath) && !fs.lstatSync(j.targetPath).isSymbolicLink()) {
+        if (j.kind === "skill" && fs.lstatSync(j.targetPath).isDirectory()) {
+          untouched = !pre.sha256 || snapshotDir(j.targetPath).sha256 === pre.sha256;
+        } else if (fs.lstatSync(j.targetPath).isFile()) {
+          untouched = !pre.sha256 || sha256File(j.targetPath) === pre.sha256;
+        }
+      }
+      if (untouched) fs.rmSync(journalPath, { force: true });
+    }
+  } catch {}
+  process.exit(0);
+}
+
+if (op === "can-write") {
+  const [key, kind, targetPath] = args;
+  const ms = readManifest();
+  if (ms.status === "corrupt") {
+    console.error(`Asis install manifest is corrupt (${ms.reason}); preserving ${targetPath}.`);
+    process.exit(2);
+  }
+  let st = null;
+  try { st = fs.lstatSync(targetPath); } catch (e) { if (e.code !== "ENOENT" && e.code !== "ENOTDIR") { console.error(e.message); process.exit(2); } }
+  if (!st) process.exit(0);
+  if (st.isSymbolicLink()) {
+    console.error(`Refusing to overwrite unexpected symlink at ${targetPath}.`);
+    process.exit(2);
+  }
+  if (kind === "shared-config") {
+    if (!st.isFile()) { console.error(`${targetPath} is not a regular file.`); process.exit(2); }
+    process.exit(0);
+  }
+  if (ms.status === "missing") {
+    console.error(`Refusing to overwrite unrecorded existing file at ${targetPath} (no Asis install manifest).`);
+    process.exit(2);
+  }
+  const entry = ms.manifest.entries[key];
+  if (!entry) {
+    console.error(`Refusing to overwrite ${targetPath}: not owned by the Asis install manifest.`);
+    process.exit(2);
+  }
+  if (canonicalize(targetPath) !== entry.canonicalPath) {
+    console.error(`Refusing to overwrite ${targetPath}: canonical path mismatch.`);
+    process.exit(2);
+  }
+  if (kind === "skill") {
+    if (!st.isDirectory()) { console.error(`${targetPath} is not a directory.`); process.exit(2); }
+    const snap = snapshotDir(targetPath);
+    if (snap.hasSymlink || (entry.sha256 && snap.sha256 !== entry.sha256)) {
+      console.error(`Preserving user-modified skill directory at ${targetPath}.`);
+      process.exit(2);
+    }
+    process.exit(0);
+  }
+  if (!st.isFile()) { console.error(`${targetPath} is not a regular file.`); process.exit(2); }
+  if (entry.sha256 && sha256File(targetPath) !== entry.sha256) {
+    console.error(`Preserving user-modified file at ${targetPath}.`);
+    process.exit(2);
+  }
+  process.exit(0);
+}
+
+if (op === "begin") {
+  const [jop, key, kind, origin, targetPath, plannedSha, modeStr, cmd] = args;
+  const ms = readManifest();
+  if (ms.status === "corrupt") process.exit(2);
+  const existing = ms.status === "valid" ? ms.manifest.entries[key] : undefined;
+  const preState = capturePreState(targetPath, kind);
+  const resolved = path.resolve(targetPath);
+  const canPath = canonicalize(resolved);
+  const now = new Date().toISOString();
+  const plannedEntry = {
+    key, product: "asis", kind, path: resolved, canonicalPath: canPath,
+    origin: existing ? existing.origin : origin,
+    installedAt: existing ? existing.installedAt : now,
+    updatedAt: now,
+    previousState: existing?.previousState ?? preState,
+  };
+  if (plannedSha) {
+    if (plannedSha.startsWith("@dir:")) {
+      const snap = snapshotDir(plannedSha.slice(5));
+      plannedEntry.sha256 = snap.sha256;
+      plannedEntry.dirEntries = snap.dirEntries;
+    } else {
+      plannedEntry.sha256 = plannedSha;
+    }
+  }
+  if (modeStr) plannedEntry.mode = parseInt(modeStr, 8);
+  if (cmd) plannedEntry.command = cmd;
+  const record = {
+    version: 1, id: crypto.randomUUID(), op: jop, entryKey: key,
+    targetPath: resolved, canonicalPath: canPath, kind,
+    origin: plannedEntry.origin, preState, plannedEntry, createdAt: now,
+  };
+  writeAtomic(journalPath, JSON.stringify(record, null, 2) + "\n");
+  process.exit(0);
+}
+
+if (op === "commit") {
+  const [cmd] = args;
+  if (!fs.existsSync(journalPath)) process.exit(0);
+  const j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+  const ms = readManifest();
+  if (ms.status === "corrupt") process.exit(2);
+  const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
+  const existing = base.entries[j.entryKey];
+  const entry = buildEntryFromDisk(
+    j.entryKey, j.kind, existing ? existing.origin : j.origin,
+    j.targetPath, existing?.previousState ?? j.preState,
+    cmd || j.plannedEntry?.command, existing?.installedAt,
+  );
+  base.entries[j.entryKey] = entry;
+  base.updatedAt = new Date().toISOString();
+  writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
+  fs.rmSync(journalPath, { force: true });
+  process.exit(0);
+}
+
+if (op === "discard") {
+  try { fs.rmSync(journalPath, { force: true }); } catch {}
+  process.exit(0);
+}
+NODE
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$_asis_manifest_file" "$_asis_journal_file" "$_ao_op" "$@" <<'PY'
+import hashlib, json, os, stat, sys, uuid
+from datetime import datetime, timezone
+
+manifest_path, journal_path, op, *args = sys.argv[1:]
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+def canonicalize(p):
+    res = os.path.abspath(p)
+    try:
+        return os.path.normpath(os.path.realpath(res))
+    except OSError:
+        return os.path.normpath(res)
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def snapshot_dir(d):
+    entries = {}
+    has_sym = False
+    for root, dirs, files in os.walk(d):
+        dirs.sort()
+        files.sort()
+        rel_root = os.path.relpath(root, d)
+        for name in dirs:
+            if os.path.islink(os.path.join(root, name)):
+                has_sym = True
+        for name in files:
+            full = os.path.join(root, name)
+            if os.path.islink(full):
+                has_sym = True
+                continue
+            rel = name if rel_root == "." else os.path.join(rel_root, name).replace(os.sep, "/")
+            entries[rel] = sha256_file(full)
+    h = hashlib.sha256()
+    for rel in sorted(entries):
+        h.update(f"{rel}:{entries[rel]}\n".encode())
+    return h.hexdigest(), entries, has_sym
+
+def write_atomic(p, text, mode=0o600):
+    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    tmp = f"{p}.{uuid.uuid4()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            try: os.unlink(tmp)
+            except OSError: pass
+
+def read_manifest():
+    if not os.path.lexists(manifest_path):
+        return ("missing", None)
+    try:
+        st = os.lstat(manifest_path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return ("corrupt", "manifest is not a regular file")
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("version") != 1 or data.get("product") != "asis" or not isinstance(data.get("entries"), dict):
+            return ("corrupt", "invalid manifest schema")
+        return ("valid", data)
+    except Exception as e:
+        return ("corrupt", str(e))
+
+def capture_pre_state(target, kind):
+    if not os.path.lexists(target):
+        return {"existed": False}
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode):
+        return {"existed": True, "isSymlink": True, "mode": stat.S_IMODE(st.st_mode)}
+    if kind == "skill" and stat.S_ISDIR(st.st_mode):
+        h, _, _ = snapshot_dir(target)
+        return {"existed": True, "isSymlink": False, "sha256": h, "mode": stat.S_IMODE(st.st_mode)}
+    if stat.S_ISREG(st.st_mode):
+        return {"existed": True, "isSymlink": False, "sha256": sha256_file(target), "mode": stat.S_IMODE(st.st_mode)}
+    return {"existed": True, "isSymlink": False, "mode": stat.S_IMODE(st.st_mode)}
+
+if op == "recover":
+    if not os.path.lexists(journal_path):
+        sys.exit(0)
+    try:
+        with open(journal_path, "r", encoding="utf-8") as f:
+            j = json.load(f)
+        st_status, m = read_manifest()
+        if st_status == "corrupt":
+            sys.exit(0)
+        base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
+        planned = j.get("plannedEntry")
+        target = j["targetPath"]
+        completed = False
+        if planned and os.path.lexists(target):
+            st = os.lstat(target)
+            if not stat.S_ISLNK(st.st_mode):
+                if j["kind"] == "skill" and stat.S_ISDIR(st.st_mode):
+                    h, _, has_sym = snapshot_dir(target)
+                    completed = (not has_sym) and (not planned.get("sha256") or h == planned["sha256"])
+                elif stat.S_ISREG(st.st_mode):
+                    if j["kind"] == "shared-config" and planned.get("command"):
+                        completed = planned["command"] in open(target, "r", encoding="utf-8").read()
+                    else:
+                        completed = not planned.get("sha256") or sha256_file(target) == planned["sha256"]
+        if completed:
+            base["entries"][j["entryKey"]] = planned
+            base["updatedAt"] = now_iso()
+            write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+            os.unlink(journal_path)
+    except Exception:
+        pass
+    sys.exit(0)
+
+if op == "can-write":
+    key, kind, target = args[0], args[1], args[2]
+    st_status, m = read_manifest()
+    if st_status == "corrupt":
+        sys.stderr.write(f"Asis install manifest is corrupt ({m}); preserving {target}.\n")
+        sys.exit(2)
+    if not os.path.lexists(target):
+        sys.exit(0)
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode):
+        sys.stderr.write(f"Refusing to overwrite unexpected symlink at {target}.\n")
+        sys.exit(2)
+    if kind == "shared-config":
+        sys.exit(0 if stat.S_ISREG(st.st_mode) else 2)
+    if st_status == "missing":
+        sys.stderr.write(f"Refusing to overwrite unrecorded existing file at {target} (no Asis install manifest).\n")
+        sys.exit(2)
+    entry = m["entries"].get(key)
+    if not entry:
+        sys.stderr.write(f"Refusing to overwrite {target}: not owned by the Asis install manifest.\n")
+        sys.exit(2)
+    if canonicalize(target) != entry.get("canonicalPath"):
+        sys.stderr.write(f"Refusing to overwrite {target}: canonical path mismatch.\n")
+        sys.exit(2)
+    if kind == "skill":
+        if not stat.S_ISDIR(st.st_mode):
+            sys.exit(2)
+        h, _, has_sym = snapshot_dir(target)
+        if has_sym or (entry.get("sha256") and h != entry["sha256"]):
+            sys.stderr.write(f"Preserving user-modified skill directory at {target}.\n")
+            sys.exit(2)
+        sys.exit(0)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(2)
+    if entry.get("sha256") and sha256_file(target) != entry["sha256"]:
+        sys.stderr.write(f"Preserving user-modified file at {target}.\n")
+        sys.exit(2)
+    sys.exit(0)
+
+if op == "begin":
+    jop, key, kind, origin, target = args[0], args[1], args[2], args[3], args[4]
+    planned_sha = args[5] if len(args) > 5 else ""
+    mode_str = args[6] if len(args) > 6 else ""
+    cmd = args[7] if len(args) > 7 else ""
+    st_status, m = read_manifest()
+    if st_status == "corrupt":
+        sys.exit(2)
+    existing = m["entries"].get(key) if st_status == "valid" else None
+    pre = capture_pre_state(target, kind)
+    resolved = os.path.abspath(target)
+    can = canonicalize(resolved)
+    now = now_iso()
+    eff_origin = existing["origin"] if existing else origin
+    planned = {
+        "key": key, "product": "asis", "kind": kind, "path": resolved, "canonicalPath": can,
+        "origin": eff_origin, "installedAt": existing["installedAt"] if existing else now, "updatedAt": now,
+        "previousState": existing.get("previousState", pre) if existing else pre,
+    }
+    if planned_sha:
+        if planned_sha.startswith("@dir:"):
+            h, de, _ = snapshot_dir(planned_sha[5:])
+            planned["sha256"] = h
+            planned["dirEntries"] = de
+        else:
+            planned["sha256"] = planned_sha
+    if mode_str: planned["mode"] = int(mode_str, 8)
+    if cmd: planned["command"] = cmd
+    rec = {
+        "version": 1, "id": str(uuid.uuid4()), "op": jop, "entryKey": key,
+        "targetPath": resolved, "canonicalPath": can, "kind": kind,
+        "origin": eff_origin, "preState": pre, "plannedEntry": planned, "createdAt": now,
+    }
+    write_atomic(journal_path, json.dumps(rec, indent=2) + "\n")
+    sys.exit(0)
+
+if op == "commit":
+    cmd = args[0] if args else ""
+    if not os.path.lexists(journal_path):
+        sys.exit(0)
+    with open(journal_path, "r", encoding="utf-8") as f:
+        j = json.load(f)
+    st_status, m = read_manifest()
+    if st_status == "corrupt":
+        sys.exit(2)
+    base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
+    existing = base["entries"].get(j["entryKey"])
+    target = j["targetPath"]
+    resolved = os.path.abspath(target)
+    now = now_iso()
+    entry = {
+        "key": j["entryKey"], "product": "asis", "kind": j["kind"],
+        "path": resolved, "canonicalPath": canonicalize(resolved),
+        "origin": existing["origin"] if existing else j["origin"],
+        "installedAt": existing["installedAt"] if existing else now, "updatedAt": now,
+        "previousState": existing.get("previousState", j["preState"]) if existing else j["preState"],
+    }
+    eff_cmd = cmd or (j.get("plannedEntry") or {}).get("command")
+    if eff_cmd: entry["command"] = eff_cmd
+    if os.path.lexists(resolved):
+        st = os.lstat(resolved)
+        entry["mode"] = stat.S_IMODE(st.st_mode)
+        if j["kind"] == "skill" and stat.S_ISDIR(st.st_mode):
+            h, de, _ = snapshot_dir(resolved)
+            entry["sha256"] = h
+            entry["dirEntries"] = de
+        elif stat.S_ISREG(st.st_mode):
+            entry["sha256"] = sha256_file(resolved)
+    if not entry.get("sha256") and eff_cmd:
+        entry["sha256"] = hashlib.sha256(eff_cmd.encode()).hexdigest()
+    base["entries"][j["entryKey"]] = entry
+    base["updatedAt"] = now
+    write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+    os.unlink(journal_path)
+    sys.exit(0)
+
+if op == "discard":
+    if os.path.lexists(journal_path):
+        try: os.unlink(journal_path)
+        except OSError: pass
+    sys.exit(0)
+PY
+        return $?
+    fi
+    return 0
+}
+
+asis_ownership_run recover || true
+
 # Release downloads retry a dropped connection (#2788): one HTTP/2 reset or
 # timeout used to fail the whole install or update. This is for the small
 # .sha256; the binary resumes instead (download_release_binary below).
@@ -993,7 +1565,7 @@ download_release_binary() {
 # reports a mismatch when that marker exists). Without the variables (a
 # person running the script, an older Plannotator) nothing changes.
 pinned_checksum=""
-for _pin_pair in ${PLANNOTATOR_EXPECTED_SHA256:-}; do
+for _pin_pair in ${ASIS_EXPECTED_SHA256:-${PLANNOTATOR_EXPECTED_SHA256:-}}; do
     case "$_pin_pair" in
         "${binary_name}="*) pinned_checksum=$(printf '%s' "${_pin_pair#*=}" | tr 'ABCDEF' 'abcdef') ;;
     esac
@@ -1003,12 +1575,38 @@ case "$pinned_checksum" in
     *[!0123456789abcdef]*) pinned_checksum="" ;;
 esac
 [ "${#pinned_checksum}" -eq 64 ] || pinned_checksum=""
+
+local_binary_source=""
+if [ -n "$local_artifacts_dir" ]; then
+    if [ -f "$local_artifacts_dir/$latest_tag/$binary_name" ]; then
+        local_binary_source="$local_artifacts_dir/$latest_tag/$binary_name"
+    elif [ -f "$local_artifacts_dir/$binary_name" ]; then
+        local_binary_source="$local_artifacts_dir/$binary_name"
+    else
+        echo "Local binary fixture not found for ${binary_name} (${latest_tag}) in ${local_artifacts_dir}." >&2
+        exit 1
+    fi
+fi
+
 if [ -n "$pinned_checksum" ]; then
     expected_checksum="$pinned_checksum"
+elif [ -n "$local_binary_source" ]; then
+    if [ ! -f "${local_binary_source}.sha256" ]; then
+        echo "Local checksum fixture not found: ${local_binary_source}.sha256" >&2
+        exit 1
+    fi
+    expected_checksum=$(cut -d' ' -f1 < "${local_binary_source}.sha256" | tr -d '\r' | tr 'ABCDEF' 'abcdef')
+    case "$expected_checksum" in
+        *[!0123456789abcdef]*) expected_checksum="" ;;
+    esac
+    if [ "${#expected_checksum}" -ne 64 ]; then
+        echo "The local checksum file ${local_binary_source}.sha256 is not a SHA-256 checksum." >&2
+        exit 1
+    fi
 else
-    if [ -n "${PLANNOTATOR_EXPECTED_SHA256:-}" ]; then
+    if [ -n "${ASIS_EXPECTED_SHA256:-${PLANNOTATOR_EXPECTED_SHA256:-}}" ]; then
         # Only our own bug can cause this (the value comes from the running
-        # Plannotator, never the network): check as before rather than block.
+        # process, never the network): check as before rather than block.
         echo "Note: the update carried no checksum for ${binary_name}; checking the release's .sha256 instead."
     fi
     checksum_file=$(mktemp)
@@ -1031,14 +1629,6 @@ else
         exit 1
     fi
 fi
-
-sha256_of() {
-    if [ "$(uname -s)" = "Darwin" ]; then
-        shasum -a 256 "$1" | cut -d' ' -f1
-    else
-        sha256sum "$1" | cut -d' ' -f1
-    fi
-}
 
 packed_suffixes=".tar.xz .gz"
 case "${PLANNOTATOR_SKIP_COMPRESSED_DOWNLOAD:-}" in
@@ -1063,33 +1653,38 @@ unpack_release_asset() {
 tmp_file=$(mktemp)
 taken=""
 actual_checksum=""
-for packed_suffix in $packed_suffixes; do
-    can_unpack "$packed_suffix" || continue
-    curl -fsSLI -o /dev/null --connect-timeout 30 --max-time 60 "${binary_url}${packed_suffix}" 2>/dev/null || continue
-    packed_file=$(mktemp)
-    if download_release_binary "${binary_url}${packed_suffix}" "$packed_file" 2>/dev/null &&
-        unpack_release_asset "$packed_suffix" "$packed_file" "$tmp_file"; then
-        actual_checksum=$(sha256_of "$tmp_file")
-        if [ "$actual_checksum" = "$expected_checksum" ]; then
-            taken="${binary_name}${packed_suffix}"
+if [ -n "$local_binary_source" ]; then
+    cp "$local_binary_source" "$tmp_file"
+    taken="$binary_name (local fixture)"
+else
+    for packed_suffix in $packed_suffixes; do
+        can_unpack "$packed_suffix" || continue
+        curl -fsSLI -o /dev/null --connect-timeout 30 --max-time 60 "${binary_url}${packed_suffix}" 2>/dev/null || continue
+        packed_file=$(mktemp)
+        if download_release_binary "${binary_url}${packed_suffix}" "$packed_file" 2>/dev/null &&
+            unpack_release_asset "$packed_suffix" "$packed_file" "$tmp_file"; then
+            actual_checksum=$(sha256_of "$tmp_file")
+            if [ "$actual_checksum" = "$expected_checksum" ]; then
+                taken="${binary_name}${packed_suffix}"
+            fi
         fi
-    fi
-    rm -f "$packed_file"
-    [ -z "$taken" ] || break
-    : > "$tmp_file"
-    actual_checksum=""
-done
+        rm -f "$packed_file"
+        [ -z "$taken" ] || break
+        : > "$tmp_file"
+        actual_checksum=""
+    done
 
-if [ -z "$taken" ]; then
-    # Exit 1, not curl's code: the updater gives some codes a meaning.
-    binary_status=0
-    download_release_binary "$binary_url" "$tmp_file" || binary_status=$?
-    if [ "$binary_status" -ne 0 ]; then
-        rm -f "$tmp_file"
-        echo "Could not download ${binary_name} ${latest_tag} (curl exit ${binary_status}). Nothing was changed; try again later." >&2
-        exit 1
+    if [ -z "$taken" ]; then
+        # Exit 1, not curl's code: the updater gives some codes a meaning.
+        binary_status=0
+        download_release_binary "$binary_url" "$tmp_file" || binary_status=$?
+        if [ "$binary_status" -ne 0 ]; then
+            rm -f "$tmp_file"
+            echo "Could not download ${binary_name} ${latest_tag} (curl exit ${binary_status}). Nothing was changed; try again later." >&2
+            exit 1
+        fi
+        taken="$binary_name"
     fi
-    taken="$binary_name"
 fi
 echo "Downloaded ${taken}."
 
@@ -1301,29 +1896,35 @@ else
     echo "https://docs.plannotator.ai/open-source/start/installation#pin-or-verify-a-release"
 fi
 
-# Replace the binary atomically: stage the new file next to the target (same
-# directory, so the final mv is a rename(2), never a copy), then rename it over
-# the old one. A plannotator process that is running right now keeps its open
-# inode and finishes normally, and there is no moment where the path is missing
-# or half-written — which is what makes a background auto-update run (#1634)
-# safe while other sessions are live. A stale .exe from a Windows-style layout
-# is still removed as before.
-staged_file="$INSTALL_DIR/.plannotator.new.$$"
+# Replace the binary atomically without touching upstream plannotator:
+# verify target ownership/symlink safety, write journal intent, stage next to target,
+# rename(2) into $INSTALL_DIR/asis, and commit to Asis's ownership manifest.
+asis_bin_target="$INSTALL_DIR/asis"
+if ! asis_ownership_run can-write "binary:${asis_bin_target}" "binary" "$asis_bin_target"; then
+    rm -f "$tmp_file" 2>/dev/null || true
+    exit 1
+fi
+staged_file="$INSTALL_DIR/.asis.new.$$"
 if ! mv -f "$tmp_file" "$staged_file"; then
     rm -f "$tmp_file" "$staged_file" 2>/dev/null || true
     echo "Could not stage the new binary in ${INSTALL_DIR}." >&2
     exit 1
 fi
 chmod +x "$staged_file"
-if ! mv -f "$staged_file" "$INSTALL_DIR/plannotator"; then
+if ! asis_ownership_run begin "install" "binary:${asis_bin_target}" "binary" "created" "$asis_bin_target" "$actual_checksum" "755"; then
     rm -f "$staged_file" 2>/dev/null || true
-    echo "Could not replace ${INSTALL_DIR}/plannotator." >&2
     exit 1
 fi
-rm -f "$INSTALL_DIR/plannotator.exe" 2>/dev/null || true
+if ! mv -f "$staged_file" "$asis_bin_target"; then
+    rm -f "$staged_file" 2>/dev/null || true
+    asis_ownership_run discard || true
+    echo "Could not replace ${asis_bin_target}." >&2
+    exit 1
+fi
+asis_ownership_run commit || true
 
 echo ""
-echo "plannotator ${latest_tag} installed to ${INSTALL_DIR}/plannotator"
+echo "asis ${latest_tag} installed to ${asis_bin_target}"
 
 # Print the PATH-setup hint if $INSTALL_DIR isn't already on PATH. Extracted so
 # both the normal flow and the --minimal early exit below can reuse it.
@@ -1343,17 +1944,9 @@ print_path_advice() {
         echo "  source ${shell_config}"
     fi
     echo ""
-    echo "To uninstall later: plannotator uninstall"
+    echo "To uninstall later: asis uninstall"
 }
 
-# Remember the install-affecting choices this run took from COMMAND-LINE flags
-# (#1634), so a background auto-update re-runs this script with the same ones:
-# someone who installed with --minimal or --skip-codex must not get a full
-# install back on the next update. Only the known flag set is written, as
-# neutral ids (never raw argv, paths, or secrets); env vars and config.json
-# already survive on their own and are not recorded. A run with none of these
-# flags writes an empty set, which is how a manual re-run with no flags goes
-# back to defaults. Best effort: a failed write never fails the install.
 write_install_flags() {
     _if_list=""
     _if_add() { if [ -z "$_if_list" ]; then _if_list="\"$1\""; else _if_list="$_if_list,\"$1\""; fi; }
@@ -1364,6 +1957,7 @@ write_install_flags() {
     [ "$WITH_CALL_FLOW_FLAG" = "1" ] && _if_add with-call-flow
     [ "$T3_HOOK_FLAG" = "1" ] && _if_add with-t3
     [ "$T3_HOOK_FLAG" = "0" ] && _if_add without-t3
+    [ "$CODEX_HOOK_FLAG" = "1" ] && _if_add codex-hook
     [ "$SKIP_CODEX_FLAG" = "1" ] && _if_add skip-codex
     [ "$SKIP_GEMINI_FLAG" = "1" ] && _if_add skip-gemini
     [ "$SKIP_KIRO_FLAG" = "1" ] && _if_add skip-kiro
@@ -1372,57 +1966,60 @@ write_install_flags() {
     [ "$SKIP_QWEN_FLAG" = "1" ] && _if_add skip-qwen
     [ "$SKIP_SKILLS_FLAG" = "1" ] && _if_add skip-skills
     [ "$SKIP_CLAUDE_PLUGIN_FLAG" = "1" ] && _if_add skip-claude-plugin
-    _if_path="$_config_dir/install-flags.json"
+    _if_path="$_asis_state_dir/install-flags.json"
     {
-        mkdir -p "$_config_dir" &&
+        mkdir -p "$_asis_state_dir" &&
         printf '{"v":1,"flags":[%s]}\n' "$_if_list" > "$_if_path.tmp.$$" &&
         mv -f "$_if_path.tmp.$$" "$_if_path"
     } 2>/dev/null || rm -f "$_if_path.tmp.$$" 2>/dev/null || true
 }
 
-# Binary-only mode stops here: the binary is installed, so print PATH advice and
-# exit before any sidecar download, agent integration, skill checkout, config
-# write, cache clear, or cleanup migration runs. No persistent state is written
-# outside $INSTALL_DIR except install-flags.json (write_install_flags above),
-# which is what lets a later auto-update stay binary-only. See the MINIMAL_FLAG /
-# PLANNOTATOR_MINIMAL resolution near the top.
 if [ "$minimal" -eq 1 ]; then
     write_install_flags
     print_path_advice
     echo ""
-    echo "Minimal install complete — only the plannotator binary was installed."
+    echo "Minimal install complete — only the asis binary was installed."
     echo "No skills, hooks, agent integrations, or config files were written."
     exit 0
 fi
 
-# Optional T3 Code hook (only with --with-t3 / --without-t3). A step that
-# fails never fails the install, like the Claude Code plugin update: the
-# reason is printed with the command to retry, and the install goes on.
+# Optional T3 Code hook (only with --with-t3 / --without-t3).
 if [ "$T3_HOOK_FLAG" -ne -1 ]; then
     _t3_settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    _t3_backup="${_t3_settings}.asis-t3.bak"
+    _had_t3_backup=0
+    [ -e "$_t3_backup" ] && _had_t3_backup=1
     if [ "$T3_HOOK_FLAG" -eq 1 ]; then
-        if PLANNOTATOR_DATA_DIR="$_config_dir" "$INSTALL_DIR/plannotator" t3-hook install --settings "$_t3_settings" --executable "$INSTALL_DIR/plannotator"; then
-            echo "T3 authorization is separate: plannotator t3 login --url <T3 MCP URL>"
+        asis_ownership_run begin "update" "claude-settings:${_t3_settings}" "shared-config" "shared" "$_t3_settings" "" "" "t3-hook" || true
+        if ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook install --settings "$_t3_settings" --executable "$INSTALL_DIR/asis"; then
+            asis_ownership_run commit "${INSTALL_DIR}/asis t3-hook" || true
+            if [ "$_had_t3_backup" -eq 0 ] && [ -f "$_t3_backup" ]; then
+                _bak_sha=$(sha256_of "$_t3_backup")
+                asis_ownership_run begin "install" "backup:${_t3_backup}" "backup" "created" "$_t3_backup" "$_bak_sha" "600" || true
+                asis_ownership_run commit || true
+            fi
+            echo "T3 authorization is separate: asis t3 login --url <T3 MCP URL>"
         else
-            echo "T3 Code hook: could not install it (see above); the rest of the install continues. Retry with: plannotator t3-hook install --settings \"$_t3_settings\" --executable \"$INSTALL_DIR/plannotator\"" >&2
+            asis_ownership_run discard || true
+            echo "T3 Code hook: could not install it (see above); the rest of the install continues. Retry with: asis t3-hook install --settings \"$_t3_settings\" --executable \"$INSTALL_DIR/asis\"" >&2
         fi
     else
-        if ! PLANNOTATOR_DATA_DIR="$_config_dir" "$INSTALL_DIR/plannotator" t3-hook remove --settings "$_t3_settings"; then
-            echo "T3 Code hook: could not remove it (see above); the rest of the install continues. Retry with: plannotator t3-hook remove --settings \"$_t3_settings\"" >&2
+        if ! ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook remove --settings "$_t3_settings"; then
+            echo "T3 Code hook: could not remove it (see above); the rest of the install continues. Retry with: asis t3-hook remove --settings \"$_t3_settings\"" >&2
         fi
     fi
 fi
 
 install_agent_terminal_runtime() {
-    case "${PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL:-}" in
+    case "${ASIS_SKIP_AGENT_TERMINAL_INSTALL:-${PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL:-}}" in
         1|true|yes|TRUE|YES|True|Yes)
             echo "Skipping agent terminal runtime install (PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL is set)"
             return 0
             ;;
     esac
 
-    if ! "$INSTALL_DIR/plannotator" install-runtime agent-terminal; then
-        echo "Skipping agent terminal runtime install (plannotator install-runtime failed)"
+    if ! "$INSTALL_DIR/asis" install-runtime agent-terminal; then
+        echo "Skipping agent terminal runtime install (asis install-runtime failed)"
     fi
 }
 
@@ -1430,11 +2027,11 @@ install_agent_terminal_runtime() {
 # downloads even its pruned core. Review-specific packs install in-app.
 install_call_flow_runtime() {
     if [ "$install_call_flow" -ne 1 ]; then
-        echo "Call-flow analysis: available as an in-app opt-in install (enable Call flow in review Settings), or run: plannotator install-runtime call-flow"
+        echo "Call-flow analysis: available as an in-app opt-in install (enable Call flow in review Settings), or run: asis install-runtime call-flow"
         return 0
     fi
 
-    if ! "$INSTALL_DIR/plannotator" install-runtime call-flow; then
+    if ! "$INSTALL_DIR/asis" install-runtime call-flow; then
         echo "Call-flow runtime install failed; it remains available as an in-app opt-in install"
     fi
 }
@@ -1511,7 +2108,7 @@ if [ "$codex_available" -eq 1 ] && [ "$skip_codex" -eq 1 ]; then
     # nothing under $CODEX_DIR is created, updated, or removed on this run.
     echo ""
     echo "Codex: detected, skipped (${skip_codex_source})."
-    if [ -f "$CODEX_DIR/hooks.json" ] && grep -q "plannotator" "$CODEX_DIR/hooks.json" 2>/dev/null; then
+    if [ -f "$CODEX_DIR/hooks.json" ] && grep -q "asis" "$CODEX_DIR/hooks.json" 2>/dev/null; then
         echo "An existing Codex integration at ${CODEX_DIR}/hooks.json was left untouched."
     fi
     echo "Note: the shared agent skills in ~/.agents/skills serve multiple agents"
@@ -1519,17 +2116,27 @@ if [ "$codex_available" -eq 1 ] && [ "$skip_codex" -eq 1 ]; then
 elif [ "$codex_available" -eq 1 ]; then
     CODEX_CONFIG="$CODEX_DIR/config.toml"
     CODEX_HOOKS="$CODEX_DIR/hooks.json"
-    PLANNOTATOR_BIN="${INSTALL_DIR}/plannotator"
+    ASIS_BIN="${INSTALL_DIR}/asis"
     codex_hook_configured=0
 
     mkdir -p "$CODEX_DIR"
 
     enable_codex_hooks_config() {
+        if [ -L "$CODEX_CONFIG" ]; then
+            echo "Preserving symlinked Codex config at ${CODEX_CONFIG}."
+            return 1
+        fi
         if [ ! -f "$CODEX_CONFIG" ]; then
-            cat > "$CODEX_CONFIG" << 'CODEX_CONFIG_EOF'
+            _cfg_tmp=$(mktemp "${CODEX_DIR}/.config.toml.XXXXXX")
+            cat > "$_cfg_tmp" << 'CODEX_CONFIG_EOF'
+# Managed by asis
 [features]
 hooks = true
 CODEX_CONFIG_EOF
+            _cfg_sha=$(sha256_of "$_cfg_tmp")
+            asis_ownership_run begin "install" "codex-config:${CODEX_CONFIG}" "hook-file" "created" "$CODEX_CONFIG" "$_cfg_sha" "644" || true
+            mv -f "$_cfg_tmp" "$CODEX_CONFIG"
+            asis_ownership_run commit || true
             echo "Created Codex config at ${CODEX_CONFIG}"
             return 0
         fi
@@ -1537,14 +2144,14 @@ CODEX_CONFIG_EOF
         if grep -Eq '^[[:space:]]*features[[:space:]]*=' "$CODEX_CONFIG"; then
             echo ""
             echo "Codex config uses inline features in ${CODEX_CONFIG}; leaving it unchanged."
-            echo "Add this manually to enable Plannotator plan review:"
+            echo "Add this manually to enable Asis plan review:"
             echo ""
             echo "  [features]"
             echo "  hooks = true"
             return 1
         fi
 
-        tmp_config="$(mktemp)"
+        tmp_config="$(mktemp "${CODEX_DIR}/.config.toml.XXXXXX")"
         if awk '
             function is_table(line) {
                 return line ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/
@@ -1553,6 +2160,10 @@ CODEX_CONFIG_EOF
                 in_features = 0
                 saw_features = 0
                 saw_hook = 0
+                saw_marker = 0
+            }
+            /^[[:space:]]*#[[:space:]]*Managed by asis/ {
+                saw_marker = 1
             }
             {
                 if (is_table($0)) {
@@ -1580,9 +2191,15 @@ CODEX_CONFIG_EOF
                     print "[features]"
                     print "hooks = true"
                 }
+                if (!saw_marker) {
+                    print "# Managed by asis"
+                }
             }
         ' "$CODEX_CONFIG" > "$tmp_config"; then
-            mv "$tmp_config" "$CODEX_CONFIG"
+            _cfg_sha=$(sha256_of "$tmp_config")
+            asis_ownership_run begin "update" "codex-config:${CODEX_CONFIG}" "shared-config" "shared" "$CODEX_CONFIG" "$_cfg_sha" "644" || true
+            mv -f "$tmp_config" "$CODEX_CONFIG"
+            asis_ownership_run commit || true
             echo "Enabled Codex hooks in ${CODEX_CONFIG}"
             return 0
         fi
@@ -1592,8 +2209,11 @@ CODEX_CONFIG_EOF
         return 1
     }
 
-    if [ ! -f "$CODEX_HOOKS" ]; then
-        cat > "$CODEX_HOOKS" << CODEX_HOOKS_EOF
+    if [ -L "$CODEX_HOOKS" ]; then
+        echo "Preserving unexpected symlink at ${CODEX_HOOKS}."
+    elif [ ! -f "$CODEX_HOOKS" ]; then
+        _hooks_tmp=$(mktemp "${CODEX_DIR}/.hooks.json.XXXXXX")
+        cat > "$_hooks_tmp" << CODEX_HOOKS_EOF
 {
   "hooks": {
     "Stop": [
@@ -1601,7 +2221,7 @@ CODEX_CONFIG_EOF
         "hooks": [
           {
             "type": "command",
-            "command": "${PLANNOTATOR_BIN}",
+            "command": "${ASIS_BIN}",
             "timeout": 345600
           }
         ]
@@ -1610,40 +2230,89 @@ CODEX_CONFIG_EOF
   }
 }
 CODEX_HOOKS_EOF
+        _hooks_sha=$(sha256_of "$_hooks_tmp")
+        asis_ownership_run begin "install" "codex-hooks:${CODEX_HOOKS}" "hook-file" "created" "$CODEX_HOOKS" "$_hooks_sha" "644" "$ASIS_BIN" || true
+        mv -f "$_hooks_tmp" "$CODEX_HOOKS"
+        asis_ownership_run commit "$ASIS_BIN" || true
         echo "Created Codex hooks at ${CODEX_HOOKS}"
         codex_hook_configured=1
     elif command -v node >/dev/null 2>&1; then
-        if codex_merge_result=$(node - "$CODEX_HOOKS" "$PLANNOTATOR_BIN" <<'NODE'
+        if codex_merge_result=$(node - "$CODEX_HOOKS" "$ASIS_BIN" "$CODEX_HOOK_FLAG" "$_asis_manifest_file" "$_asis_journal_file" <<'NODE'
 const fs = require("fs");
 const path = require("path");
-const [hooksPath, command] = process.argv.slice(2);
-const config = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+const crypto = require("crypto");
+const [hooksPath, command, codexHookFlag, manifestPath, journalPath] = process.argv.slice(2);
+const forceAddWithPlannotator = codexHookFlag === "1";
+const raw = fs.readFileSync(hooksPath, "utf8");
+const config = JSON.parse(raw);
+if (!config || typeof config !== "object" || Array.isArray(config)) process.exit(1);
 config.hooks ||= {};
+if (typeof config.hooks !== "object" || Array.isArray(config.hooks)) process.exit(1);
 const stopHooks = Array.isArray(config.hooks.Stop) ? config.hooks.Stop : [];
-let updated = false;
-let foundCustomPlannotatorHook = false;
 
-function isManagedPlannotatorCommand(value) {
-  const current = value.trim();
-  if (current === "plannotator" || current === command) return true;
-  return current.startsWith("/") && path.posix.basename(current) === "plannotator";
+function extractCommandBasenames(value) {
+  const basenames = [];
+  const segments = value.split(/[;&|\r\n]+/);
+  for (const seg of segments) {
+    const trimmed = seg.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*/, "");
+    const m = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(trimmed);
+    if (!m) continue;
+    const exe = m[1] ?? m[2] ?? m[3] ?? "";
+    if (!exe) continue;
+    const slash = Math.max(exe.lastIndexOf("/"), exe.lastIndexOf("\\"));
+    basenames.push((slash >= 0 ? exe.slice(slash + 1) : exe).toLowerCase());
+  }
+  return basenames;
 }
+
+function isManagedAsisCommand(value) {
+  const current = value.trim();
+  if (current === "asis" || current === "asis.exe" || current === command) return true;
+  if (!current.startsWith("/")) return false;
+  const base = path.posix.basename(current).toLowerCase();
+  return base === "asis" || base === "asis.exe";
+}
+
+function isPlannotatorCommand(value) {
+  return extractCommandBasenames(value).some((base) => base === "plannotator" || base === "plannotator.exe");
+}
+
+function isCustomAsisCommand(value) {
+  return extractCommandBasenames(value).some((base) => base === "asis" || base === "asis.exe");
+}
+
+let updated = false;
+let currentAsis = false;
+let foundCustomAsisHook = false;
+let foundPlannotatorHook = false;
 
 for (const entry of stopHooks) {
   const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
   for (const hook of hooks) {
     if (hook?.type !== "command" || typeof hook.command !== "string") continue;
 
-    if (isManagedPlannotatorCommand(hook.command)) {
-      hook.command = command;
-      hook.timeout = 345600;
-      updated = true;
-    } else if (hook.command.includes("plannotator")) {
-      foundCustomPlannotatorHook = true;
+    if (isManagedAsisCommand(hook.command)) {
+      if (hook.command === command && hook.timeout === 345600) {
+        currentAsis = true;
+      } else {
+        hook.command = command;
+        hook.timeout = 345600;
+        updated = true;
+      }
+    } else if (isCustomAsisCommand(hook.command)) {
+      foundCustomAsisHook = true;
+    } else if (isPlannotatorCommand(hook.command)) {
+      foundPlannotatorHook = true;
     }
   }
 }
-if (!updated && !foundCustomPlannotatorHook) {
+
+if (foundPlannotatorHook && !forceAddWithPlannotator && !updated && !currentAsis) {
+  process.stdout.write("plannotator-active");
+  process.exit(0);
+}
+
+if (!updated && !currentAsis && !foundCustomAsisHook) {
   stopHooks.push({
     hooks: [
       {
@@ -1655,30 +2324,80 @@ if (!updated && !foundCustomPlannotatorHook) {
   });
 }
 config.hooks.Stop = stopHooks;
-if (updated || !foundCustomPlannotatorHook) {
-  fs.writeFileSync(hooksPath, JSON.stringify(config, null, 2) + "\n");
+const nextContent = JSON.stringify(config, null, 2) + "\n";
+
+if (updated || (!currentAsis && !foundCustomAsisHook)) {
+  const resolved = path.resolve(hooksPath);
+  const canPath = fs.realpathSync(resolved);
+  const preSha = crypto.createHash("sha256").update(raw).digest("hex");
+  const nextSha = crypto.createHash("sha256").update(nextContent).digest("hex");
+  const key = `codex-hooks:${resolved}`;
+  const now = new Date().toISOString();
+  let manifest = { version: 1, product: "asis", updatedAt: now, entries: {} };
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (m && m.version === 1 && m.product === "asis" && m.entries) manifest = m;
+    }
+  } catch {}
+  const existing = manifest.entries[key];
+  const origin = existing ? existing.origin : "shared";
+  const preState = existing?.previousState ?? { existed: true, isSymlink: false, sha256: preSha, mode: fs.lstatSync(resolved).mode & 0o777 };
+  const plannedEntry = {
+    key, product: "asis", kind: "shared-config", path: resolved, canonicalPath: canPath,
+    origin, command, sha256: nextSha, mode: preState.mode ?? 0o644,
+    previousState: preState, installedAt: existing?.installedAt ?? now, updatedAt: now,
+  };
+  fs.mkdirSync(path.dirname(journalPath), { recursive: true, mode: 0o700 });
+  const jTmp = `${journalPath}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(jTmp, JSON.stringify({
+    version: 1, id: crypto.randomUUID(), op: "update", entryKey: key,
+    targetPath: resolved, canonicalPath: canPath, kind: "shared-config", origin,
+    preState, plannedEntry, createdAt: now,
+  }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  fs.renameSync(jTmp, journalPath);
+
+  const hTmp = `${hooksPath}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(hTmp, nextContent, { flag: "wx", mode: fs.lstatSync(resolved).mode & 0o777 });
+  fs.renameSync(hTmp, hooksPath);
+
+  manifest.entries[key] = plannedEntry;
+  manifest.updatedAt = new Date().toISOString();
+  const mTmp = `${manifestPath}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(mTmp, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  fs.renameSync(mTmp, manifestPath);
+  fs.rmSync(journalPath, { force: true });
 }
-process.stdout.write(updated ? "updated" : foundCustomPlannotatorHook ? "custom" : "added");
+process.stdout.write(updated ? "updated" : currentAsis ? "current" : foundCustomAsisHook ? "custom" : "added");
 NODE
         ); then
             case "$codex_merge_result" in
+                plannotator-active)
+                    echo "Active Plannotator Codex Stop hook found at ${CODEX_HOOKS}; leaving it unchanged (pass --codex-hook to also register asis)."
+                    ;;
                 custom)
-                    echo "Existing custom Codex Plannotator hook found at ${CODEX_HOOKS}; left it unchanged."
+                    echo "Existing custom Codex Asis hook found at ${CODEX_HOOKS}; left it unchanged."
+                    codex_hook_configured=1
+                    ;;
+                current)
+                    echo "Codex Stop hook for asis already configured at ${CODEX_HOOKS}."
+                    codex_hook_configured=1
                     ;;
                 added)
                     echo "Added Codex hooks at ${CODEX_HOOKS}"
+                    codex_hook_configured=1
                     ;;
                 *)
                     echo "Updated Codex hooks at ${CODEX_HOOKS}"
+                    codex_hook_configured=1
                     ;;
             esac
-            codex_hook_configured=1
         else
             echo ""
             echo "Codex hooks file already exists at ${CODEX_HOOKS}, but it could not be merged automatically."
             echo "Leaving Codex hook support unchanged. Add or update this Stop hook manually:"
             echo ""
-            echo "  command: ${PLANNOTATOR_BIN}"
+            echo "  command: ${ASIS_BIN}"
             echo "  timeout: 345600"
         fi
     else
@@ -1686,7 +2405,7 @@ NODE
         echo "Codex hooks file already exists at ${CODEX_HOOKS}, but node was not found to merge it safely."
         echo "Leaving Codex hook support unchanged. Add or update this Stop hook manually:"
         echo ""
-        echo "  command: ${PLANNOTATOR_BIN}"
+        echo "  command: ${ASIS_BIN}"
         echo "  timeout: 345600"
     fi
 
@@ -1695,134 +2414,14 @@ NODE
     fi
 fi
 
-# Claude Code plugin: repair the marketplace clone, never rewrite it.
-#
-# ${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/marketplaces/plannotator is Claude
-# Code's own git clone of this repository; installing or updating the plugin
-# copies apps/hook from it into the plugin cache. Installers used to overwrite
-# its apps/hook/hooks/hooks.json with a hard-coded copy (added in #230 to fix
-# a stale 1800s timeout, extended in #267 to pin the Windows exe path). That
-# copy drifted from the repo file twice: #689 found it dropping the
-# EnterPlanMode hook, and it later dropped "modules" (the Claude Code mod).
-# The clone's own file is the source of truth, so nothing writes it now.
-#
-# An earlier installer's rewrite can still be sitting in the clone as a local
-# edit, and a plugin installed or updated from it loses the mod. Restore the
-# file from the clone's HEAD, but only when it differs from HEAD AND its
-# content (whitespace removed) is exactly one of the shapes those installers
-# wrote, so a user's own edit is never discarded. Needs git; without it this
-# is a no-op. install.ps1 / install.cmd carry the same pattern as a .NET
-# regex (keep the three in step).
-PLUGIN_MARKETPLACE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/plannotator"
-PLUGIN_HOOKS="$PLUGIN_MARKETPLACE_DIR/apps/hook/hooks/hooks.json"
-LEGACY_PLUGIN_HOOKS_RE='^\{"hooks":\{("PreToolUse":\[\{"matcher":"EnterPlanMode","hooks":\[\{"type":"command","command":"(\\")?[^"\\]*plannotator(\.exe)?(\\")?improve-context","timeout":5\}\]\}\],)?"PermissionRequest":\[\{"matcher":"ExitPlanMode","hooks":\[\{"type":"command","command":"(\\")?[^"\\]*plannotator(\.exe)?(\\")?","timeout":345600\}\]\}\]\}\}$'
-
-repair_legacy_plugin_hooks() {
-    _clone="$1"
-    _rel="apps/hook/hooks/hooks.json"
-    [ -f "$_clone/$_rel" ] || return 0
-    command -v git >/dev/null 2>&1 || return 0
-    # Only a git clone that tracks the file...
-    git -C "$_clone" cat-file -e "HEAD:$_rel" 2>/dev/null || return 0
-    # ...and only while it differs from HEAD (exit 1; 0 is clean, >1 an error).
-    _diff_rc=0
-    git -C "$_clone" diff --quiet HEAD -- "$_rel" 2>/dev/null || _diff_rc=$?
-    [ "$_diff_rc" -eq 1 ] || return 0
-    _compact=$(tr -d ' \t\r\n' < "$_clone/$_rel" 2>/dev/null) || return 0
-    printf '%s' "$_compact" | grep -Eq "$LEGACY_PLUGIN_HOOKS_RE" || return 0
-    if git -C "$_clone" checkout -q -- "$_rel" 2>/dev/null; then
-        echo "Restored ${_clone}/${_rel} from its git checkout (an earlier installer had rewritten it)."
-    fi
-}
-repair_legacy_plugin_hooks "$PLUGIN_MARKETPLACE_DIR" || true
-
-# Claude Code plugin: update it when it is already installed.
-#
-# The plugin comes from a GitHub marketplace, which Claude Code does not
-# auto-update by default, so a binary update used to leave an old plugin behind
-# (without the mod's Inbox connection and every mod fix since). When the claude
-# CLI is on PATH and plannotator@plannotator is in Claude Code's plugin registry
-# (${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json, at user
-# scope), run the two commands this script used to only print. This runs after
-# the repair above, so a repaired clone is what gets copied. It never installs
-# the plugin, never touches another marketplace or plugin, never prompts (stdin
-# is /dev/null), and never fails the install: each command is time-bounded and
-# a failure prints the manual commands. Opt out with --skip-claude-plugin,
-# PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE=1 or skipInstall.claudePlugin; --minimal
-# exits before this. install.ps1 / install.cmd carry the same steps.
-CLAUDE_PLUGIN_ID="plannotator@plannotator"
-CLAUDE_PLUGIN_REGISTRY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
-# none | manual (installed, no claude CLI) | skipped | updated | current | failed
-# | no-marketplace (the plannotator marketplace is gone; re-add it)
+# Upstream Claude Code plugin, OpenCode 2 plugin service/cache, and Pi extension
+# belong to upstream Plannotator and are intentionally left untouched by Asis.
 claude_plugin_state="none"
 claude_plugin_version=""
-# The installed plugin's version before this run (for notify_claude_plugin_reload).
 claude_plugin_from_version=""
+opencode2_service_has_plugin=0
 
-# The registry value for plannotator@plannotator (a JSON array of per-scope
-# install records; an object in the older v1 file), or nothing.
-claude_plugin_registry_entry() {
-    [ -f "$CLAUDE_PLUGIN_REGISTRY" ] || return 0
-    awk -v key="\"$CLAUDE_PLUGIN_ID\"" '
-        { buf = buf $0 "\n" }
-        END {
-            pos = 1
-            while (1) {
-                i = index(substr(buf, pos), key)
-                if (i == 0) exit
-                i = pos + i - 1
-                rest = substr(buf, i + length(key))
-                if (match(rest, /^[ \t\r\n]*:[ \t\r\n]*[[{]/) != 0) {
-                    rest = substr(rest, RLENGTH)
-                    depth = 0; instr = 0; esc = 0
-                    n = length(rest)
-                    for (j = 1; j <= n; j++) {
-                        c = substr(rest, j, 1)
-                        if (instr) {
-                            if (esc) esc = 0
-                            else if (c == "\\") esc = 1
-                            else if (c == "\"") instr = 0
-                            continue
-                        }
-                        if (c == "\"") instr = 1
-                        else if (c == "[" || c == "{") depth++
-                        else if (c == "]" || c == "}") {
-                            depth--
-                            if (depth == 0) { print substr(rest, 1, j); exit }
-                        }
-                    }
-                    exit
-                }
-                pos = i + length(key)
-            }
-        }' "$CLAUDE_PLUGIN_REGISTRY" 2>/dev/null || true
-}
-
-# The user-scope install record (flat JSON object text), or nothing. A record
-# without a "scope" field (the v1 registry) counts as the user install. A
-# project- or local-scope-only install is left alone, because `claude plugin
-# update` works on the user scope by default.
-claude_plugin_user_record() {
-    _cp_entry=$(claude_plugin_registry_entry | tr -d '\r\n')
-    [ -n "$(printf '%s' "$_cp_entry" | tr -d ' \t[]{}')" ] || return 0
-    if printf '%s' "$_cp_entry" | grep -q '"scope"[[:space:]]*:'; then
-        printf '%s' "$_cp_entry" | tr '}' '\n' |
-            grep '"scope"[[:space:]]*:[[:space:]]*"user"' | head -n 1
-    else
-        printf '%s\n' "$_cp_entry"
-    fi
-}
-
-# One string field of an install record.
-claude_plugin_field() {
-    printf '%s' "$1" | grep -o "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n 1 |
-        sed 's/.*"\([^"]*\)"$/\1/'
-}
-
-# Run a command with a time limit in plain shell (macOS has no timeout(1)).
-# $1 is the limit in seconds, $2 a path the watchdog creates on a timeout (in
-# a private mktemp directory), the rest the command. Returns the command's
-# status, or 124 when it ran out of time and was stopped.
+# Plain shell time-limited command helper (kept for Qwen checks).
 run_with_time_limit() {
     _rtl_secs="$1"
     _rtl_flag="$2"
@@ -1830,9 +2429,6 @@ run_with_time_limit() {
     rm -f "$_rtl_flag" 2>/dev/null || true
     "$@" </dev/null &
     _rtl_pid=$!
-    # The watchdog sleeps in the background and waits for it, so stopping the
-    # watchdog (TERM, below) runs its trap at once: the trap stops the sleep
-    # and exits before anything is flagged or killed.
     (
         _rtl_sleep=""
         trap '[ -n "$_rtl_sleep" ] && kill "$_rtl_sleep" 2>/dev/null; exit 0' TERM
@@ -1857,500 +2453,16 @@ run_with_time_limit() {
     return "$_rtl_rc"
 }
 
-# --scope user always: `claude plugin update` auto-detects the scope on current
-# Claude Code, and from inside a project with a project-scope install it would
-# update that record and leave the user install old.
-print_claude_plugin_manual_update() {
-    echo "  claude plugin marketplace update plannotator"
-    echo "  claude plugin update ${CLAUDE_PLUGIN_ID} --scope user"
-}
-
-print_claude_plugin_marketplace_readd() {
-    echo "  claude plugin marketplace add backnotprop/plannotator"
-    echo "  claude plugin update ${CLAUDE_PLUGIN_ID} --scope user"
-}
-
-# The claude CLI: on PATH, else in Claude Code's own install folders (its
-# native installer's ~/.local/bin, the older ~/.claude/local), the folders the
-# Inbox's launcher also looks in. An update the Inbox or a review window starts
-# runs with that process's PATH, which often lacks ~/.local/bin (an Inbox
-# started outside a login shell), and the plugin was then never updated.
-find_claude_cli() {
-    command -v claude 2>/dev/null && return 0
-    for _fc_dir in "$HOME/.local/bin" "$HOME/.claude/local"; do
-        if [ -f "$_fc_dir/claude" ] && [ -x "$_fc_dir/claude" ]; then
-            printf '%s\n' "$_fc_dir/claude"
-            return 0
-        fi
-    done
-    return 1
-}
-
-update_claude_plugin_if_installed() {
-    _cp_record=$(claude_plugin_user_record)
-    [ -n "$_cp_record" ] || return 0
-    claude_plugin_from_version=$(claude_plugin_field "$_cp_record" version)
-    _cp_claude=$(find_claude_cli) || _cp_claude=""
-    if [ -z "$_cp_claude" ]; then
-        claude_plugin_state="manual"
-        return 0
-    fi
-    if [ "$skip_claude_plugin" -eq 1 ]; then
-        claude_plugin_state="skipped"
-        echo "Claude Code plugin: not updated (${skip_claude_plugin_source})."
-        return 0
-    fi
-    # A pinned install (--version naming a tag) keeps the plugin it has: the
-    # plugin update always installs the newest plugin, which would not match
-    # an older binary. Background auto-update passes the newest release it
-    # just resolved as --version and exports the same tag as
-    # PLANNOTATOR_UPDATE_VERSION, so that run is not pinned. No network call.
-    if [ "$VERSION_EXPLICIT" -eq 1 ] && [ "${PLANNOTATOR_UPDATE_VERSION:-}" != "$latest_tag" ]; then
-        claude_plugin_state="skipped"
-        echo "Claude Code plugin: not updated: pinned to ${latest_tag}; updating would install the newest plugin."
-        return 0
-    fi
-    # Seconds per command. Internal knob for the tests. Claude Code stops its
-    # own git clone or fetch of the marketplace after 120 s unless
-    # CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS says otherwise, which failed updates on
-    # slow links: the commands get 10 minutes for git (a value the person set
-    # is kept), and 11 for the whole command.
-    _cp_secs="${PLANNOTATOR_CLAUDE_PLUGIN_TIMEOUT:-660}"
-    case "$_cp_secs" in ''|*[!0-9]*|0) _cp_secs=660 ;; esac
-    _cp_git_ms="${CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS:-600000}"
-    # One private directory for claude's output and the timeout marker.
-    _cp_tmp=$(mktemp -d "${TMPDIR:-/tmp}/plannotator-claude-plugin.XXXXXX" 2>/dev/null) || _cp_tmp=""
-    if [ -z "$_cp_tmp" ] || [ ! -d "$_cp_tmp" ]; then
-        claude_plugin_state="failed"
-        echo "Claude Code plugin: could not update it (no temporary directory). Run these, then restart Claude Code:"
-        print_claude_plugin_manual_update
-        return 0
-    fi
-    _cp_log="$_cp_tmp/claude.log"
-    _cp_before="$(claude_plugin_field "$_cp_record" version)|$(claude_plugin_field "$_cp_record" gitCommitSha)|$(claude_plugin_field "$_cp_record" installPath)"
-    # CLAUDECODE is cleared for these commands: an auto-update started from a
-    # Claude Code session inherits it, and it marks a nested Claude Code.
-    echo "Updating the Claude Code plugin..."
-    _cp_failed=""
-    _cp_missing=0
-    for _cp_step in marketplace plugin; do
-        _cp_rc=0
-        if [ "$_cp_step" = "marketplace" ]; then
-            run_with_time_limit "$_cp_secs" "$_cp_tmp/timed-out" env -u CLAUDECODE CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS="$_cp_git_ms" "$_cp_claude" plugin marketplace update plannotator >"$_cp_log" 2>&1 || _cp_rc=$?
-        else
-            run_with_time_limit "$_cp_secs" "$_cp_tmp/timed-out" env -u CLAUDECODE CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS="$_cp_git_ms" "$_cp_claude" plugin update "$CLAUDE_PLUGIN_ID" --scope user >"$_cp_log" 2>&1 || _cp_rc=$?
-        fi
-        if [ "$_cp_rc" -eq 124 ]; then
-            _cp_failed="timed out after ${_cp_secs}s"
-        elif [ "$_cp_rc" -ne 0 ]; then
-            # The plannotator marketplace itself is gone (removed by hand):
-            # updating cannot work, re-adding it does.
-            if grep -i 'marketplace' "$_cp_log" 2>/dev/null | grep -Eqi 'not found|not exist|no such|unknown'; then
-                _cp_missing=1
-            fi
-            _cp_last=$(tr -cd '[:print:]\n' < "$_cp_log" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-200)
-            _cp_failed="claude exited ${_cp_rc}${_cp_last:+: ${_cp_last}}"
-        fi
-        [ -z "$_cp_failed" ] || break
-    done
-    rm -rf "$_cp_tmp" 2>/dev/null || true
-    if [ "$_cp_missing" -eq 1 ]; then
-        claude_plugin_state="no-marketplace"
-        echo "Claude Code plugin: could not update it (the plannotator marketplace is not registered). Re-add it, then restart Claude Code:"
-        print_claude_plugin_marketplace_readd
-        return 0
-    fi
-    if [ -n "$_cp_failed" ]; then
-        claude_plugin_state="failed"
-        echo "Claude Code plugin: could not update it (${_cp_failed}). Run these, then restart Claude Code:"
-        print_claude_plugin_manual_update
-        return 0
-    fi
-    _cp_record=$(claude_plugin_user_record)
-    claude_plugin_version=$(claude_plugin_field "$_cp_record" version)
-    _cp_after="${claude_plugin_version}|$(claude_plugin_field "$_cp_record" gitCommitSha)|$(claude_plugin_field "$_cp_record" installPath)"
-    if [ "$_cp_after" = "||" ] || [ "$_cp_before" != "$_cp_after" ]; then
-        claude_plugin_state="updated"
-        echo "Claude Code plugin: updated${claude_plugin_version:+ to ${claude_plugin_version}} (restart Claude Code to load it)."
-    else
-        claude_plugin_state="current"
-        echo "Claude Code plugin: already up to date${claude_plugin_version:+ (${claude_plugin_version})}."
-    fi
-}
-update_claude_plugin_if_installed || true
-
-# OpenCode 2 runs as a background service that keeps the plugin it loaded.
-# When that service is running, ask it for the new plugin now:
-# `opencode2 plugin update <spec>` loads it without stopping a running turn, a
-# pending permission or question, or an open Plannotator review (measured on
-# OpenCode 2.0.22; `opencode2 reload` would cancel the permission and the
-# question). The step only asks the service: it writes nothing itself, and
-# any failure (no service, a hang, an exit code, the old version still
-# loaded) leaves the install as it was and prints the command to run.
-#   - Only when `opencode2` is on PATH, the run is not pinned (the same rule as
-#     the Claude Code plugin above), `opencode2 service status` prints a URL,
-#     and `opencode2 plugin list` has a `plannotator` row whose SOURCE is
-#     `@plannotator/opencode` or `@plannotator/opencode@latest`. A pinned spec
-#     (`@plannotator/opencode@0.28.31`) is left alone.
-#   - Every opencode2 call has a time limit, stdin from /dev/null, and its
-#     exit code checked.
-#   - A broken download or a registry that is down still exits 0 with the old
-#     plugin active, so the result is read back from `plugin list`, never
-#     trusted from the exit code.
-#   - It runs BEFORE the cache clearing below, and the OpenCode 2 cache is
-#     kept while the service has the plugin: with that entry gone the service
-#     answers "No plugin updates available", and the Inbox would read the
-#     loaded generation as deleted.
-# PLANNOTATOR_OPENCODE2_TIMEOUT (seconds for the update) and
-# PLANNOTATOR_OPENCODE2_WAIT (seconds to wait for the plugin to show in
-# `plugin list`, before and after the update) are internal knobs for the tests.
-opencode2_service_has_plugin=0
-oc2_version_at_least() {
-    awk -v a="$1" -v b="$2" 'BEGIN {
-        if (a !~ /^v?[0-9]+\.[0-9]+\.[0-9]+/ || b !~ /^v?[0-9]+\.[0-9]+\.[0-9]+/) exit 1
-        sub(/^v/, "", a); sub(/^v/, "", b); sub(/[-+].*/, "", a); sub(/[-+].*/, "", b)
-        split(a, x, "."); split(b, y, ".")
-        for (i = 1; i <= 3; i++) { p = x[i] + 0; q = y[i] + 0; if (p > q) exit 0; if (p < q) exit 1 }
-        exit 0
-    }'
-}
-# "<version> <source>" of the plannotator row of `opencode2 plugin list`, run
-# from $HOME. `plugin list` answers for the folder it runs in, and a folder
-# the service has not opened yet answers "No plugins found" for about a
-# second, so it asks again, once a second, up to $2 more times. A call that
-# runs out of time stops the asking. $1 is the private temp directory; the
-# time limit per call is $_oc_short (set by the caller).
-opencode2_plannotator_row() {
-    _ocr_tmp="$1"
-    _ocr_left="$2"
-    while :; do
-        _ocr_rc=0
-        (cd "$HOME" && run_with_time_limit "$_oc_short" "$_ocr_tmp/list-timed-out" opencode2 plugin list) >"$_ocr_tmp/list.out" 2>&1 || _ocr_rc=$?
-        [ "$_ocr_rc" -eq 124 ] && return 1
-        _ocr_row=$(tr -d '\r' < "$_ocr_tmp/list.out" 2>/dev/null | awk '$1 == "plannotator" { print $2 " " $3; exit }')
-        if [ "$_ocr_rc" -eq 0 ] && [ -n "$_ocr_row" ]; then
-            printf '%s\n' "$_ocr_row"
-            return 0
-        fi
-        [ "$_ocr_left" -gt 0 ] || return 1
-        _ocr_left=$((_ocr_left - 1))
-        sleep 1
-    done
-}
-update_opencode2_service_plugin() {
-    command -v opencode2 >/dev/null 2>&1 || return 0
-    if [ "$VERSION_EXPLICIT" -eq 1 ] && [ "${PLANNOTATOR_UPDATE_VERSION:-}" != "$latest_tag" ]; then
-        return 0
-    fi
-    _oc_want="${latest_tag#v}"
-    oc2_version_at_least "$_oc_want" "0.0.0" || return 0
-    _oc_secs="${PLANNOTATOR_OPENCODE2_TIMEOUT:-90}"
-    case "$_oc_secs" in ''|*[!0-9]*|0) _oc_secs=90 ;; esac
-    _oc_wait="${PLANNOTATOR_OPENCODE2_WAIT:-15}"
-    case "$_oc_wait" in ''|*[!0-9]*) _oc_wait=15 ;; esac
-    # `service status` and `plugin list` answer at once; 15 s is a hang.
-    _oc_short=15
-    if [ "$_oc_secs" -lt "$_oc_short" ]; then
-        _oc_short="$_oc_secs"
-    fi
-    _oc_tmp=$(mktemp -d "${TMPDIR:-/tmp}/plannotator-opencode2.XXXXXX" 2>/dev/null) || _oc_tmp=""
-    if [ -z "$_oc_tmp" ] || [ ! -d "$_oc_tmp" ]; then
-        return 0
-    fi
-    _oc_rc=0
-    (cd "$HOME" && run_with_time_limit "$_oc_short" "$_oc_tmp/status-timed-out" opencode2 service status) >"$_oc_tmp/status.out" 2>&1 || _oc_rc=$?
-    if [ "$_oc_rc" -ne 0 ] || ! grep -Eq '^[[:space:]]*https?://' "$_oc_tmp/status.out" 2>/dev/null; then
-        # Not running (or no answer): the next start loads the newest plugin.
-        rm -rf "$_oc_tmp" 2>/dev/null || true
-        return 0
-    fi
-    _oc_row=$(opencode2_plannotator_row "$_oc_tmp" "$_oc_wait") || _oc_row=""
-    if [ -z "$_oc_row" ]; then
-        rm -rf "$_oc_tmp" 2>/dev/null || true
-        return 0
-    fi
-    _oc_have="${_oc_row%% *}"
-    _oc_spec="${_oc_row#* }"
-    case "$_oc_spec" in
-        @plannotator/opencode|@plannotator/opencode@latest) ;;
-        @plannotator/opencode@[0-9]*.[0-9]*.[0-9]*|@plannotator/opencode@v[0-9]*.[0-9]*.[0-9]*)
-            opencode2_service_has_plugin=1
-            rm -rf "$_oc_tmp" 2>/dev/null || true
-            echo "OpenCode 2: the Plannotator plugin is pinned to ${_oc_spec#@plannotator/opencode@}; left as it is."
-            return 0
-            ;;
-        *)
-            rm -rf "$_oc_tmp" 2>/dev/null || true
-            return 0
-            ;;
-    esac
-    opencode2_service_has_plugin=1
-    if oc2_version_at_least "$_oc_have" "$_oc_want"; then
-        rm -rf "$_oc_tmp" 2>/dev/null || true
-        echo "OpenCode 2: the running service already uses Plannotator ${_oc_have}."
-        return 0
-    fi
-    echo "Updating the Plannotator plugin in the running OpenCode 2 service..."
-    _oc_rc=0
-    (cd "$HOME" && run_with_time_limit "$_oc_secs" "$_oc_tmp/update-timed-out" opencode2 plugin update "$_oc_spec") >"$_oc_tmp/update.out" 2>&1 || _oc_rc=$?
-    _oc_failed=""
-    if [ "$_oc_rc" -eq 124 ]; then
-        _oc_failed="timed out after ${_oc_secs}s"
-    elif [ "$_oc_rc" -ne 0 ]; then
-        _oc_last=$(tr -cd '[:print:]\n' < "$_oc_tmp/update.out" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-200)
-        _oc_failed="opencode2 exited ${_oc_rc}${_oc_last:+: ${_oc_last}}"
-    fi
-    _oc_now="$_oc_have"
-    if [ -z "$_oc_failed" ]; then
-        # The service loads the new plugin a moment after the update returns.
-        _oc_left="$_oc_wait"
-        while :; do
-            _oc_row=$(opencode2_plannotator_row "$_oc_tmp" 0) || _oc_row=""
-            if [ -n "$_oc_row" ]; then
-                _oc_now="${_oc_row%% *}"
-            fi
-            if oc2_version_at_least "$_oc_now" "$_oc_want"; then
-                break
-            fi
-            [ "$_oc_left" -gt 0 ] || break
-            _oc_left=$((_oc_left - 1))
-            sleep 1
-        done
-    fi
-    rm -rf "$_oc_tmp" 2>/dev/null || true
-    if [ -z "$_oc_failed" ] && oc2_version_at_least "$_oc_now" "$_oc_want"; then
-        echo "OpenCode 2: the running service now uses Plannotator ${_oc_now}. Nothing was restarted."
-        return 0
-    fi
-    # `models` first waits for the plugin in a folder the service has not
-    # opened yet, where `plugin update` alone can fail (the Inbox's command).
-    # A plugin that failed to load is listed as "-".
-    if oc2_version_at_least "$_oc_now" "0.0.0"; then
-        _oc_state="still uses Plannotator ${_oc_now}"
-    else
-        _oc_state="has not loaded Plannotator ${_oc_want}"
-    fi
-    echo "OpenCode 2: the running service ${_oc_state}${_oc_failed:+ (${_oc_failed})}. To load ${_oc_want}, run: opencode2 models && opencode2 plugin update ${_oc_spec}"
-}
-if [ "$skip_opencode" -eq 0 ]; then
-    update_opencode2_service_plugin || true
-fi
-
-# Clear any cached OpenCode plugin to force fresh download on next run.
-# Both OpenCode generations root their cache at ${XDG_CACHE_HOME:-~/.cache}/opencode:
-#   OpenCode 1: node_modules/@plannotator and packages/@plannotator
-#   OpenCode 2: npm/<name>@<spec>/<generation>/ (packages/util/src/npm.ts),
-#               so our plugin is npm/@plannotator/opencode@<spec>
-#               (opencode@latest for the documented config entry).
-# Only our own package's entries are removed. An OpenCode opt-out (#1178)
-# leaves OpenCode's own cache directory alone; the Bun package cache is a
-# shared cache, not OpenCode's home, and is always cleared.
-if [ "$skip_opencode" -eq 0 ]; then
-    OPENCODE_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/opencode"
-    rm -rf "$OPENCODE_CACHE_DIR/node_modules/@plannotator" "$OPENCODE_CACHE_DIR/packages/@plannotator" 2>/dev/null || true
-    # A running OpenCode 2 service that has the plugin was asked above and keeps its cache.
-    if [ "$opencode2_service_has_plugin" -eq 0 ]; then
-        for _oc_entry in "$OPENCODE_CACHE_DIR"/npm/@plannotator/opencode@*; do
-            [ -e "$_oc_entry" ] || [ -L "$_oc_entry" ] || continue
-            rm -rf "$_oc_entry" 2>/dev/null || true
-        done
-    fi
-    # The scope directory goes only when nothing else is left in it.
-    rmdir "$OPENCODE_CACHE_DIR/npm/@plannotator" 2>/dev/null || true
-fi
-rm -rf "$HOME/.bun/install/cache/@plannotator" 2>/dev/null || true
-
-# Clear Pi jiti cache to force fresh download on next run
-rm -rf /tmp/jiti 2>/dev/null || true
-
-# Pi extension (#902). `pi install npm:@plannotator/pi-extension` runs a bare
-# `npm install @plannotator/pi-extension` in <agent dir>/npm. npm may settle on
-# an older version and still exit 0 ("up to date"): it passes over a release
-# whose `engines` the running Node does not meet (0.28.32's Node floor), and a
-# registry mirror can lag. `pi update <source>` is Pi's own update: it asks the
-# registry for the newest version and installs `<name>@latest` by name (older
-# Pi reinstalls with `npm install -g`), and it leaves Pi's settings as they are.
-# So an existing install is updated with `pi update`, a first install that
-# landed on an older version gets the same `pi update`, the version on disk is
-# read back where Pi loads it from, and "installed"/"updated" is said only when
-# it reached this release; otherwise one line names the cause it can see and
-# the command to run. The step never pins a version in Pi's settings (a pinned
-# source is skipped by every later `pi update`). A source the person pinned
-# (npm:@plannotator/pi-extension@0.28.20) is left alone and the line says how
-# to move it. Nothing is removed first, so a failed step leaves the install as
-# it was. `pi update` shipped together with `pi install`, and it runs here only
-# when Pi's settings list the extension. Same logic in install.ps1 and
-# install.cmd's :UpdatePiExtension.
-PI_EXTENSION_SOURCE="npm:@plannotator/pi-extension"
-
-# Pi's agent dir: $PI_CODING_AGENT_DIR (~ expanded, as Pi does), else ~/.pi/agent.
-pi_agent_dir() {
-    case "${PI_CODING_AGENT_DIR:-}" in
-        "") printf '%s\n' "$HOME/.pi/agent" ;;
-        "~") printf '%s\n' "$HOME" ;;
-        "~/"*) printf '%s\n' "$HOME/${PI_CODING_AGENT_DIR#\~/}" ;;
-        *) printf '%s\n' "$PI_CODING_AGENT_DIR" ;;
-    esac
-}
-
-# How Pi's user settings list the extension: "none", "unpinned", or
-# "pinned:<version>" for an exact version (what `pi update` skips).
-pi_extension_configured() {
-    _pi_settings="$(pi_agent_dir)/settings.json"
-    if [ ! -f "$_pi_settings" ] || ! grep -Eq '"npm:@plannotator/pi-extension(@[^"]*)?"' "$_pi_settings" 2>/dev/null; then
-        echo "none"
-        return 0
-    fi
-    _pi_pin=$(sed -n 's/.*"npm:@plannotator\/pi-extension@v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9A-Za-z.+-]*\)".*/\1/p' "$_pi_settings" 2>/dev/null | head -n 1)
-    if [ -n "$_pi_pin" ]; then
-        echo "pinned:$_pi_pin"
-    else
-        echo "unpinned"
-    fi
-}
-
-# The installed extension's version, read where Pi loads it from: the managed
-# <agent dir>/npm/node_modules copy when it exists, else the global npm root
-# (where older Pi installed user packages). Empty when it can't be read.
-pi_extension_installed_version() {
-    _pi_pkg="$(pi_agent_dir)/npm/node_modules/@plannotator/pi-extension"
-    if [ ! -d "$_pi_pkg" ]; then
-        _pi_pkg=""
-        if command -v npm >/dev/null 2>&1; then
-            _pi_root=$(npm root -g 2>/dev/null | head -n 1)
-            if [ -n "$_pi_root" ]; then
-                _pi_pkg="$_pi_root/@plannotator/pi-extension"
-            fi
-        fi
-    fi
-    [ -n "$_pi_pkg" ] && [ -f "$_pi_pkg/package.json" ] || return 0
-    sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_pi_pkg/package.json" 2>/dev/null | head -n 1
-}
-
-# Whether version $1 is at least $2 (major.minor.patch; any suffix ignored).
-pi_version_at_least() {
-    awk -v a="$1" -v b="$2" 'BEGIN {
-        sub(/^v/, "", a); sub(/^v/, "", b); sub(/[-+].*/, "", a); sub(/[-+].*/, "", b)
-        split(a, x, "."); split(b, y, ".")
-        for (i = 1; i <= 3; i++) { p = x[i] + 0; q = y[i] + 0; if (p > q) exit 0; if (p < q) exit 1 }
-        exit 0
-    }'
-}
-
-update_pi_extension_if_present() {
-    if ! command -v pi &>/dev/null; then
-        return 0
-    fi
-
-    _pi_target="${latest_tag#v}"
-    _pi_state=$(pi_extension_configured)
-    _pi_fresh=0
-    case "$_pi_state" in
-        none)
-            _pi_fresh=1
-            echo "Installing Pi extension..."
-            if ! pi install "$PI_EXTENSION_SOURCE"; then
-                echo "Skipping Pi extension install (pi install failed)"
-                return 0
-            fi
-            _pi_before=$(pi_extension_installed_version)
-            if [ -z "$_pi_before" ] || ! pi_version_at_least "$_pi_before" "$_pi_target"; then
-                # npm settled on an older version (or it can't be read): Pi's
-                # own update asks for the newest one by name.
-                pi update "$PI_EXTENSION_SOURCE" || true
-            fi
-            ;;
-        pinned:*)
-            echo "Pi extension: pinned to ${_pi_state#pinned:} in Pi's settings, left as is. To move it: pi install ${PI_EXTENSION_SOURCE}@${_pi_target}"
-            return 0
-            ;;
-        *)
-            echo "Updating Pi extension..."
-            _pi_before=$(pi_extension_installed_version)
-            if ! pi update "$PI_EXTENSION_SOURCE"; then
-                # The update failed, or this Pi's update takes no source: the
-                # install command, as before. Neither removes anything first.
-                pi install "$PI_EXTENSION_SOURCE" || true
-            fi
-            ;;
-    esac
-
-    _pi_after=$(pi_extension_installed_version)
-    if [ -z "$_pi_after" ]; then
-        echo "Pi extension: could not read its installed version. To update it: pi update ${PI_EXTENSION_SOURCE}"
-    elif ! pi_version_at_least "$_pi_after" "$_pi_target"; then
-        # The one cause visible from here: the registry npm uses does not
-        # have this release yet (a mirror catching up, or npm not published).
-        _pi_view=""
-        if command -v npm >/dev/null 2>&1; then
-            _pi_view=$(npm view "@plannotator/pi-extension@${_pi_target}" version --fetch-timeout=10000 --fetch-retries=0 2>&1 || true)
-        fi
-        case "$_pi_view" in
-            *E404*) echo "Pi extension: still ${_pi_after} (${_pi_target} is not on your npm registry yet). Run this later: pi update ${PI_EXTENSION_SOURCE}" ;;
-            *) echo "Pi extension: still ${_pi_after} (this release is ${_pi_target}). To update it: pi update ${PI_EXTENSION_SOURCE}" ;;
-        esac
-    elif [ "$_pi_fresh" -eq 1 ]; then
-        echo "Pi extension installed (${_pi_after})."
-    elif [ "$_pi_before" = "$_pi_after" ]; then
-        echo "Pi extension already up to date (${_pi_after})."
-    else
-        echo "Pi extension updated to ${_pi_after}."
-    fi
-}
-
-# --- Aggressive cleanup of skills/commands we no longer manage ---
-# Echo each removal; ignore missing entries.
-
-# NOTE: legacy Claude command cleanup happens AFTER the skill install below —
-# a command file is only removed once its replacement skill is on disk, so a
-# failed or skipped skill install never leaves users with neither.
-
-# NOTE: Codex stale-skill cleanup happens AFTER the skill install below —
-# the core skills are only removed from the Codex home once their replacement
-# exists in ~/.agents/skills, so an old pinned tag never strips Codex users
-# of working skills without a successor.
-STALE_CODEX_SKILLS_DIR="$CODEX_DIR/skills"
-
-# Old installers (pre core/extra split) ran `cp -r apps/skills/*` against a
-# new-layout tag and could leave junk `core`/`extra` directory copies in the
-# Claude skills scope. Never valid skill names — always safe to remove.
-for junk in core extra; do
-    if [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$junk" ]; then
-        rm -rf "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$junk"
-        echo "Removed stale layout directory ~/.claude/skills/$junk (left by an older installer)"
-    fi
-done
-
-# Extras are no longer installed by this script anywhere except Kiro. Remove
-# previously default-installed copies ONCE per machine — recorded in the
-# migrations ledger under the Plannotator data dir — because copies the user
-# reinstalls via `npx skills add` are byte-identical to ours and can only be
-# told apart by remembering that this cleanup already ran.
+# Skills preferences and migrations live under Asis's own state directory
+# so upstream plannotator uninstall (--purge) cannot delete them.
 CLAUDE_SKILLS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 AGENTS_SKILLS_DIR="$HOME/.agents/skills"
-MIGRATIONS_DIR="$_config_dir/migrations"
-EXTRAS_MIGRATION="$MIGRATIONS_DIR/2026-06-extras-default-install-removed"
-if [ ! -f "$EXTRAS_MIGRATION" ]; then
-    for scope in "$CLAUDE_SKILLS_DIR" "$AGENTS_SKILLS_DIR"; do
-        for skill in plannotator-compound plannotator-setup-goal plannotator-visual-explainer; do
-            if [ -d "$scope/$skill" ]; then
-                rm -rf "$scope/$skill"
-                echo "Removed extra Plannotator skill from ${scope}/$skill (reinstall via npx skills add)"
-            fi
-        done
-    done
-    mkdir -p "$MIGRATIONS_DIR"
-    : > "$EXTRAS_MIGRATION"
-fi
+MIGRATIONS_DIR="$_asis_state_dir/migrations"
 
 # --- Guided install (interactive terminals only) ---
-# Two questions: install the extra skills? make any skills callable by the
-# model? Answers persist to $PREFS_FILE and are reused silently on re-runs.
-# --reconfigure re-opens the wizard; --non-interactive forces silence; piped
-# CI runs without a terminal never prompt. CLI flags win over everything.
-PREFS_FILE="$_config_dir/install-prefs"
-CORE_SKILL_NAMES="plannotator-review plannotator-annotate plannotator-last"
-EXTRA_SKILL_NAMES="plannotator-compound plannotator-setup-goal plannotator-visual-explainer"
+PREFS_FILE="$_asis_state_dir/install-prefs"
+CORE_SKILL_NAMES="asis-review asis-annotate asis-last"
+EXTRA_SKILL_NAMES="asis-compound asis-setup-goal asis-visual-explainer"
 
 saved_extras=""
 saved_invocable=""
@@ -2495,7 +2607,7 @@ if [ "$run_wizard" -eq 1 ]; then
     {
         echo ""
         echo "=========================================="
-        echo "  PLANNOTATOR GUIDED INSTALL"
+        echo "  ASIS GUIDED INSTALL"
         echo "=========================================="
         echo ""
     } > /dev/tty
@@ -2536,7 +2648,7 @@ fi
 # timed out to synthetic fallbacks (unattended /dev/tty) must not become sticky
 # prefs that suppress the wizard on a later genuine interactive install.
 if [ "$wizard_timed_out" -eq 0 ] && { [ "$run_wizard" -eq 1 ] || [ -n "$EXTRAS_FLAG" ] || [ -n "$MODEL_INVOCABLE_FLAG" ]; }; then
-    mkdir -p "$_config_dir"
+    mkdir -p "$_asis_state_dir"
     {
         echo "extras=$extras_choice"
         echo "model_invocable=$invocable_choice"
@@ -2566,19 +2678,17 @@ if [ "$skip_skills" -eq 1 ]; then
     echo ""
     echo "Skills: skipped (${skip_skills_source})."
     echo "No skills or slash commands were fetched, and none already installed"
-    echo "were changed or removed. The /plannotator-* commands are NOT installed"
+    echo "were changed or removed. The /asis-* commands are NOT installed"
     echo "by this run — re-run without the opt-out to install them."
 fi
 
-# Install skills and slash commands from a sparse checkout (requires git).
-# Hard requirement: without git we cannot install the /plannotator-* skills,
-# so fail loudly instead of leaving a partial install. Hook/config writing
-# above has already run by this point; the Pi update and Gemini config below
-# are skipped on failure and complete when the user re-runs the installer.
-# Nothing is fetched under --skip-skills, so git stops being a requirement
-# there — a git-less machine must still get the binary, hooks, and config.
-if [ "$skip_skills" -eq 0 ] && ! command -v git &>/dev/null; then
-    echo "Error: git is required to install Plannotator's skills and slash commands." >&2
+ASIS_SKILLS_SOURCE_DIR="${ASIS_SKILLS_SOURCE_DIR:-}"
+
+# Install skills and slash commands from a local fixture or sparse checkout (requires git).
+# Nothing is fetched under --skip-skills or ASIS_SKILLS_SOURCE_DIR, so git is only
+# needed when fetching remote skills.
+if [ "$skip_skills" -eq 0 ] && [ -z "$ASIS_SKILLS_SOURCE_DIR" ] && ! command -v git &>/dev/null; then
+    echo "Error: git is required to install Asis's skills and slash commands." >&2
     echo "Install git, then run this installer again." >&2
     echo "To install without them, re-run with --skip-skills." >&2
     exit 1
@@ -2590,29 +2700,133 @@ OPENCODE_COMMANDS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands"
 GEMINI_COMMANDS_DIR="$HOME/.gemini/commands"
 skills_tmp=$(mktemp -d)
 
-copy_skill_if_present() {
-    local source_dir="$1"
-    local target_dir="$2"
-
-    if [ -d "$source_dir" ]; then
-        # Remove any existing copy first so re-runs replace rather than
-        # nest (cp -r dir dest/dir would otherwise create dest/dir/dir).
-        rm -rf "$target_dir/$(basename "$source_dir")"
-        cp -r "$source_dir" "$target_dir/"
-    fi
+# Derive an Asis-scoped file copy from a template without mutating the repo
+# templates or altering ~/.plannotator / @plannotator/* / plannotator.ai / plannotator_inbox.
+transform_asis_file() {
+    local src="$1"
+    local dst="$2"
+    sed \
+        -e 's/plannotator-review/asis-review/g' \
+        -e 's/plannotator-annotate/asis-annotate/g' \
+        -e 's/plannotator-last/asis-last/g' \
+        -e 's/plannotator-inbox/asis-inbox/g' \
+        -e 's/plannotator-setup-goal/asis-setup-goal/g' \
+        -e 's/plannotator-visual-explainer/asis-visual-explainer/g' \
+        -e 's/plannotator-compound/asis-compound/g' \
+        -e 's/Bash(plannotator:\*)/Bash(asis:*)/g' \
+        -e 's/^name: plannotator$/name: asis/' \
+        -e 's/"name": "plannotator"/"name": "asis"/g' \
+        -e 's/The `plannotator` skill/The `asis` skill/g' \
+        -e 's/`plannotator`/`asis`/g' \
+        -e 's/!`plannotator /!`asis /g' \
+        -e 's/!{plannotator /!{asis /g' \
+        -e 's/`plannotator /`asis /g' \
+        -e 's/"plannotator /"asis /g' \
+        -e 's/^plannotator /asis /g' \
+        -e 's/ plannotator / asis /g' \
+        -e 's/display_name: "Plannotator/display_name: "Asis/g' \
+        -e 's/^# Plannotator/# Asis/' \
+        -e 's/for Plannotator/for Asis/g' \
+        -e 's/of Plannotator/of Asis/g' \
+        -e 's/in Plannotator/in Asis/g' \
+        -e 's/with Plannotator/with Asis/g' \
+        -e 's/to Plannotator/to Asis/g' \
+        -e 's/Plannotator Inbox/Asis Inbox/g' \
+        -e "s/Plannotator's/Asis's/g" \
+        "$src" > "$dst"
 }
 
-# Copy every command file in a directory if the source dir exists.
-# Used for OpenCode (.md stubs) and Gemini (.toml) commands, both of
-# which are checked out from the repo rather than generated by heredocs.
-copy_commands_if_present() {
+install_asis_skill() {
     local source_dir="$1"
     local target_dir="$2"
+    local asis_name="$3"
 
-    if [ -d "$source_dir" ] && [ -n "$(ls -A "$source_dir" 2>/dev/null)" ]; then
-        mkdir -p "$target_dir"
-        cp "$source_dir"/* "$target_dir/"
+    [ -d "$source_dir" ] || return 0
+    local dest="${target_dir}/${asis_name}"
+    if ! asis_ownership_run can-write "skill:${dest}" "skill" "$dest"; then
+        return 0
     fi
+
+    local stage_dir="${skills_tmp}/stage-skill-${RANDOM:-0}-$$"
+    rm -rf "$stage_dir"
+    mkdir -p "$stage_dir"
+    cp -R "${source_dir}/." "$stage_dir/"
+
+    local _sf _rel _parent _is_text
+    while IFS= read -r -d '' _sf; do
+        _rel="${_sf#${source_dir}/}"
+        case "$_rel" in
+            *.md|*.yaml|*.yml|*.json|*.toml|*.txt)
+                transform_asis_file "$_sf" "${stage_dir}/${_rel}"
+                ;;
+        esac
+    done < <(find "$source_dir" -type f -print0)
+
+    mkdir -p "$target_dir"
+    if ! asis_ownership_run begin "install" "skill:${dest}" "skill" "created" "$dest" "@dir:${stage_dir}" "755"; then
+        rm -rf "$stage_dir"
+        return 0
+    fi
+
+    local dest_stage="${target_dir}/.${asis_name}.asis-new.$$"
+    local dest_prev="${target_dir}/.${asis_name}.asis-prev.$$"
+    rm -rf "$dest_stage" "$dest_prev"
+    if ! cp -R "$stage_dir" "$dest_stage"; then
+        rm -rf "$stage_dir" "$dest_stage"
+        asis_ownership_run discard || true
+        return 0
+    fi
+    rm -rf "$stage_dir"
+    if [ -e "$dest" ]; then
+        if ! mv "$dest" "$dest_prev"; then
+            rm -rf "$dest_stage"
+            asis_ownership_run discard || true
+            return 0
+        fi
+    fi
+    if ! mv "$dest_stage" "$dest"; then
+        if [ -e "$dest_prev" ] && [ ! -e "$dest" ]; then
+            mv "$dest_prev" "$dest" || true
+        fi
+        rm -rf "$dest_stage"
+        asis_ownership_run discard || true
+        return 0
+    fi
+    rm -rf "$dest_prev"
+    asis_ownership_run commit || true
+}
+
+install_asis_commands() {
+    local source_dir="$1"
+    local target_dir="$2"
+    local ext="$3"
+
+    [ -d "$source_dir" ] || return 0
+    mkdir -p "$target_dir"
+    local _src _base _asis_base _dest _tmp _sha
+    for _src in "$source_dir"/plannotator-*."$ext"; do
+        [ -f "$_src" ] || continue
+        _base=$(basename "$_src")
+        _asis_base="asis-${_base#plannotator-}"
+        _dest="${target_dir}/${_asis_base}"
+        if ! asis_ownership_run can-write "command:${_dest}" "hook-file" "$_dest"; then
+            continue
+        fi
+        _tmp="${skills_tmp}/cmd-${_asis_base}.$$"
+        transform_asis_file "$_src" "$_tmp"
+        _sha=$(sha256_of "$_tmp")
+        if ! asis_ownership_run begin "install" "command:${_dest}" "hook-file" "created" "$_dest" "$_sha" "644"; then
+            rm -f "$_tmp"
+            continue
+        fi
+        local _dest_stage="${target_dir}/.${_asis_base}.asis-new.$$"
+        if mv -f "$_tmp" "$_dest_stage" && mv -f "$_dest_stage" "$_dest"; then
+            asis_ownership_run commit || true
+        else
+            rm -f "$_tmp" "$_dest_stage"
+            asis_ownership_run discard || true
+        fi
+    done
 }
 
 # --- Qwen Code version (only when Qwen Code is detected) ---
@@ -2624,7 +2838,10 @@ copy_commands_if_present() {
 QWEN_MIN_VERSION="0.13.0"
 qwen_too_old=0
 qwen_version=""
-if [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 0 ] && [ "$skip_skills" -eq 0 ] && command -v qwen >/dev/null 2>&1; then
+if [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 1 ]; then
+    echo ""
+    echo "Qwen Code: detected, skipped (${skip_qwen_source})."
+elif [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 0 ] && [ "$skip_skills" -eq 0 ] && command -v qwen >/dev/null 2>&1; then
     _qv_secs="${PLANNOTATOR_QWEN_EXTENSION_TIMEOUT:-120}"
     case "$_qv_secs" in ''|*[!0-9]*|0) _qv_secs=120 ;; esac
     _qv_tmp=$(mktemp -d "${TMPDIR:-/tmp}/plannotator-qwen.XXXXXX" 2>/dev/null) || _qv_tmp=""
@@ -2666,549 +2883,309 @@ fi
 # "network or git error" message below.
 checkout_failed=0
 (
-    # --skip-skills / PLANNOTATOR_SKIP_SKILLS_INSTALL / skipInstall.skills.
-    # Exit 0 BEFORE the clone so no network call is made and checkout_failed
-    # stays 0 — an opt-out is not a fetch failure and must not trip the guard
-    # below. The report was already printed above the git check.
     if [ "$skip_skills" -eq 1 ]; then
         exit 0
     fi
 
-    cd "$skills_tmp" || exit 1
-    # Capture git's stderr instead of discarding it (#1238): on failure the
-    # real error is surfaced below so incompatibilities self-diagnose instead
-    # of hiding behind the generic "network or git error" message.
-    git_err="$skills_tmp/git-stderr"
-    surface_git_error() {
-        echo "git reported:" >&2
-        tail -n 5 "$git_err" >&2
-    }
-    sparse_clone=1
-    # LC_ALL=C pins git's error strings to English: the capability probe below
-    # matches the literal "unknown option ... sparse" text, and a localized
-    # git (standard Linux NLS builds) would otherwise emit a translated
-    # message the match misses, sending old-git non-English users to a hard
-    # failure instead of the fallback.
-    if ! LC_ALL=C LANGUAGE=C git clone --depth 1 --filter=blob:none --sparse \
-        "https://github.com/${REPO}.git" --branch "$latest_tag" repo 2>"$git_err"; then
-        # Capability probe, not a version parse (same philosophy as the
-        # GitButler flag probing in packages/shared/gitbutler-core.ts):
-        # `git clone --sparse` needs git >= 2.25, and an older git (macOS
-        # with stale Xcode CLT ships 2.23) rejects the flag instantly with
-        # "error: unknown option `sparse'" before any network call (#1238).
-        # Fall back to a plain shallow clone — it costs download size, not
-        # correctness: every path the copy steps below read is present in
-        # the full checkout, and `git sparse-checkout set` (equally missing
-        # on that git) is skipped because there is nothing to narrow.
-        if grep -qi "unknown option" "$git_err" && grep -qi "sparse" "$git_err"; then
-            echo "This git does not support 'git clone --sparse' (needs git >= 2.25) — falling back to a plain shallow clone."
-            sparse_clone=0
-            rm -rf repo
-            if ! git clone --depth 1 \
-                "https://github.com/${REPO}.git" --branch "$latest_tag" repo 2>"$git_err"; then
+    if [ -n "$ASIS_SKILLS_SOURCE_DIR" ]; then
+        if [ ! -d "$ASIS_SKILLS_SOURCE_DIR" ]; then
+            echo "Error: ASIS_SKILLS_SOURCE_DIR directory not found: $ASIS_SKILLS_SOURCE_DIR" >&2
+            exit 1
+        fi
+        cd "$ASIS_SKILLS_SOURCE_DIR" || exit 1
+    else
+        cd "$skills_tmp" || exit 1
+        git_err="$skills_tmp/git-stderr"
+        surface_git_error() {
+            echo "git reported:" >&2
+            tail -n 5 "$git_err" >&2
+        }
+        sparse_clone=1
+        if ! LC_ALL=C LANGUAGE=C git clone --depth 1 --filter=blob:none --sparse \
+            "https://github.com/${REPO}.git" --branch "$latest_tag" repo 2>"$git_err"; then
+            if grep -qi "unknown option" "$git_err" && grep -qi "sparse" "$git_err"; then
+                echo "This git does not support 'git clone --sparse' (needs git >= 2.25) — falling back to a plain shallow clone."
+                sparse_clone=0
+                rm -rf repo
+                if ! git clone --depth 1 \
+                    "https://github.com/${REPO}.git" --branch "$latest_tag" repo 2>"$git_err"; then
+                    surface_git_error
+                    exit 1
+                fi
+            else
                 surface_git_error
                 exit 1
             fi
-        else
-            surface_git_error
-            exit 1
         fi
-    fi
-    cd repo || exit 1
-    if [ "$sparse_clone" -eq 1 ]; then
-        if ! git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands apps/qwen-code 2>"$git_err"; then
-            surface_git_error
-            exit 1
+        cd repo || exit 1
+        if [ "$sparse_clone" -eq 1 ]; then
+            if ! git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands apps/qwen-code 2>"$git_err"; then
+                surface_git_error
+                exit 1
+            fi
         fi
     fi
 
-    # Core skills -> Claude Code (also serve as /plannotator-* slash commands)
-    # and the official OpenAI shared-agent path. SOFT guard: a tag pinned
-    # via --version may predate the core/extra layout — skip core skills
-    # but keep installing the command files below (matches install.ps1 and
-    # install.cmd, which guard each block independently).
-    # Claude Code and Codex consume different skill bodies. Claude Code reads
-    # the apps/skills/claude/* copies, which use dynamic-context injection
-    # (`!`plannotator … $ARGUMENTS``) + allowed-tools so /plannotator-* run the
-    # binary directly with no permission prompt — matching the old slash
-    # commands. Codex (the OpenAI shared-agent path) reads apps/skills/core/*,
-    # whose prose bodies the model follows via its own shell; the `!`…``
-    # injection is a Claude-Code-only extension, so the two are sourced
-    # separately rather than sharing one body.
+    # Core skills -> Claude Code (also serve as /asis-* slash commands)
+    # and the official OpenAI shared-agent path (~/.agents/skills).
+    # Derived cleanly into asis* directories with ownership tracking; upstream
+    # plannotator* skills are never modified or removed.
     if [ -d "apps/skills/claude" ] && [ -n "$(ls -A apps/skills/claude 2>/dev/null)" ]; then
         mkdir -p "$CLAUDE_SKILLS_DIR"
-        copy_skill_if_present apps/skills/claude/plannotator-review "$CLAUDE_SKILLS_DIR"
-        copy_skill_if_present apps/skills/claude/plannotator-annotate "$CLAUDE_SKILLS_DIR"
-        copy_skill_if_present apps/skills/claude/plannotator-last "$CLAUDE_SKILLS_DIR"
-        copy_skill_if_present apps/skills/claude/plannotator-inbox "$CLAUDE_SKILLS_DIR"
-        # The plannotator knowledge skill (CLI reference) has no Claude-only
-        # injection form — its body is pure prose — so Claude installs the
-        # same single-sourced copy Codex gets from apps/skills/core.
-        copy_skill_if_present apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR"
+        install_asis_skill apps/skills/claude/plannotator-review "$CLAUDE_SKILLS_DIR" asis-review
+        install_asis_skill apps/skills/claude/plannotator-annotate "$CLAUDE_SKILLS_DIR" asis-annotate
+        install_asis_skill apps/skills/claude/plannotator-last "$CLAUDE_SKILLS_DIR" asis-last
+        install_asis_skill apps/skills/claude/plannotator-inbox "$CLAUDE_SKILLS_DIR" asis-inbox
+        install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis
         echo "Installed Claude Code skills to ${CLAUDE_SKILLS_DIR}/"
     else
         echo "Tag ${latest_tag} predates the per-agent skill layout — skipping Claude Code skill install"
     fi
     if [ -d "apps/skills/core" ] && [ -n "$(ls -A apps/skills/core 2>/dev/null)" ]; then
         mkdir -p "$AGENTS_SKILLS_DIR"
-        copy_skill_if_present apps/skills/core/plannotator-review "$AGENTS_SKILLS_DIR"
-        copy_skill_if_present apps/skills/core/plannotator-annotate "$AGENTS_SKILLS_DIR"
-        copy_skill_if_present apps/skills/core/plannotator-last "$AGENTS_SKILLS_DIR"
-        copy_skill_if_present apps/skills/core/plannotator-inbox "$AGENTS_SKILLS_DIR"
-        copy_skill_if_present apps/skills/core/plannotator "$AGENTS_SKILLS_DIR"
+        install_asis_skill apps/skills/core/plannotator-review "$AGENTS_SKILLS_DIR" asis-review
+        install_asis_skill apps/skills/core/plannotator-annotate "$AGENTS_SKILLS_DIR" asis-annotate
+        install_asis_skill apps/skills/core/plannotator-last "$AGENTS_SKILLS_DIR" asis-last
+        install_asis_skill apps/skills/core/plannotator-inbox "$AGENTS_SKILLS_DIR" asis-inbox
+        install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis
         echo "Installed shared agent skills to ${AGENTS_SKILLS_DIR}/"
     else
         echo "Tag ${latest_tag} predates the core/extra skill layout — skipping shared agent skill install"
     fi
 
-    # OpenCode slash command stubs (the plugin intercepts execution) —
-    # always installed when the checkout provides them. Guard the echo on
-    # the same condition as the copy so old pinned tags don't report a
-    # success that never happened (ps1/cmd already gate this way).
     if [ "$skip_opencode" -eq 0 ] && [ -d "apps/opencode-plugin/commands" ] && [ -n "$(ls -A apps/opencode-plugin/commands 2>/dev/null)" ]; then
-        copy_commands_if_present apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR"
+        install_asis_commands apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR" md
         echo "Installed OpenCode commands to ${OPENCODE_COMMANDS_DIR}/"
     fi
 
-    # Gemini native TOML commands — only when Gemini is present and not
-    # opted out (#1178; skip_gemini is inherited by this subshell).
     if [ -d "$HOME/.gemini" ] && [ "$skip_gemini" -eq 0 ] && [ -d "apps/gemini/commands" ] && [ -n "$(ls -A apps/gemini/commands 2>/dev/null)" ]; then
-        copy_commands_if_present apps/gemini/commands "$GEMINI_COMMANDS_DIR"
+        install_asis_commands apps/gemini/commands "$GEMINI_COMMANDS_DIR" toml
         echo "Installed Gemini commands to ${GEMINI_COMMANDS_DIR}/"
     fi
 
     if [ "$kiro_available" -eq 1 ] && [ "$skip_kiro" -eq 0 ] && [ -d "apps/kiro-cli/skills" ] && [ -n "$(ls -A apps/kiro-cli/skills 2>/dev/null)" ]; then
         mkdir -p "$KIRO_SKILLS_DIR"
-        # Kiro-specific skills (origin baked in) come from apps/kiro-cli/skills.
-        copy_skill_if_present apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR"
-        copy_skill_if_present apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR"
-        # /plannotator-inbox needs no origin label: the shell-neutral core copy.
-        copy_skill_if_present apps/skills/core/plannotator-inbox "$KIRO_SKILLS_DIR"
-        # The plannotator knowledge skill (CLI reference) has no Kiro-specific
-        # form, so Kiro receives the single-sourced core copy like every other
-        # scope. Without it, Kiro users get the action skills but no reference.
-        copy_skill_if_present apps/skills/core/plannotator "$KIRO_SKILLS_DIR"
-        # Extras come from apps/skills/extra (not duplicated into apps/kiro-cli/skills).
-        copy_skill_if_present apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR"
-        copy_skill_if_present apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR"
-        # Plannotator custom agent — don't clobber a user's existing one.
-        if [ ! -f "$HOME/.kiro/agents/plannotator.json" ] && [ -f "apps/kiro-cli/agents/plannotator.json" ]; then
+        install_asis_skill apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR" asis-review
+        install_asis_skill apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR" asis-annotate
+        install_asis_skill apps/skills/core/plannotator-inbox "$KIRO_SKILLS_DIR" asis-inbox
+        install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis
+        install_asis_skill apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR" asis-setup-goal
+        install_asis_skill apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR" asis-visual-explainer
+        # Asis custom agent — verified through ownership manifest; never touches plannotator.json.
+        _kiro_agent="$HOME/.kiro/agents/asis.json"
+        if [ -f "apps/kiro-cli/agents/plannotator.json" ] && asis_ownership_run can-write "agent:${_kiro_agent}" "hook-file" "$_kiro_agent"; then
             mkdir -p "$HOME/.kiro/agents"
-            cp apps/kiro-cli/agents/plannotator.json "$HOME/.kiro/agents/plannotator.json"
+            _ka_tmp="${skills_tmp}/asis-kiro-agent.json.$$"
+            transform_asis_file apps/kiro-cli/agents/plannotator.json "$_ka_tmp"
+            _ka_sha=$(sha256_of "$_ka_tmp")
+            if asis_ownership_run begin "install" "agent:${_kiro_agent}" "hook-file" "created" "$_kiro_agent" "$_ka_sha" "644"; then
+                if mv -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$" && mv -f "$HOME/.kiro/agents/.asis.json.new.$$" "$_kiro_agent"; then
+                    asis_ownership_run commit || true
+                else
+                    rm -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$"
+                    asis_ownership_run discard || true
+                fi
+            else
+                rm -f "$_ka_tmp"
+            fi
         fi
-        echo "Installed Kiro skills to ${KIRO_SKILLS_DIR}/ and agent to ~/.kiro/agents/plannotator.json"
+        echo "Installed Kiro skills to ${KIRO_SKILLS_DIR}/ and agent to ~/.kiro/agents/asis.json"
     fi
 
-    # Qwen Code: its own copies of review, annotate and last (they run the
-    # command in the background, past the shell tool's time limit). Qwen reads
-    # $QWEN_DIR/skills before ~/.agents/skills, so these take the place of the
-    # shared copies of the same name. The extension is copied out of the
-    # checkout here and installed after this block (it needs the qwen
-    # command, and its failure must never count as a fetch failure). A Qwen
-    # opt-out, or a Qwen Code too old for plan review, leaves $QWEN_DIR
-    # untouched. This block runs in a subshell, so a marker file tells the
-    # summary below that the skills were installed.
     if [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 0 ] && [ "$qwen_too_old" -eq 0 ] && [ -d "apps/qwen-code/skills" ] && [ -n "$(ls -A apps/qwen-code/skills 2>/dev/null)" ]; then
         mkdir -p "$QWEN_SKILLS_DIR"
-        copy_skill_if_present apps/qwen-code/skills/plannotator-review "$QWEN_SKILLS_DIR"
-        copy_skill_if_present apps/qwen-code/skills/plannotator-annotate "$QWEN_SKILLS_DIR"
-        copy_skill_if_present apps/qwen-code/skills/plannotator-last "$QWEN_SKILLS_DIR"
+        install_asis_skill apps/qwen-code/skills/plannotator-review "$QWEN_SKILLS_DIR" asis-review
+        install_asis_skill apps/qwen-code/skills/plannotator-annotate "$QWEN_SKILLS_DIR" asis-annotate
+        install_asis_skill apps/qwen-code/skills/plannotator-last "$QWEN_SKILLS_DIR" asis-last
         echo "Installed Qwen Code skills to ${QWEN_SKILLS_DIR}/"
         : > "$skills_tmp/qwen-skills-installed"
     fi
-    if [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 0 ] && [ "$qwen_too_old" -eq 0 ] && [ -f "apps/qwen-code/extension/qwen-extension.json" ]; then
-        cp -R apps/qwen-code/extension "$skills_tmp/qwen-extension" 2>/dev/null || rm -rf "$skills_tmp/qwen-extension"
-    fi
 
-    # Vibe — hand-maintained skills (origin baked in) plus the single-sourced
-    # knowledge skill. A Vibe opt-out (#1178) leaves $VIBE_HOME entirely
-    # untouched. VIBE_HOME is resolved above alongside the Vibe detection.
     if [ "$vibe_available" -eq 1 ] && [ "$skip_vibe" -eq 0 ] && [ -d "apps/vibe/skills" ] && [ -n "$(ls -A apps/vibe/skills 2>/dev/null)" ]; then
         mkdir -p "$VIBE_SKILLS_DIR"
-        # Vibe-specific skills (origin baked in) come from apps/vibe/skills.
-        copy_skill_if_present apps/vibe/skills/plannotator-review "$VIBE_SKILLS_DIR"
-        copy_skill_if_present apps/vibe/skills/plannotator-annotate "$VIBE_SKILLS_DIR"
-        copy_skill_if_present apps/vibe/skills/plannotator-last "$VIBE_SKILLS_DIR"
-        # /plannotator-inbox needs no origin label: the shell-neutral core copy.
-        copy_skill_if_present apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR"
-        # The plannotator knowledge skill (CLI reference) is agent-agnostic and
-        # single-sourced in apps/skills/core; Vibe gets the same copy every
-        # other scope does. Without it, Vibe users get launchers but no CLI
-        # reference.
-        copy_skill_if_present apps/skills/core/plannotator "$VIBE_SKILLS_DIR"
+        install_asis_skill apps/vibe/skills/plannotator-review "$VIBE_SKILLS_DIR" asis-review
+        install_asis_skill apps/vibe/skills/plannotator-annotate "$VIBE_SKILLS_DIR" asis-annotate
+        install_asis_skill apps/vibe/skills/plannotator-last "$VIBE_SKILLS_DIR" asis-last
+        install_asis_skill apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR" asis-inbox
+        install_asis_skill apps/skills/core/plannotator "$VIBE_SKILLS_DIR" asis
         echo "Installed Vibe skills to ${VIBE_SKILLS_DIR}/"
     fi
 ) || checkout_failed=1
 
-# --- Qwen Code extension (only when Qwen Code is detected) ---
-# The extension (apps/qwen-code/extension: the plan-review hook on
-# exit_plan_mode) is installed and updated with Qwen's own commands, which
-# copy it into $QWEN_DIR/extensions/plannotator. Plannotator never writes into
-# that folder itself. The source comes from the skills checkout above (same
-# tag as the binary). It is kept at <data dir>/qwen-code/extension, one path
-# that does not change, because Qwen records the path as the extension's
-# source, derives the extension's id from it, and reads it on update.
-#
-# Never breaks or silently changes a working Qwen Code, and never fails the
-# install:
-# - Installed and the same version: no extension command runs.
-# - Installed and another version: `qwen extensions update plannotator`.
-#   Qwen keeps the extension's id and its on/off choices (global and per
-#   project), so an extension the user turned off stays off. The installer
-#   never uninstalls it. Qwen's update exits 0 even when it fails, so the
-#   result is read from the installed manifest.
-# - Linked with `qwen extensions link` (a developer's checkout), or installed
-#   from another source: left as it is.
-# - Not installed: `qwen extensions install <source> --consent`.
-# - Every qwen command has a time limit and reads no input (the consent
-#   prompt is answered by --consent). It runs in an empty temporary folder,
-#   so no project's .qwen/settings.json takes part.
-# - Any failure prints what happened and the command to run by hand.
-qwen_extension_state=""
+qwen_extension_state="skipped"
 qwen_extension_off=0
 qwen_extension_source=""
-run_qwen_extension_command() {
-    _qx_rc=0
-    (cd "$_qx_tmp/cwd" && run_with_time_limit "$_qx_secs" "$_qx_tmp/timed-out" qwen extensions "$@") >"$_qx_log" 2>&1 || _qx_rc=$?
-    _qx_last=$(tr -cd '[:print:]\n' < "$_qx_log" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-200) || _qx_last=""
-    if [ "$_qx_rc" -eq 124 ]; then
-        _qx_why="timed out after ${_qx_secs}s"
-    elif [ "$_qx_rc" -ne 0 ]; then
-        _qx_why="qwen exited ${_qx_rc}${_qx_last:+: ${_qx_last}}"
-    else
-        _qx_why=""
-    fi
-    return "$_qx_rc"
-}
-
-# The "version" of a qwen-extension.json, or nothing.
-qwen_manifest_version() {
-    [ -f "$1" ] || return 0
-    tr -d '\r\n' < "$1" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
-}
-
-# Succeeds when the plannotator extension is turned off anywhere: its default
-# or one project in Qwen's extension store (extension-store/state.json), or a
-# "!" rule in the older extensions/extension-enablement.json. Only used to
-# say so: the update keeps those choices either way.
-qwen_extension_turned_off() {
-    _qo_state="$QWEN_DIR/extension-store/state.json"
-    if [ -f "$_qo_state" ] && tr -d ' \t\r\n' < "$_qo_state" 2>/dev/null | awk '
-        {
-            s = $0; n = length(s); depth = 0; instr = 0; esc = 0
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (instr) {
-                    if (esc) esc = 0
-                    else if (c == "\\") esc = 1
-                    else if (c == "\"") instr = 0
-                    continue
-                }
-                if (c == "\"") { instr = 1; continue }
-                if (c == "{") { depth++; start[depth] = i; hit[depth] = 0 }
-                else if (c == "}" && depth > 0) {
-                    obj = substr(s, start[depth], i - start[depth] + 1)
-                    if (!hit[depth] && index(obj, "\"name\":\"plannotator\"") && index(obj, "\"defaultActivation\":")) {
-                        if (index(obj, "\"disabled\"")) found = 1
-                        if (depth > 1) hit[depth - 1] = 1
-                    } else if (hit[depth] && depth > 1) hit[depth - 1] = 1
-                    depth--
-                }
-            }
-        }
-        END { exit found ? 0 : 1 }'; then
-        return 0
-    fi
-    _qo_legacy="$QWEN_DIR/extensions/extension-enablement.json"
-    [ -f "$_qo_legacy" ] && tr -d ' \t\r\n' < "$_qo_legacy" 2>/dev/null | grep -q '"plannotator":{"overrides":\[[^]]*"!'
-}
-
-install_qwen_extension_if_present() {
-    [ "$qwen_available" -eq 1 ] || return 0
-    if [ "$skip_qwen" -eq 1 ]; then
-        # HONEST reporting (#1178): skip is do-not-write. Nothing under
-        # $QWEN_DIR is installed, updated or removed on this run.
-        echo ""
-        echo "Qwen Code: detected, skipped (${skip_qwen_source})."
-        if [ -f "$QWEN_DIR/extensions/plannotator/qwen-extension.json" ]; then
-            echo "The installed Qwen Code extension was left untouched."
-        fi
-        return 0
-    fi
-    [ "$skip_skills" -eq 0 ] || return 0
-    if [ "$qwen_too_old" -eq 1 ]; then
-        qwen_extension_state="too-old"
-        return 0
-    fi
-    _qx_src="$skills_tmp/qwen-extension"
-    if [ ! -f "$_qx_src/qwen-extension.json" ] || [ ! -f "$_qx_src/hooks/hooks.json" ]; then
-        # A pinned tag older than the Qwen Code integration.
-        qwen_extension_state="not-in-tag"
-        return 0
-    fi
-    _qx_dest="$QWEN_DIR/extensions/plannotator"
-    _qx_record="$_qx_dest/.qwen-extension-install.json"
-    if [ -f "$_qx_record" ] && tr -d ' \t\r\n' < "$_qx_record" 2>/dev/null | grep -q '"type":"link"'; then
-        # A developer's `qwen extensions link`: Qwen loads their checkout.
-        qwen_extension_state="linked"
-        echo "Qwen Code extension: linked from a local folder (qwen extensions link), left as it is."
-        return 0
-    fi
-    if ! command -v qwen >/dev/null 2>&1; then
-        qwen_extension_state="no-cli"
-        echo "Qwen Code extension: not installed (the qwen command is not on PATH)."
-        return 0
-    fi
-    case "$_config_dir" in
-        /*) _qx_stable="$_config_dir/qwen-code/extension" ;;
-        *) _qx_stable="$PWD/$_config_dir/qwen-code/extension" ;;
-    esac
-    _qx_new_version=$(qwen_manifest_version "$_qx_src/qwen-extension.json")
-    _qx_had=0
-    if [ -f "$_qx_dest/qwen-extension.json" ]; then
-        _qx_had=1
-        _qx_from=""
-        if [ -f "$_qx_record" ]; then
-            _qx_from=$(tr -d '\r\n' < "$_qx_record" 2>/dev/null | sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-        fi
-        if [ "$_qx_from" != "$_qx_stable" ]; then
-            # Installed by hand, from a fork or another folder: not ours to change.
-            qwen_extension_state="foreign"
-            qwen_extension_source="${_qx_from:-an unknown source}"
-            echo "Qwen Code extension: installed from ${qwen_extension_source}, not by this installer, so it was left as it is."
-            return 0
-        fi
-    fi
-    # Keep the new source at the stable path. It is Plannotator's own folder;
-    # Qwen reads it only to install or update.
-    rm -rf "$_qx_stable.new" 2>/dev/null || true
-    if ! mkdir -p "$(dirname "$_qx_stable")" 2>/dev/null || ! cp -R "$_qx_src" "$_qx_stable.new" 2>/dev/null ||
-        ! rm -rf "$_qx_stable" 2>/dev/null || ! mv "$_qx_stable.new" "$_qx_stable" 2>/dev/null; then
-        rm -rf "$_qx_stable.new" 2>/dev/null || true
-        qwen_extension_state="failed"
-        echo "Qwen Code extension: could not write its source to ${_qx_stable}. The installed one was left as it was."
-        return 0
-    fi
-    if [ "$_qx_had" -eq 1 ] && qwen_extension_turned_off; then
-        qwen_extension_off=1
-    fi
-    if [ "$_qx_had" -eq 1 ] && [ "$(qwen_manifest_version "$_qx_dest/qwen-extension.json")" = "$_qx_new_version" ]; then
-        qwen_extension_state="current"
-        echo "Qwen Code extension: already up to date."
-        return 0
-    fi
-    # Seconds per qwen command. Internal knob for the tests.
-    _qx_secs="${PLANNOTATOR_QWEN_EXTENSION_TIMEOUT:-120}"
-    case "$_qx_secs" in ''|*[!0-9]*|0) _qx_secs=120 ;; esac
-    _qx_tmp=$(mktemp -d "${TMPDIR:-/tmp}/plannotator-qwen.XXXXXX" 2>/dev/null) || _qx_tmp=""
-    if [ -z "$_qx_tmp" ] || [ ! -d "$_qx_tmp" ] || ! mkdir "$_qx_tmp/cwd" 2>/dev/null; then
-        qwen_extension_state="failed"
-        echo "Qwen Code extension: could not install it (no temporary directory)."
-        return 0
-    fi
-    _qx_log="$_qx_tmp/qwen.log"
-    if [ "$_qx_had" -eq 1 ]; then
-        echo "Updating the Qwen Code extension..."
-        run_qwen_extension_command update plannotator || true
-        if [ "$(qwen_manifest_version "$_qx_dest/qwen-extension.json")" = "$_qx_new_version" ]; then
-            qwen_extension_state="updated"
-            echo "Qwen Code extension: updated (restart Qwen Code to load it)."
-            if [ "$qwen_extension_off" -eq 1 ]; then
-                echo "It stays turned off where you turned it off in Qwen Code."
-            fi
-        else
-            qwen_extension_state="failed"
-            echo "Qwen Code extension: could not update it (${_qx_why:-${_qx_last:-qwen did not update it}}). The installed one was left as it was."
-            echo "To try again by hand: qwen extensions update plannotator"
-        fi
-    else
-        echo "Installing the Qwen Code extension..."
-        if run_qwen_extension_command install "$_qx_stable" --consent; then
-            qwen_extension_state="installed"
-            echo "Qwen Code extension: installed (restart Qwen Code to load it)."
-        else
-            qwen_extension_state="failed"
-            echo "Qwen Code extension: could not install it (${_qx_why})."
-            echo "To try again by hand: qwen extensions install \"${_qx_stable}\""
-        fi
-    fi
-    rm -rf "$_qx_tmp" 2>/dev/null || true
-    return 0
-}
-if [ "${checkout_failed:-0}" -eq 0 ]; then
-    install_qwen_extension_if_present || true
-fi
 qwen_skills_installed=0
 if [ -f "$skills_tmp/qwen-skills-installed" ]; then
     qwen_skills_installed=1
 fi
 
-rm -rf "$skills_tmp"
-
 if [ "${checkout_failed:-0}" -eq 1 ]; then
+    rm -rf "$skills_tmp"
     echo "Error: unable to fetch ${REPO} at ${latest_tag} (network or git error)." >&2
     echo "Something went wrong — run the installer again." >&2
     exit 1
 fi
 
-# Claude Code commands are deprecated in favor of skills. Remove a legacy
-# command file only once its replacement skill is actually on disk — running
-# AFTER the install above guarantees a failed or skipped skill install never
-# leaves users with neither the command nor the skill.
-CLAUDE_COMMANDS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"
-for cmd in plannotator-review plannotator-annotate plannotator-last; do
-    # A skills opt-out installed no replacement this run, so it removes
-    # nothing either — skip means do-not-write, never remove.
-    if [ "$skip_skills" -eq 1 ]; then
-        continue
-    fi
-    if [ -d "$CLAUDE_SKILLS_DIR/$cmd" ] && [ -f "$CLAUDE_COMMANDS_DIR/$cmd.md" ]; then
-        rm -f "$CLAUDE_COMMANDS_DIR/$cmd.md"
-        echo "Removed legacy Claude command ${CLAUDE_COMMANDS_DIR}/$cmd.md (replaced by the $cmd skill)"
-    fi
-done
+# Upstream Plannotator files (plannotator-*, plannotator-archive, Codex plannotator*
+# skills, ~/.claude/commands/plannotator-*.md, Qwen extensions/plannotator) are never
+# removed or altered by Asis's installer.
 
-# plannotator-archive no longer ships as a skill. Remove any stale installed
-# copy from every skill scope so upgraders don't keep a dead skill around.
-for scope in "$CLAUDE_SKILLS_DIR" "$AGENTS_SKILLS_DIR" "$KIRO_SKILLS_DIR" "$VIBE_SKILLS_DIR"; do
-    # A skills opt-out leaves every skill scope untouched, sweep included.
-    if [ "$skip_skills" -eq 1 ]; then
-        continue
-    fi
-    # A Kiro opt-out leaves ~/.kiro entirely untouched — including this sweep.
-    if [ "$scope" = "$KIRO_SKILLS_DIR" ] && [ "$skip_kiro" -eq 1 ]; then
-        continue
-    fi
-    # A Vibe opt-out leaves $VIBE_HOME entirely untouched — including this sweep.
-    if [ "$scope" = "$VIBE_SKILLS_DIR" ] && [ "$skip_vibe" -eq 1 ]; then
-        continue
-    fi
-    if [ -d "$scope/plannotator-archive" ]; then
-        rm -rf "$scope/plannotator-archive"
-        echo "Removed stale plannotator-archive skill from ${scope}/plannotator-archive"
-    fi
-done
-# The /plannotator-archive OpenCode command was removed too — sweep the stub
-# (only npm-plugin-postinstall users ever had it written here). An OpenCode
-# opt-out suspends the sweep: skip means do-not-write, never remove.
-# A skills opt-out suspends it for the same reason.
-if [ "$skip_opencode" -eq 0 ] && [ "$skip_skills" -eq 0 ] && [ -f "$OPENCODE_COMMANDS_DIR/plannotator-archive.md" ]; then
-    rm -f "$OPENCODE_COMMANDS_DIR/plannotator-archive.md"
-    echo "Removed stale plannotator-archive command from ${OPENCODE_COMMANDS_DIR}/"
-fi
-
-# Codex no longer hosts core skills (they now live in ~/.agents/skills).
-# Core skills are removed only once their replacement exists; the stale
-# shared-agent extras were never Codex's and are removed unconditionally.
-for skill in plannotator-review plannotator-annotate plannotator-last plannotator-compound plannotator-setup-goal; do
-    # A Codex opt-out leaves $CODEX_DIR entirely untouched — including this
-    # stale-skill cleanup. Skip means do-not-write, never remove. A skills
-    # opt-out installed no replacement, so it suspends the sweep as well.
-    if [ "$skip_codex" -eq 1 ] || [ "$skip_skills" -eq 1 ]; then
-        continue
-    fi
-    if [ -d "$STALE_CODEX_SKILLS_DIR/$skill" ]; then
-        case "$skill" in
-            plannotator-review|plannotator-annotate|plannotator-last)
-                [ -d "$AGENTS_SKILLS_DIR/$skill" ] || continue
-                ;;
-        esac
-        rm -rf "$STALE_CODEX_SKILLS_DIR/$skill"
-        echo "Removed Plannotator skill from ${STALE_CODEX_SKILLS_DIR}/$skill"
-    fi
-done
-
-# Apply the saved model-invocation choices. Installed skill copies always
-# arrive locked (disable-model-invocation: true in SKILL.md); for each chosen
-# skill we unlock the INSTALLED copy by removing that line, and flip the Codex
-# sidecar's allow_implicit_invocation to match. Re-applied on every run
-# because installs replace the skill folders wholesale. Source files in the
-# repo never change.
-# A skills opt-out installed no skill copies this run, so there is nothing to
-# unlock — and rewriting a PREVIOUS run's SKILL.md would be a write the opt-out
-# promised not to make.
+# Apply the saved model-invocation choices to Asis-owned skill copies only,
+# re-staging each modified directory and committing its updated hash in the manifest.
 if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choice" != "none" ]; then
     for skill in $(echo "$invocable_choice" | tr ',' ' '); do
+        case "$skill" in
+            plannotator-*) skill="asis-${skill#plannotator-}" ;;
+            plannotator) skill="asis" ;;
+        esac
         for scope in "$CLAUDE_SKILLS_DIR" "$AGENTS_SKILLS_DIR" "$QWEN_SKILLS_DIR"; do
-            # A Qwen opt-out (or a Qwen Code too old for plan review) leaves
-            # $QWEN_DIR untouched, a previous run's copies included.
             if [ "$scope" = "$QWEN_SKILLS_DIR" ] && { [ "$qwen_available" -eq 0 ] || [ "$skip_qwen" -eq 1 ] || [ "$qwen_too_old" -eq 1 ]; }; then
                 continue
             fi
-            skill_md="$scope/$skill/SKILL.md"
-            if [ -f "$skill_md" ] && grep -q '^disable-model-invocation: true$' "$skill_md"; then
-                grep -v '^disable-model-invocation: true$' "$skill_md" > "$skill_md.tmp" && mv "$skill_md.tmp" "$skill_md"
-                echo "Enabled model invocation: ${scope}/${skill}"
+            _skill_dir="$scope/$skill"
+            [ -d "$_skill_dir" ] || continue
+            if ! asis_ownership_run can-write "skill:${_skill_dir}" "skill" "$_skill_dir"; then
+                continue
             fi
-            sidecar="$scope/$skill/agents/openai.yaml"
-            if [ -f "$sidecar" ] && grep -q 'allow_implicit_invocation: false' "$sidecar"; then
-                sed 's/allow_implicit_invocation: false/allow_implicit_invocation: true/' "$sidecar" > "$sidecar.tmp" && mv "$sidecar.tmp" "$sidecar"
+            _inv_stage="${skills_tmp}/inv-${skill}-$$"
+            rm -rf "$_inv_stage"
+            cp -R "${_skill_dir}/." "$_inv_stage/"
+            _changed=0
+            if [ -f "$_inv_stage/SKILL.md" ] && grep -q '^disable-model-invocation: true$' "$_inv_stage/SKILL.md"; then
+                grep -v '^disable-model-invocation: true$' "$_inv_stage/SKILL.md" > "$_inv_stage/SKILL.md.tmp" && mv "$_inv_stage/SKILL.md.tmp" "$_inv_stage/SKILL.md"
+                _changed=1
             fi
+            if [ -f "$_inv_stage/agents/openai.yaml" ] && grep -q 'allow_implicit_invocation: false' "$_inv_stage/agents/openai.yaml"; then
+                sed 's/allow_implicit_invocation: false/allow_implicit_invocation: true/' "$_inv_stage/agents/openai.yaml" > "$_inv_stage/agents/openai.yaml.tmp" && mv "$_inv_stage/agents/openai.yaml.tmp" "$_inv_stage/agents/openai.yaml"
+                _changed=1
+            fi
+            if [ "$_changed" -eq 1 ]; then
+                if asis_ownership_run begin "update" "skill:${_skill_dir}" "skill" "created" "$_skill_dir" "@dir:${_inv_stage}" "755"; then
+                    _inv_new="${scope}/.${skill}.asis-inv-new.$$"
+                    _inv_prev="${scope}/.${skill}.asis-inv-prev.$$"
+                    rm -rf "$_inv_new" "$_inv_prev"
+                    if cp -R "$_inv_stage" "$_inv_new" && mv "$_skill_dir" "$_inv_prev" && mv "$_inv_new" "$_skill_dir"; then
+                        rm -rf "$_inv_prev"
+                        asis_ownership_run commit || true
+                        echo "Enabled model invocation: ${scope}/${skill}"
+                    else
+                        [ -e "$_inv_prev" ] && [ ! -e "$_skill_dir" ] && mv "$_inv_prev" "$_skill_dir" || true
+                        rm -rf "$_inv_new"
+                        asis_ownership_run discard || true
+                    fi
+                fi
+            fi
+            rm -rf "$_inv_stage"
         done
     done
 fi
 
-# Update Pi extension if pi is installed. The extension bundles only the
-# plannotator knowledge skill, and offers it to Pi only when no other copy is
-# loaded, so it yields to the ~/.agents/skills copy installed above instead of
-# colliding with it (#1642). Updating is also what clears that collision for
-# anyone on an older extension that declared the skill in its manifest.
-update_pi_extension_if_present
+rm -rf "$skills_tmp"
 
 # --- Gemini CLI support (only if Gemini is installed) ---
 if [ -d "$HOME/.gemini" ] && [ "$skip_gemini" -eq 1 ]; then
-    # HONEST three-state reporting (#1178): detected-but-skipped is its own
-    # state. Nothing under ~/.gemini is created, updated, or removed.
     echo ""
     echo "Gemini: detected, skipped (${skip_gemini_source})."
-    if [ -f "$HOME/.gemini/settings.json" ] && grep -q '"plannotator"' "$HOME/.gemini/settings.json" 2>/dev/null; then
+    if [ -f "$HOME/.gemini/settings.json" ] && grep -q '"asis"' "$HOME/.gemini/settings.json" 2>/dev/null; then
         echo "An existing Gemini integration at ~/.gemini/settings.json was left untouched."
     fi
 elif [ -d "$HOME/.gemini" ]; then
-    # Install policy file
+    ASIS_BIN="${INSTALL_DIR}/asis"
     GEMINI_POLICIES_DIR="$HOME/.gemini/policies"
-    mkdir -p "$GEMINI_POLICIES_DIR"
-    cat > "$GEMINI_POLICIES_DIR/plannotator.toml" << 'GEMINI_POLICY_EOF'
-# Plannotator policy for Gemini CLI
+    GEMINI_POLICY_FILE="$GEMINI_POLICIES_DIR/asis.toml"
+    if asis_ownership_run can-write "hook-file:${GEMINI_POLICY_FILE}" "hook-file" "$GEMINI_POLICY_FILE"; then
+        mkdir -p "$GEMINI_POLICIES_DIR"
+        _gp_tmp="${GEMINI_POLICY_FILE}.asis-new.$$"
+        cat > "$_gp_tmp" << 'GEMINI_POLICY_EOF'
+# Asis policy for Gemini CLI
 # Allows exit_plan_mode without TUI confirmation so the browser UI is the sole gate.
 [[rule]]
 toolName = "exit_plan_mode"
 decision = "allow"
 priority = 100
 GEMINI_POLICY_EOF
-    echo "Installed Gemini policy to ${GEMINI_POLICIES_DIR}/plannotator.toml"
-
-    # Configure hook in settings.json
-    GEMINI_SETTINGS="$HOME/.gemini/settings.json"
-    PLANNOTATOR_HOOK='{"matcher":"exit_plan_mode","hooks":[{"type":"command","command":"plannotator","timeout":345600}]}'
-
-    if [ -f "$GEMINI_SETTINGS" ]; then
-        if ! grep -q '"plannotator"' "$GEMINI_SETTINGS" 2>/dev/null; then
-            # Merge hook into existing settings.json using node (ships with Gemini CLI)
-            if command -v node &>/dev/null; then
-                node -e "
-                  const fs = require('fs');
-                  const settings = JSON.parse(fs.readFileSync('$GEMINI_SETTINGS', 'utf8'));
-                  if (!settings.hooks) settings.hooks = {};
-                  if (!settings.hooks.BeforeTool) settings.hooks.BeforeTool = [];
-                  settings.hooks.BeforeTool.push($PLANNOTATOR_HOOK);
-                  fs.writeFileSync('$GEMINI_SETTINGS', JSON.stringify(settings, null, 2) + '\n');
-                "
-                echo "Added plannotator hook to ${GEMINI_SETTINGS}"
+        _gp_sha=$(sha256_of "$_gp_tmp")
+        if asis_ownership_run begin "install" "hook-file:${GEMINI_POLICY_FILE}" "hook-file" "created" "$GEMINI_POLICY_FILE" "$_gp_sha" "644"; then
+            if mv -f "$_gp_tmp" "$GEMINI_POLICY_FILE"; then
+                asis_ownership_run commit || true
+                echo "Installed Gemini policy to ${GEMINI_POLICY_FILE}"
             else
-                echo ""
-                echo "Add the following to your ~/.gemini/settings.json hooks:"
-                echo ""
-                echo '  "hooks": {'
-                echo '    "BeforeTool": [{'
-                echo '      "matcher": "exit_plan_mode",'
-                echo '      "hooks": [{"type": "command", "command": "plannotator", "timeout": 345600}]'
-                echo '    }]'
-                echo '  }'
+                rm -f "$_gp_tmp"
+                asis_ownership_run discard || true
             fi
+        else
+            rm -f "$_gp_tmp"
         fi
-    else
-        cat > "$GEMINI_SETTINGS" << 'GEMINI_SETTINGS_EOF'
+    fi
+
+    GEMINI_SETTINGS="$HOME/.gemini/settings.json"
+    if [ -L "$GEMINI_SETTINGS" ]; then
+        echo "Refusing to modify symlinked Gemini settings at ${GEMINI_SETTINGS}." >&2
+    elif [ -f "$GEMINI_SETTINGS" ]; then
+        if command -v node &>/dev/null; then
+            _gs_tmp="${GEMINI_SETTINGS}.asis-new.$$"
+            if node - "$GEMINI_SETTINGS" "$ASIS_BIN" "$_gs_tmp" <<'NODE'
+const fs = require("fs");
+const [srcPath, asisBin, outPath] = process.argv.slice(2);
+const settings = JSON.parse(fs.readFileSync(srcPath, "utf8"));
+if (!settings.hooks) settings.hooks = {};
+if (!Array.isArray(settings.hooks.BeforeTool)) settings.hooks.BeforeTool = [];
+const hasAsis = settings.hooks.BeforeTool.some((entry) =>
+  Array.isArray(entry?.hooks) && entry.hooks.some((h) => {
+    const cmd = typeof h?.command === "string" ? h.command : "";
+    return cmd === "asis" || cmd === asisBin || /(?:^|[\\/\s])asis(?:\.exe)?(?:\s|$)/.test(cmd);
+  })
+);
+if (hasAsis) process.exit(10);
+settings.hooks.BeforeTool.push({
+  matcher: "exit_plan_mode",
+  hooks: [{ type: "command", command: asisBin, timeout: 345600 }],
+});
+fs.writeFileSync(outPath, JSON.stringify(settings, null, 2) + "\n", { mode: fs.lstatSync(srcPath).mode & 0o777 });
+NODE
+            then
+                _gs_sha=$(sha256_of "$_gs_tmp")
+                if asis_ownership_run begin "update" "gemini-settings:${GEMINI_SETTINGS}" "shared-config" "shared" "$GEMINI_SETTINGS" "$_gs_sha" "644" "$ASIS_BIN"; then
+                    if mv -f "$_gs_tmp" "$GEMINI_SETTINGS"; then
+                        asis_ownership_run commit "$ASIS_BIN" || true
+                        echo "Added asis hook to ${GEMINI_SETTINGS}"
+                    else
+                        rm -f "$_gs_tmp"
+                        asis_ownership_run discard || true
+                    fi
+                else
+                    rm -f "$_gs_tmp"
+                fi
+            else
+                _gs_rc=$?
+                rm -f "$_gs_tmp"
+                if [ "$_gs_rc" -ne 10 ]; then
+                    echo ""
+                    echo "Add the following to your ~/.gemini/settings.json hooks:"
+                    echo ""
+                    echo '  "hooks": {'
+                    echo '    "BeforeTool": [{'
+                    echo '      "matcher": "exit_plan_mode",'
+                    echo "      \"hooks\": [{\"type\": \"command\", \"command\": \"${ASIS_BIN}\", \"timeout\": 345600}]"
+                    echo '    }]'
+                    echo '  }'
+                fi
+            fi
+        else
+            echo ""
+            echo "Add the following to your ~/.gemini/settings.json hooks:"
+            echo ""
+            echo '  "hooks": {'
+            echo '    "BeforeTool": [{'
+            echo '      "matcher": "exit_plan_mode",'
+            echo "      \"hooks\": [{\"type\": \"command\", \"command\": \"${ASIS_BIN}\", \"timeout\": 345600}]"
+            echo '    }]'
+            echo '  }'
+        fi
+    elif asis_ownership_run can-write "gemini-settings:${GEMINI_SETTINGS}" "hook-file" "$GEMINI_SETTINGS"; then
+        _gs_tmp="${GEMINI_SETTINGS}.asis-new.$$"
+        cat > "$_gs_tmp" << GEMINI_SETTINGS_EOF
 {
   "hooks": {
     "BeforeTool": [
@@ -3217,7 +3194,7 @@ GEMINI_POLICY_EOF
         "hooks": [
           {
             "type": "command",
-            "command": "plannotator",
+            "command": "${ASIS_BIN}",
             "timeout": 345600
           }
         ]
@@ -3229,81 +3206,90 @@ GEMINI_POLICY_EOF
   }
 }
 GEMINI_SETTINGS_EOF
-        echo "Created Gemini settings at ${GEMINI_SETTINGS}"
+        _gs_sha=$(sha256_of "$_gs_tmp")
+        if asis_ownership_run begin "install" "gemini-settings:${GEMINI_SETTINGS}" "hook-file" "created" "$GEMINI_SETTINGS" "$_gs_sha" "644" "$ASIS_BIN"; then
+            if mv -f "$_gs_tmp" "$GEMINI_SETTINGS"; then
+                asis_ownership_run commit "$ASIS_BIN" || true
+                echo "Created Gemini settings at ${GEMINI_SETTINGS}"
+            else
+                rm -f "$_gs_tmp"
+                asis_ownership_run discard || true
+            fi
+        else
+            rm -f "$_gs_tmp"
+        fi
     fi
-
-    # Gemini slash commands (.toml) are installed from the sparse checkout in
-    # the skills/commands install block above (apps/gemini/commands).
 fi
 
 # --- Mistral Vibe support (only if Vibe is installed or configured) ---
-# Vibe (Mistral's TUI coding agent) hooks are [[hooks]] TOML blocks in
-# $VIBE_HOME/hooks.toml (stable since Vibe 2.25; no config flag needed).
-# Plan review gates exit_plan_mode via a pre_tool hook. The hook command is
-# argv-only (absolute binary path, no env prefix) so it survives both shell
-# and shell-free hook execution. plannotator detects the Vibe origin from
-# the hook payload itself; PLANNOTATOR_ORIGIN=mistral-vibe remains the
-# documented manual override. A managed marker block coexists with any
-# user/Orca hooks.
 VIBE_HOOKS="$VIBE_HOME/hooks.toml"
-VIBE_MANAGED_START="# >>> plannotator-managed-vibe-hooks (managed; do not edit) >>>"
-VIBE_MANAGED_END="# <<< plannotator-managed-vibe-hooks <<<"
+VIBE_MANAGED_START="# >>> asis-managed-vibe-hooks (managed; do not edit) >>>"
+VIBE_MANAGED_END="# <<< asis-managed-vibe-hooks <<<"
 
 if [ "$vibe_available" -eq 1 ] && [ "$skip_vibe" -eq 1 ]; then
-    # HONEST three-state reporting (#1178): detected-but-skipped is its own
-    # state. Skip is do-not-write: nothing under $VIBE_HOME is created,
-    # updated, or removed on this run.
     echo ""
     echo "Vibe: detected, skipped (${skip_vibe_source})."
-    if [ -f "$VIBE_HOOKS" ] && grep -q "plannotator" "$VIBE_HOOKS" 2>/dev/null; then
+    if [ -f "$VIBE_HOOKS" ] && grep -q "asis" "$VIBE_HOOKS" 2>/dev/null; then
         echo "An existing Vibe integration at ${VIBE_HOOKS} was left untouched."
     fi
     echo "Note: the shared agent skills in ~/.agents/skills serve multiple agents"
     echo "and are still installed."
 elif [ "$vibe_available" -eq 1 ]; then
     mkdir -p "$VIBE_HOME"
-    PLANNOTATOR_BIN="${INSTALL_DIR}/plannotator"
+    ASIS_BIN="${INSTALL_DIR}/asis"
 
-    # Strip any existing managed block (markers inclusive), then append a
-    # fresh one. awk prints every line except the managed region. A start
-    # marker with no end marker swallows everything to EOF (the block is
-    # always written with both markers, so this is corrupt-input handling,
-    # not a normal path): a truncated managed block has no trailing user
-    # TOML worth preserving, and dropping it fails closed into a clean
-    # rewrite. Atomic write via a temp file in the same dir + rename; keep
-    # a .bak for recovery.
-    write_vibe_hooks_block() {
-        _new_body=""
-        if [ -f "$VIBE_HOOKS" ]; then
-            _new_body=$(awk -v s="$VIBE_MANAGED_START" -v e="$VIBE_MANAGED_END" '
-                BEGIN { in_block = 0 }
-                $0 == s { in_block = 1; next }
-                in_block && $0 == e { in_block = 0; next }
-                in_block { next }
-                { print }
-            ' "$VIBE_HOOKS")
-            # Trim trailing blank lines so the appended block sits cleanly.
-            _new_body=$(printf '%s\n' "$_new_body" | sed -e '/^$/N;/^\n$/D')
-        fi
-        [ -f "$VIBE_HOOKS" ] && cp "$VIBE_HOOKS" "$VIBE_HOOKS.bak"
-        {
-            printf '%s\n' "$_new_body"
-            cat << VIBE_HOOKS_BLOCK_EOF
-# >>> plannotator-managed-vibe-hooks (managed; do not edit) >>>
+    if [ -L "$VIBE_HOOKS" ]; then
+        echo "Refusing to modify symlinked Vibe hooks at ${VIBE_HOOKS}." >&2
+    else
+        write_vibe_hooks_block() {
+            _new_body=""
+            _vibe_origin="created"
+            _vibe_kind="hook-file"
+            _vibe_jop="install"
+            if [ -f "$VIBE_HOOKS" ]; then
+                _vibe_origin="shared"
+                _vibe_kind="shared-config"
+                _vibe_jop="update"
+                _new_body=$(awk -v s="$VIBE_MANAGED_START" -v e="$VIBE_MANAGED_END" '
+                    BEGIN { in_block = 0 }
+                    $0 == s { in_block = 1; next }
+                    in_block && $0 == e { in_block = 0; next }
+                    in_block { next }
+                    { print }
+                ' "$VIBE_HOOKS")
+                _new_body=$(printf '%s\n' "$_new_body" | sed -e '/^$/N;/^\n$/D')
+            fi
+            _vh_tmp="${VIBE_HOOKS}.asis-new.$$"
+            {
+                [ -n "$_new_body" ] && printf '%s\n' "$_new_body"
+                cat << VIBE_HOOKS_BLOCK_EOF
+# >>> asis-managed-vibe-hooks (managed; do not edit) >>>
 [[hooks]]
-name = "plannotator-exit-plan-mode"
+name = "asis-exit-plan-mode"
 type = "pre_tool"
 match = "exit_plan_mode"
-command = "${PLANNOTATOR_BIN}"
+command = "${ASIS_BIN}"
 timeout = 345600
-description = "Plannotator plan review (managed)"
-# <<< plannotator-managed-vibe-hooks <<<
+description = "Asis plan review (managed)"
+# <<< asis-managed-vibe-hooks <<<
 VIBE_HOOKS_BLOCK_EOF
-        } > "$VIBE_HOOKS.tmp" && mv "$VIBE_HOOKS.tmp" "$VIBE_HOOKS"
-    }
+            } > "$_vh_tmp"
+            _vh_sha=$(sha256_of "$_vh_tmp")
+            if asis_ownership_run begin "$_vibe_jop" "vibe-hooks:${VIBE_HOOKS}" "$_vibe_kind" "$_vibe_origin" "$VIBE_HOOKS" "$_vh_sha" "644" "$ASIS_BIN"; then
+                if mv -f "$_vh_tmp" "$VIBE_HOOKS"; then
+                    asis_ownership_run commit "$ASIS_BIN" || true
+                else
+                    rm -f "$_vh_tmp"
+                    asis_ownership_run discard || true
+                fi
+            else
+                rm -f "$_vh_tmp"
+            fi
+        }
 
-    write_vibe_hooks_block
-    echo "Installed Vibe plan-review hook at ${VIBE_HOOKS}"
+        write_vibe_hooks_block
+        echo "Installed Vibe plan-review hook at ${VIBE_HOOKS}"
+    fi
 fi
 
 echo ""
@@ -3321,22 +3307,15 @@ elif [ "$skip_skills" -eq 1 ]; then
     echo ""
     echo '  "plugin": ["@plannotator/opencode@latest"]'
     echo ""
-    echo "Skills were skipped (${skip_skills_source}), so no /plannotator-* command"
+    echo "Skills were skipped (${skip_skills_source}), so no /asis-* command"
     echo "stubs were installed. Re-run without the opt-out to add them."
 else
     echo "Add the plugin to your opencode.json:"
     echo ""
     echo '  "plugin": ["@plannotator/opencode@latest"]'
     echo ""
-    echo "Then restart OpenCode (OpenCode 2: run opencode2 reload). The /plannotator-review, /plannotator-annotate, and /plannotator-last commands are ready!"
+    echo "Then restart OpenCode (OpenCode 2: run opencode2 reload). The /asis-review, /asis-annotate, and /asis-last commands are ready!"
 fi
-# Agent-specific closing sections print only for agents this run detected,
-# reusing the detection each integration block above already ran (Pi: `pi` on
-# PATH, as update_pi_extension_if_present checks; Gemini: ~/.gemini; Codex:
-# codex_available; Kiro: kiro_available). A detected-but-skipped agent keeps its
-# honest "detected, skipped" section. OpenCode has no detection leg and its
-# command stubs are written for everyone, so its section stays universal, as
-# does the Claude Code block. Output only: nothing here decides what installs.
 pi_detected=0
 if command -v pi >/dev/null 2>&1; then
     pi_detected=1
@@ -3355,21 +3334,18 @@ if [ "$pi_detected" -eq 1 ]; then
     echo ""
     echo "  pi update npm:@plannotator/pi-extension"
 fi
-# Oh My Pi (OMP) loads the Pi extension as an OMP plugin (#1814). This run
-# installs nothing into OMP: the section says how, because "Ask this session"
-# in OMP comes only from the extension, never from the CLI run in OMP's shell.
 if command -v omp >/dev/null 2>&1; then
     echo ""
     echo "=========================================="
     echo "  OH MY PI (OMP) USERS"
     echo "=========================================="
     echo ""
-    echo "Install or update the Plannotator extension in OMP:"
+    echo "Install or update the extension in OMP:"
     echo ""
     echo "  omp plugin install @plannotator/pi-extension"
     echo ""
-    echo "Then restart OMP and open reviews with /plannotator-review, /plannotator-annotate and"
-    echo "/plannotator-last. Reviews opened that way can use Ask this session."
+    echo "Then restart OMP and open reviews with /asis-review, /asis-annotate and"
+    echo "/asis-last."
 fi
 if [ -d "$HOME/.gemini" ]; then
     echo ""
@@ -3405,17 +3381,22 @@ if [ "$codex_available" -eq 1 ]; then
         echo "Re-run without the opt-out to add the Stop hook."
     else
         echo "Restart Codex Desktop or CLI after installing."
-        echo "Plan review is configured through the Codex Stop hook."
+        if [ "$codex_hook_configured" -eq 1 ]; then
+            echo "Plan review is configured through the Codex Stop hook."
+        else
+            echo "An existing Plannotator Codex Stop hook was preserved."
+            echo "To also register asis, re-run with --codex-hook."
+        fi
         echo ""
         if [ "$skip_skills" -eq 1 ]; then
             echo "Skills were skipped (${skip_skills_source}), so no core skills were"
             echo "installed to ~/.agents/skills/. The Stop hook works without them;"
-            echo "re-run without the opt-out to add \$plannotator-review and friends."
+            echo "re-run without the opt-out to add \$asis-review and friends."
         else
             echo "Core skills are installed to ~/.agents/skills/:"
-            echo "  \$plannotator-review"
-            echo "  \$plannotator-annotate <file|url|folder>"
-            echo "  \$plannotator-last"
+            echo "  \$asis-review"
+            echo "  \$asis-annotate <file|url|folder>"
+            echo "  \$asis-last"
         fi
     fi
 fi
@@ -3434,12 +3415,10 @@ if [ "$kiro_available" -eq 1 ]; then
         echo "Kiro skills or agent were installed. Re-run without the opt-out to add them."
     else
         echo "Kiro skills are installed to ~/.kiro/skills/"
-        echo "The Plannotator agent is installed to ~/.kiro/agents/plannotator.json"
-        echo "Launch it: kiro-cli chat --agent plannotator"
+        echo "The Asis agent is installed to ~/.kiro/agents/asis.json"
+        echo "Launch it: kiro-cli chat --agent asis"
     fi
 fi
-# The Vibe section prints only when Vibe was detected; without a Vibe home
-# the installer says nothing about Vibe at all.
 if [ "$vibe_available" -eq 1 ]; then
     echo ""
     echo "=========================================="
@@ -3463,7 +3442,6 @@ if [ "$vibe_available" -eq 1 ]; then
         echo "only the plan-review gate runs."
     fi
 fi
-# The Qwen Code section prints only when Qwen Code was detected.
 if [ "$qwen_available" -eq 1 ]; then
     echo ""
     echo "=========================================="
@@ -3472,101 +3450,32 @@ if [ "$qwen_available" -eq 1 ]; then
     echo ""
     if [ "$skip_qwen" -eq 1 ]; then
         echo "Qwen Code was detected, but the integration was skipped (${skip_qwen_source})."
-        echo "No extension was installed or removed, and no files under ${QWEN_DIR} were"
-        echo "written. Re-run without the opt-out to add plan review and the skills."
+        echo "No files under ${QWEN_DIR} were written. Re-run without the opt-out to add skills."
     elif [ "$skip_skills" -eq 1 ]; then
-        echo "Qwen Code was detected, but skills were skipped (${skip_skills_source}). The"
-        echo "Qwen Code extension and skills come from the same download, so neither was"
-        echo "installed or changed. Re-run without the opt-out to add them."
+        echo "Qwen Code was detected, but skills were skipped (${skip_skills_source})."
+        echo "Re-run without the opt-out to add Qwen Code skills."
     elif [ "$qwen_too_old" -eq 1 ]; then
-        echo "Qwen Code ${qwen_version} is older than ${QWEN_MIN_VERSION}, the first release that runs"
-        echo "extension hooks, so nothing was installed for it. Update Qwen Code to use"
-        echo "plan review, then re-run this installer."
-    else
-        case "$qwen_extension_state" in
-            installed|updated|current)
-                if [ "$qwen_extension_off" -eq 1 ]; then
-                    echo "The plannotator extension is turned off in Qwen Code (in some or all"
-                    echo "projects), and it stays off. Where it is off, plan review is off. To"
-                    echo "turn it on: qwen extensions enable plannotator"
-                else
-                    echo "Plan review: when the agent calls exit_plan_mode, the plan opens in your"
-                    echo "browser. After you approve it there, Qwen Code asks you to confirm the plan"
-                    echo "once more in the terminal. Restart Qwen Code to load a new extension."
-                fi
-                ;;
-            linked)
-                echo "The plannotator extension is linked from a local folder (qwen extensions"
-                echo "link), so this installer left it as it is."
-                ;;
-            foreign)
-                echo "The plannotator extension was installed from ${qwen_extension_source},"
-                echo "not by this installer, so it was left as it is. To let this installer"
-                echo "manage it, run: qwen extensions uninstall plannotator"
-                echo "and re-run this installer."
-                ;;
-            no-cli)
-                echo "The qwen command was not found, so the plan-review extension was not"
-                echo "installed. Put qwen on PATH and re-run this installer."
-                ;;
-            not-in-tag)
-                echo "This release has no Qwen Code extension. Install a newer release for plan review."
-                ;;
-            *)
-                echo "The plan-review extension could not be installed (see the message above)."
-                echo "Re-run this installer to try again."
-                ;;
-        esac
-        if [ "$qwen_skills_installed" -eq 1 ]; then
-            echo ""
-            echo "Skills are installed to ${QWEN_SKILLS_DIR}/:"
-            echo "  /plannotator-review, /plannotator-annotate, /plannotator-last"
-        fi
+        echo "Qwen Code ${qwen_version} is older than ${QWEN_MIN_VERSION}, so no Qwen Code skills were installed."
+    elif [ "$qwen_skills_installed" -eq 1 ]; then
+        echo "Skills are installed to ${QWEN_SKILLS_DIR}/:"
+        echo "  /asis-review, /asis-annotate, /asis-last"
     fi
 fi
 echo ""
 echo "=========================================="
 if [ "$skip_skills" -eq 1 ]; then
-    # Never claim the /plannotator-* commands are ready when nothing was
-    # installed — that false banner is exactly what the skills-checkout guard
-    # exists to prevent.
     echo "  CLAUDE CODE USERS: BINARY INSTALLED"
 else
     echo "  CLAUDE CODE USERS: YOU'RE ALL SET!"
 fi
 echo "=========================================="
 echo ""
-case "$claude_plugin_state" in
-    updated)
-        echo "The Claude Code plugin was updated${claude_plugin_version:+ to ${claude_plugin_version}}. Restart Claude Code to load it."
-        ;;
-    current)
-        echo "The Claude Code plugin is up to date${claude_plugin_version:+ (${claude_plugin_version})}."
-        ;;
-    no-marketplace)
-        echo "Re-add the Claude Code plugin's marketplace: run these in a terminal, then restart Claude Code:"
-        print_claude_plugin_marketplace_readd
-        ;;
-    skipped|failed|manual)
-        echo "Update the Claude Code plugin: run these in a terminal, then restart Claude Code:"
-        print_claude_plugin_manual_update
-        ;;
-    *)
-        echo "Install the Claude Code plugin:"
-        echo "  /plugin marketplace add backnotprop/plannotator"
-        echo "  /plugin install plannotator@plannotator"
-        echo ""
-        echo "Updating the plugin? Run these in a terminal, then restart Claude Code:"
-        print_claude_plugin_manual_update
-        ;;
-esac
-echo ""
 if [ "$skip_skills" -eq 1 ]; then
-    echo "Skills were skipped (${skip_skills_source}), so the /plannotator-review,"
-    echo "/plannotator-annotate, and /plannotator-last commands are NOT installed."
+    echo "Skills were skipped (${skip_skills_source}), so the /asis-review,"
+    echo "/asis-annotate, and /asis-last commands are NOT installed."
     echo "Re-run the installer without the opt-out to add them."
 else
-    echo "The /plannotator-review, /plannotator-annotate, and /plannotator-last commands are ready to use after you restart Claude Code!"
+    echo "The /asis-review, /asis-annotate, and /asis-last commands are ready!"
 fi
 
 if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" != "yes" ]; then
@@ -3575,156 +3484,5 @@ if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" != "yes" ]; then
     echo "  npx skills add backnotprop/plannotator/apps/skills/extra --global"
 fi
 
-# Warn if plannotator is configured in both settings.json hooks AND the plugin (causes double execution)
-# Only warn when the plugin is installed — manual-only users won't have overlap
-CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-duplicate_plan_hook=0
-if [ -f "$PLUGIN_HOOKS" ] && [ -f "$CLAUDE_SETTINGS" ] && grep -q '"command".*plannotator' "$CLAUDE_SETTINGS" 2>/dev/null; then
-    # The opt-in T3 Bash hook has no counterpart in the default plugin.
-    # Inspect event/matcher pairs so compact JSON with a real plan-hook
-    # overlap still warns even when it also contains the T3 hook.
-    if grep -q 't3-hook' "$CLAUDE_SETTINGS"; then
-        if "$INSTALL_DIR/plannotator" t3-hook plan-hook-present "$CLAUDE_SETTINGS"; then duplicate_plan_hook=1; fi
-    else
-        duplicate_plan_hook=1
-    fi
-fi
-if [ "$duplicate_plan_hook" -eq 1 ]; then
-    echo ""
-    echo "⚠️ ⚠️ ⚠️  WARNING: DUPLICATE HOOK DETECTED  ⚠️ ⚠️ ⚠️"
-    echo ""
-    echo "  plannotator was found in your settings.json hooks:"
-    echo "  $CLAUDE_SETTINGS"
-    echo ""
-    echo "  This will cause plannotator to run TWICE on each plan review."
-    echo "  Remove the plannotator hook from settings.json and rely on the"
-    echo "  plugin instead (installed automatically via marketplace)."
-    echo ""
-    echo "⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️ ⚠️"
-fi
-
 # The full install completed: remember its command-line flags for auto-update.
 write_install_flags
-
-# When Claude Code sessions that are open right now cannot load the plugin by
-# themselves, tell the person the one thing to do, even when this ran in the
-# background (Update now in the Inbox, auto-update): one operating-system
-# notification, and the plugin-update page on plannotator.ai in the default
-# browser, which says what happened and shows the commands to copy. Two cases:
-# - updated, from a plugin older than 0.28.52, the first release whose mod
-#   reloads itself after an update (#2356, auto-reload): open sessions run that
-#   older mod, so /reload-plugins must be typed once in each (state=reload).
-# - manual / failed / no-marketplace, while the installed plugin is older than
-#   this release: the plugin could not be updated at all (state=manual).
-# The page URL carries only the case and the two versions:
-#   https://plannotator.ai/plugin-update?state=reload|manual[&from=X.Y.Z][&to=X.Y.Z]
-# Never on a fresh install, an opted-out or pinned plugin (skipped), or a
-# current one; never when no Claude Code session is open (no live pid among
-# Claude Code's sessions/<pid>.json); never in CI, over SSH, without a desktop
-# session or under the test sandbox (PLANNOTATOR_TEST_SANDBOX); once per run
-# (it runs once, here). Opt out of both with PLANNOTATOR_INSTALL_NOTIFY=0;
-# PLANNOTATOR_BROWSER is honored for the page as everywhere else (a "none"
-# value opens no page, a path is run with the URL). Uses only what the system
-# has (osascript and open on macOS, notify-send and xdg-open on Linux), each
-# time-bounded, and never fails the install. install.ps1 / install.cmd carry
-# the same rule.
-CLAUDE_PLUGIN_SELF_RELOAD_VERSION="0.28.52"
-CLAUDE_PLUGIN_UPDATE_PAGE="https://plannotator.ai/plugin-update"
-claude_code_session_open() {
-    _cs_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
-    [ -d "$_cs_dir" ] || return 1
-    for _cs_file in "$_cs_dir"/*.json; do
-        [ -f "$_cs_file" ] || continue
-        _cs_pid=$(basename "$_cs_file" .json)
-        case "$_cs_pid" in ''|*[!0-9]*) continue ;; esac
-        kill -0 "$_cs_pid" 2>/dev/null && return 0
-    done
-    return 1
-}
-# A plain X.Y.Z (a leading v dropped), or nothing: only versions go in the URL.
-plain_version() {
-    _pv="${1#v}"
-    case "$_pv" in
-        ''|*[!0123456789.]*|.*|*.|*..*|*.*.*.*) return 0 ;;
-        *.*.*) printf '%s' "$_pv" ;;
-    esac
-}
-notify_claude_plugin_reload() {
-    case "${PLANNOTATOR_INSTALL_NOTIFY:-}" in
-        0|false|no|off|disabled|FALSE|NO|OFF|False|No|Off) return 0 ;;
-    esac
-    [ -z "${PLANNOTATOR_TEST_SANDBOX:-}" ] || return 0
-    [ -z "${CI:-}" ] || return 0
-    [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] || return 0
-    _nt_from=$(plain_version "$claude_plugin_from_version")
-    [ -n "$_nt_from" ] || return 0
-    case "$claude_plugin_state" in
-        updated)
-            oc2_version_at_least "$_nt_from" "$CLAUDE_PLUGIN_SELF_RELOAD_VERSION" && return 0
-            _nt_state="reload"
-            _nt_to=$(plain_version "$claude_plugin_version")
-            [ -n "$_nt_to" ] || _nt_to=$(plain_version "$latest_tag")
-            _nt_title="Plannotator updated its Claude Code plugin"
-            _nt_body="Type /reload-plugins in each open Claude Code session to load it."
-            ;;
-        manual|failed|no-marketplace)
-            oc2_version_at_least "$_nt_from" "$latest_tag" && return 0
-            _nt_state="manual"
-            _nt_to=$(plain_version "$latest_tag")
-            _nt_title="Plannotator could not update its Claude Code plugin"
-            _nt_body="See Settings > Agents in the Plannotator Inbox for the two commands to run."
-            ;;
-        *) return 0 ;;
-    esac
-    claude_code_session_open || return 0
-    _nt_url="${CLAUDE_PLUGIN_UPDATE_PAGE}?state=${_nt_state}&from=${_nt_from}${_nt_to:+&to=${_nt_to}}"
-    _nt_browser="${PLANNOTATOR_BROWSER:-}"
-    _nt_browser_trim=$(printf '%s' "$_nt_browser" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    case "$_nt_browser_trim" in
-        none|false|0|off|no|true|1|:) _nt_page=0 ;;
-        *) _nt_page=1 ;;
-    esac
-    _nt_tmp=$(mktemp -d "${TMPDIR:-/tmp}/plannotator-notify.XXXXXX" 2>/dev/null) || return 0
-    case "$(uname -s)" in
-        Darwin)
-            if command -v osascript >/dev/null 2>&1; then
-                # The words go in as arguments, never into the script text.
-                run_with_time_limit 10 "$_nt_tmp/timed-out" osascript \
-                    -e 'on run argv' \
-                    -e 'display notification (item 2 of argv) with title (item 1 of argv)' \
-                    -e 'end run' "$_nt_title" "$_nt_body" >/dev/null 2>&1 || true
-            fi
-            if [ "$_nt_page" -eq 1 ]; then
-                case "$_nt_browser" in
-                    '') run_with_time_limit 10 "$_nt_tmp/timed-out" open "$_nt_url" >/dev/null 2>&1 || true ;;
-                    */*) run_with_time_limit 10 "$_nt_tmp/timed-out" "$_nt_browser" "$_nt_url" >/dev/null 2>&1 || true ;;
-                    *) run_with_time_limit 10 "$_nt_tmp/timed-out" open -a "$_nt_browser" "$_nt_url" >/dev/null 2>&1 || true ;;
-                esac
-            fi
-            ;;
-        Linux)
-            # A desktop session: a display (and, for the notification, a session bus).
-            if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-                if command -v notify-send >/dev/null 2>&1; then
-                    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
-                        DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-                        export DBUS_SESSION_BUS_ADDRESS
-                    fi
-                    if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-                        run_with_time_limit 10 "$_nt_tmp/timed-out" notify-send -a Plannotator \
-                            "$_nt_title" "$_nt_body" >/dev/null 2>&1 || true
-                    fi
-                fi
-                if [ "$_nt_page" -eq 1 ]; then
-                    _nt_opener="${_nt_browser:-xdg-open}"
-                    if command -v "$_nt_opener" >/dev/null 2>&1; then
-                        run_with_time_limit 10 "$_nt_tmp/timed-out" "$_nt_opener" "$_nt_url" >/dev/null 2>&1 || true
-                    fi
-                fi
-            fi
-            ;;
-    esac
-    rm -rf "$_nt_tmp" 2>/dev/null || true
-    return 0
-}
-notify_claude_plugin_reload || true

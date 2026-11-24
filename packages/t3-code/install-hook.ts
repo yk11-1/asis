@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { parseT3HookCommand, T3_SETTINGS_BACKUP_SUFFIX, t3HookCommand } from "@plannotator/shared/t3-hook-command";
+import {
+  parseT3HookCommand,
+  t3HookCommand,
+  t3HookProduct,
+  t3SettingsBackupSuffix,
+  type T3HookProduct,
+} from "@plannotator/shared/t3-hook-command";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -17,12 +23,17 @@ function readSettings(file: string): { settings: Record<string, unknown>; origin
   return { settings, original, mode: stat.mode & 0o777 };
 }
 
-function ownedHook(value: unknown): boolean {
+function ownedHook(value: unknown, product: T3HookProduct): boolean {
   const hook = record(value);
-  return hook?.type === "command" && typeof hook.command === "string" && parseT3HookCommand(hook.command) !== undefined;
+  if (hook?.type !== "command" || typeof hook.command !== "string") return false;
+  const parsed = parseT3HookCommand(hook.command);
+  if (!parsed) return false;
+  return t3HookProduct(parsed.executable) === product;
 }
 
 export function configureT3Hook(file: string, executable: string, dataDir: string, enabled: boolean): boolean {
+  const product = t3HookProduct(executable) ?? "asis";
+  const backupSuffix = t3SettingsBackupSuffix(executable);
   const { settings, original, mode } = readSettings(file);
   const hooks = settings.hooks === undefined ? {} : record(settings.hooks);
   if (!hooks) throw new Error("Claude hooks must be an object; existing settings were preserved.");
@@ -34,7 +45,7 @@ export function configureT3Hook(file: string, executable: string, dataDir: strin
     const entry = record(value);
     if (entry?.matcher !== "Bash") { nextEntries.push(value); continue; }
     if (!Array.isArray(entry.hooks)) throw new Error("Claude Bash hooks must be an array; existing settings were preserved.");
-    const retained = entry.hooks.filter((hook) => !ownedHook(hook));
+    const retained = entry.hooks.filter((hook) => !ownedHook(hook, product));
     if (retained.length === entry.hooks.length) { nextEntries.push(value); continue; }
     removed = true;
     const hasCustomFields = Object.keys(entry).some((key) => key !== "matcher" && key !== "hooks");
@@ -50,7 +61,7 @@ export function configureT3Hook(file: string, executable: string, dataDir: strin
   if (next === original) return false;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   if (original !== undefined) {
-    try { writeFileSync(file + T3_SETTINGS_BACKUP_SUFFIX, original, { flag: "wx", mode: 0o600 }); }
+    try { writeFileSync(file + backupSuffix, original, { flag: "wx", mode: 0o600 }); }
     catch (error) { if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error; }
   }
   const temporary = file + "." + randomUUID() + ".tmp";
@@ -63,10 +74,15 @@ export function configureT3Hook(file: string, executable: string, dataDir: strin
   return true;
 }
 
-export function hasPlanHookOverlap(file: string): boolean {
+export function hasPlanHookOverlap(file: string, product?: T3HookProduct): boolean {
   const { settings } = readSettings(file);
   const hooks = record(settings.hooks);
   if (!hooks) return false;
+  const pattern = product === "asis"
+    ? /\basis(?:\.exe)?\b/
+    : product === "plannotator"
+      ? /\bplannotator(?:\.exe)?\b/
+      : /\b(?:asis|plannotator)(?:\.exe)?\b/;
   for (const [event, matcher] of [["PermissionRequest", "ExitPlanMode"], ["PreToolUse", "EnterPlanMode"]]) {
     const entries = hooks[event!];
     if (!Array.isArray(entries)) continue;
@@ -75,7 +91,7 @@ export function hasPlanHookOverlap(file: string): boolean {
       if (entry?.matcher !== matcher || !Array.isArray(entry.hooks)) continue;
       if (entry.hooks.some((value) => {
         const hook = record(value);
-        return hook?.type === "command" && typeof hook.command === "string" && /\bplannotator(?:\.exe)?\b/.test(hook.command);
+        return hook?.type === "command" && typeof hook.command === "string" && pattern.test(hook.command);
       })) return true;
     }
   }

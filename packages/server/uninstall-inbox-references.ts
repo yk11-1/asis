@@ -42,7 +42,7 @@ export function remainingInboxReferences(
     const normalized = path.replace(/\\/g, "/");
     return environment.platform === "win32" ? normalized.toLowerCase() : normalized;
   };
-  const executables = new Set([...binaryPaths, "plannotator", ...(environment.platform === "win32" ? ["plannotator.exe"] : [])].map(normalize));
+  const executables = new Set([...binaryPaths, "asis", ...(environment.platform === "win32" ? ["asis.exe"] : [])].map(normalize));
   for (const spec of AGENT_SPECS) {
     if (skip.has(spec.id)) continue;
     const claude = spec.id === "claude-code";
@@ -53,7 +53,7 @@ export function remainingInboxReferences(
     const owner = INBOX_AGENT_LABELS[spec.id];
     if (read.kind === "unreadable" && read.tooBig) {
       scan.warnings.push(
-        `Skipped: ${owner}'s ${displayPath(path, environment)} has the text "${INBOX_MCP_SERVER_NAME}" but is larger than ${UNINSTALL_PARSE_MAX_BYTES / (1024 * 1024)} MiB, so uninstall did not read it. If it has a "${INBOX_MCP_SERVER_NAME}" entry that runs Plannotator, that entry will fail to start once Plannotator is gone (to remove it, ${inboxEntryRemovalHint(spec.id)}).`,
+        `Skipped: ${owner}'s ${displayPath(path, environment)} has the text "${INBOX_MCP_SERVER_NAME}" but is larger than ${UNINSTALL_PARSE_MAX_BYTES / (1024 * 1024)} MiB, so uninstall did not read it. If it has a "${INBOX_MCP_SERVER_NAME}" entry that runs asis, that entry will fail to start once asis is gone (to remove it, ${inboxEntryRemovalHint(spec.id)}).`,
       );
       continue;
     }
@@ -63,11 +63,11 @@ export function remainingInboxReferences(
     }
     const argv = read.kind === "value" ? entryArgv(read.value) : read.argv;
     const executable = argv?.[0];
-    // Source execution uses Bun/Node; the interpreter alone is not Plannotator.
+    // Source execution uses Bun/Node; the interpreter alone is not asis.
     const sourceCommand = argv?.length === 4 && isPlannotatorInboxCommand(argv);
     if (executable && (executables.has(normalize(executable)) || sourceCommand)) {
       scan.warnings.push(
-        `Skipped: ${owner}'s "${INBOX_MCP_SERVER_NAME}" in ${displayPath(path, environment)} runs Plannotator and will fail to start once it is gone, but uninstall could not tell that Plannotator added it, so it is left (to remove it, ${inboxEntryRemovalHint(spec.id)}).`,
+        `Skipped: ${owner}'s "${INBOX_MCP_SERVER_NAME}" in ${displayPath(path, environment)} runs asis and will fail to start once it is gone, but uninstall could not tell that asis added it, so it is left (to remove it, ${inboxEntryRemovalHint(spec.id)}).`,
       );
     }
   }

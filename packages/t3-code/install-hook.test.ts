@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { configureT3Hook, hasPlanHookOverlap } from "./install-hook";
 import { parseT3HookCommand, quoteHookWord, t3HookCommand } from "@plannotator/shared/t3-hook-command";
 
@@ -146,3 +146,58 @@ test.skipIf(!process.env.T3_TEST_EXECUTABLE)("the compiled installer helper regi
   expect(removed.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
 }, 30_000);
+
+test("isolates asis and plannotator T3 hooks and backups (.asis-t3.bak vs .plannotator-t3.bak)", () => {
+  const { file, dataDir } = fixture();
+  const root = dirname(dirname(file));
+  const plannotatorExec = join(root, "bin", "plannotator");
+  const asisExec = join(root, "bin", "asis");
+  const asisWinExec = join(root, "bin", "asis.exe");
+  const plannotatorData = join(root, "plannotator-data");
+  const asisData = join(root, "asis-data");
+
+  const initial = JSON.stringify({ theme: "dark" }) + "\n";
+  writeFileSync(file, initial, { mode: 0o640 });
+
+  // Install plannotator T3 hook first -> creates .plannotator-t3.bak
+  expect(configureT3Hook(file, plannotatorExec, plannotatorData, true)).toBe(true);
+  expect(readFileSync(file + ".plannotator-t3.bak", "utf8")).toBe(initial);
+  expect(existsSync(file + ".asis-t3.bak")).toBe(false);
+
+  // Install asis T3 hook -> creates .asis-t3.bak and keeps plannotator's hook + backup intact
+  const beforeAsis = readFileSync(file, "utf8");
+  expect(configureT3Hook(file, asisExec, asisData, true)).toBe(true);
+  expect(readFileSync(file + ".asis-t3.bak", "utf8")).toBe(beforeAsis);
+  expect(readFileSync(file + ".plannotator-t3.bak", "utf8")).toBe(initial);
+
+  const afterBoth = JSON.parse(readFileSync(file, "utf8"));
+  expect(afterBoth.hooks.PreToolUse).toHaveLength(2);
+  expect(parseT3HookCommand(afterBoth.hooks.PreToolUse[0].hooks[0].command)).toEqual({ executable: resolve(plannotatorExec) });
+  expect(parseT3HookCommand(afterBoth.hooks.PreToolUse[1].hooks[0].command)).toEqual({ executable: resolve(asisExec) });
+
+  // Remove asis T3 hook -> plannotator hook and .plannotator-t3.bak survive untouched
+  expect(configureT3Hook(file, asisExec, asisData, false)).toBe(true);
+  const afterAsisRemove = JSON.parse(readFileSync(file, "utf8"));
+  expect(afterAsisRemove.hooks.PreToolUse).toHaveLength(1);
+  expect(parseT3HookCommand(afterAsisRemove.hooks.PreToolUse[0].hooks[0].command)).toEqual({ executable: resolve(plannotatorExec) });
+  expect(readFileSync(file + ".plannotator-t3.bak", "utf8")).toBe(initial);
+
+  // Re-install with asis.exe also uses .asis-t3.bak and preserves plannotator
+  rmSync(file + ".asis-t3.bak", { force: true });
+  expect(configureT3Hook(file, asisWinExec, asisData, true)).toBe(true);
+  expect(existsSync(file + ".asis-t3.bak")).toBe(true);
+
+  // Remove plannotator T3 hook -> asis.exe hook survives
+  expect(configureT3Hook(file, plannotatorExec, plannotatorData, false)).toBe(true);
+  const afterPlannotatorRemove = JSON.parse(readFileSync(file, "utf8"));
+  expect(afterPlannotatorRemove.hooks.PreToolUse).toHaveLength(1);
+  expect(parseT3HookCommand(afterPlannotatorRemove.hooks.PreToolUse[0].hooks[0].command)).toEqual({ executable: resolve(asisWinExec) });
+
+  // Product-scoped overlap check
+  afterPlannotatorRemove.hooks.PermissionRequest = [{ matcher: "ExitPlanMode", hooks: [{ type: "command", command: "plannotator" }] }];
+  writeFileSync(file, JSON.stringify(afterPlannotatorRemove));
+  expect(hasPlanHookOverlap(file, "plannotator")).toBe(true);
+  expect(hasPlanHookOverlap(file, "asis")).toBe(false);
+  expect(hasPlanHookOverlap(file)).toBe(true);
+  expect(dataDir).toBeTruthy();
+});

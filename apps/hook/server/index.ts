@@ -1100,13 +1100,13 @@ if (args[0] === "uninstall") {
       console.error(formatPurgeWarning(environment.dataDir));
     } else {
       console.error(
-        `Local Plannotator data in ${environment.dataDir} will be preserved.`,
+        `Local Asis data in ${environment.dataDir} will be preserved.`,
       );
     }
 
     const prompt = options.purge
       ? "Type 'purge' to permanently uninstall and delete local data: "
-      : "Remove Plannotator-installed components? [y/N] ";
+      : "Remove Asis-installed components? [y/N] ";
     const readline = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -1136,12 +1136,19 @@ if (args[0] === "uninstall") {
   const formatted = formatUninstallResult(result);
   if (formatted) console.log(formatted);
 
+  const dataDirPreserved = result.preserved.some(
+    (entry) => entry === result.dataDir || entry.startsWith(`${result.dataDir} (`),
+  );
   if (options.dryRun) {
     console.log("Dry run complete; no changes were made.");
   } else if (options.purge && result.ok) {
-    console.log(`Known local Plannotator data was purged from ${result.dataDir}.`);
+    if (dataDirPreserved) {
+      console.log(`Shared or Plannotator data was preserved in ${result.dataDir}.`);
+    } else {
+      console.log(`Known local Asis data was purged from ${result.dataDir}.`);
+    }
   } else if (!options.purge) {
-    console.log(`Local Plannotator data was preserved in ${result.dataDir}.`);
+    console.log(`Local data was preserved in ${result.dataDir}.`);
   }
 
   process.exit(result.ok ? 0 : 1);

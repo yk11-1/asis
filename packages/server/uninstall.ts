@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import {
+  basename,
   dirname,
   isAbsolute,
   join,
@@ -28,12 +29,21 @@ import {
   resolve,
 } from "node:path";
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
-import { T3_SETTINGS_BACKUP_SUFFIX } from "@plannotator/shared/t3-hook-command";
+import { ASIS_T3_SETTINGS_BACKUP_SUFFIX } from "@plannotator/shared/t3-hook-command";
+import {
+  inspectJournalRecovery,
+  recoverOwnershipJournal,
+  removeManifestEntries,
+  resolveAsisOwnershipDir,
+  unlinkManifestFileIfEmpty,
+  verifyTargetForUninstall,
+  type ManifestReadResult,
+  type OwnershipKind,
+} from "./install-ownership";
 import { isManagedHook, remainingHookReferences, type ManagedHookSpec } from "./uninstall-hooks";
 import { remainingInboxReferences } from "./uninstall-inbox-references";
 import {
-  pluginReferences, enabledPluginReferences, piPackageReferences, directoryReferences, vscodeReferences,
-  type HostReferences, type Unreadable,
+  type Unreadable,
 } from "./uninstall-host-references";
 import { describeFsError } from "./agent-files";
 import { runningT3Workers, stopT3Workers } from "@plannotator/shared/t3-workers";
@@ -58,83 +68,54 @@ import {
 } from "jsonc-parser";
 
 const CORE_SKILLS = [
-  "plannotator-review",
-  "plannotator-annotate",
-  "plannotator-last",
+  "asis-review",
+  "asis-annotate",
+  "asis-last",
 ] as const;
 
-// The knowledge-layer CLI reference skill (apps/skills/core/plannotator).
-// Installed to the same two scopes as CORE_SKILLS, but kept out of that list:
-// it never had a legacy slash command or a Codex-home era, so it must not
-// join LEGACY_COMMAND_NAMES (a user's own ~/.claude/commands/plannotator.md
-// would be collateral) or STALE_CODEX_SKILLS.
 const KNOWLEDGE_SKILLS = [
-  "plannotator",
+  "asis",
 ] as const;
 
-// /plannotator-inbox (apps/skills/{claude,core}/plannotator-inbox): installed
-// to the Claude and shared-agent scopes, ~/.kiro/skills and $VIBE_HOME/skills,
-// plus an OpenCode command stub and a Gemini command. Kept out of
-// CORE_SKILLS for the same reason as the knowledge skill: it never had a
-// legacy ~/.claude/commands file or a Codex-home era.
-const INBOX_SKILL = "plannotator-inbox";
+const INBOX_SKILL = "asis-inbox";
 
 const EXTRA_SKILLS = [
-  "plannotator-compound",
-  "plannotator-setup-goal",
-  "plannotator-visual-explainer",
-] as const;
-
-const LEGACY_COMMAND_NAMES = [
-  ...CORE_SKILLS,
-  "plannotator-archive",
+  "asis-compound",
+  "asis-setup-goal",
+  "asis-visual-explainer",
 ] as const;
 
 const KIRO_SKILLS = [
-  "plannotator-review",
-  "plannotator-annotate",
+  "asis-review",
+  "asis-annotate",
   INBOX_SKILL,
-  // The knowledge skill installs into ~/.kiro/skills like the action skills.
-  // Safe to name here: this list only ever removes ~/.kiro/skills/<name>
-  // directories, never a command file a user may own.
-  "plannotator",
-  "plannotator-setup-goal",
-  "plannotator-visual-explainer",
-  "plannotator-archive",
+  "asis",
+  "asis-setup-goal",
+  "asis-visual-explainer",
 ] as const;
 
-// Installed by scripts/install.sh to $VIBE_HOME/skills (same names as the
-// core skills plus the knowledge skill; the dirs are installer-created, so
-// removing them by name cannot touch a user's own skill).
 const VIBE_SKILLS = [
-  "plannotator-review",
-  "plannotator-annotate",
-  "plannotator-last",
+  "asis-review",
+  "asis-annotate",
+  "asis-last",
   INBOX_SKILL,
-  "plannotator",
+  "asis",
 ] as const;
 
-// Installed by the install scripts to $QWEN_HOME/skills (default ~/.qwen/skills)
-// from apps/qwen-code/skills. Removed by name, like the Vibe skills: only the
-// installer creates these folders there.
 const QWEN_SKILLS = [
-  "plannotator-review",
-  "plannotator-annotate",
-  "plannotator-last",
+  "asis-review",
+  "asis-annotate",
+  "asis-last",
 ] as const;
 
-const STALE_CODEX_SKILLS = [
-  ...CORE_SKILLS,
-  "plannotator-compound",
-  "plannotator-setup-goal",
-  "plannotator-archive",
+const LEGACY_OPENCODE_COMMANDS = [
+  "asis-review",
+  "asis-annotate",
+  "asis-last",
+  INBOX_SKILL,
 ] as const;
 
-const STALE_SHARED_SKILLS = [
-  "plannotator-archive",
-] as const;
-
-const PURGE_OWNED_TOP_LEVEL = [
+export const PURGE_OWNED_TOP_LEVEL = [
   "plans",
   "history",
   "feedback",
@@ -321,6 +302,10 @@ export interface UninstallResult {
 
 type MutableUninstallResult = {
   dataDir: string;
+  ownershipDir: string;
+  manifestState: ManifestReadResult;
+  removedManifestKeys: Set<string>;
+  recordedHookCommands: ReadonlySet<string>;
   removed: string[];
   planned: string[];
   preserved: string[];
@@ -356,7 +341,7 @@ type PathIdentityResult =
 type PathRelation = "same" | "different" | "unknown";
 
 /**
- * Build the real process boundary used by `plannotator uninstall`.
+ * Build the real process boundary used by `asis uninstall`.
  *
  * No filesystem mutation occurs until `runPlannotatorUninstall` is called.
  */
@@ -382,22 +367,93 @@ export function createDefaultUninstallEnvironment(): UninstallEnvironment {
  */
 export function formatPurgeWarning(dataDir: string): string {
   return [
-    `Purge will permanently delete Plannotator data in ${dataDir}.`,
-    "This data is local-only. It is not stored on a Plannotator server and cannot be recovered after purge.",
+    `Purge will permanently delete Asis local data in ${dataDir}.`,
+    "This data is local-only. It is not stored on a remote server and cannot be recovered after purge.",
   ].join("\n");
 }
 
+function collectRecordedHookCommands(manifestState: ManifestReadResult): Set<string> {
+  const commands = new Set<string>();
+  if (manifestState.status !== "valid") return commands;
+  for (const entry of Object.values(manifestState.manifest.entries)) {
+    if ((entry.kind === "shared-config" || entry.kind === "hook-file") && entry.command) {
+      commands.add(entry.command.trim());
+    }
+  }
+  return commands;
+}
+
+function hasUpstreamBinary(environment: UninstallEnvironment): boolean {
+  const localAppData = environment.env.LOCALAPPDATA || join(environment.homeDir, "AppData", "Local");
+  return [
+    join(environment.homeDir, ".local", "bin", "plannotator"),
+    join(environment.homeDir, ".local", "bin", "plannotator.exe"),
+    join(localAppData, "plannotator", "plannotator"),
+    join(localAppData, "plannotator", "plannotator.exe"),
+  ].some(pathExists);
+}
+
+function isSharedOrForeignDataDir(
+  dataDir: string,
+  environment: UninstallEnvironment,
+  manifestState: ManifestReadResult,
+): boolean {
+  if (hasUpstreamBinary(environment)) {
+    const base = basename(dataDir).toLowerCase();
+    if (base === ".plannotator" || base === "plannotator") return true;
+  }
+
+  const base = basename(dataDir).toLowerCase();
+  if (base === ".plannotator" || base === "plannotator") {
+    const ownedDir = manifestState.status === "valid"
+      ? Object.values(manifestState.manifest.entries).some(
+          (entry) => resolve(entry.path) === resolve(dataDir) && entry.origin === "created",
+        )
+      : false;
+    if (!ownedDir) return true;
+  }
+
+  if (
+    manifestState.status !== "valid" &&
+    (existsSync(join(dataDir, "claude-code-mod")) || existsSync(join(dataDir, "install-flags.json")))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
- * Remove Plannotator's conventional installation and recognizable host
- * integrations. Expected filesystem and host-CLI failures are collected in
- * the returned value so one stale integration cannot prevent other cleanup.
+ * Remove Asis's own installation and recognizable Asis host integrations
+ * without touching upstream Plannotator binaries, hooks, skills, or shared data.
+ */
+export async function runAsisUninstall(
+  request: UninstallRequest,
+  environment = createDefaultUninstallEnvironment(),
+): Promise<UninstallResult> {
+  return runPlannotatorUninstall(request, environment);
+}
+
+/**
+ * Remove Asis's installation and recognizable Asis host integrations.
+ * Expected filesystem and host-CLI failures are collected in the returned value
+ * so one stale integration cannot prevent other cleanup.
  */
 export async function runPlannotatorUninstall(
   request: UninstallRequest,
   environment = createDefaultUninstallEnvironment(),
 ): Promise<UninstallResult> {
+  const ownershipDir = resolveAsisOwnershipDir(environment);
+  const recoveryPlan = request.dryRun
+    ? inspectJournalRecovery(ownershipDir)
+    : recoverOwnershipJournal(ownershipDir);
+
   const state: MutableUninstallResult = {
     dataDir: resolve(environment.dataDir),
+    ownershipDir,
+    manifestState: recoveryPlan.manifestState,
+    removedManifestKeys: new Set(),
+    recordedHookCommands: collectRecordedHookCommands(recoveryPlan.manifestState),
     removed: [],
     planned: [],
     preserved: [],
@@ -405,6 +461,15 @@ export async function runPlannotatorUninstall(
     errors: [],
     reported: new Set(),
   };
+
+  if (recoveryPlan.warning) {
+    state.warnings.push(recoveryPlan.warning);
+  }
+  if (state.manifestState.status === "corrupt") {
+    state.warnings.push(
+      `Asis install manifest at ${join(ownershipDir, "install-manifest.json")} is unreadable or corrupt (${state.manifestState.reason}); preserving ambiguous entries.`,
+    );
+  }
 
   const initialDataDirIdentity = readPathIdentity(state.dataDir);
   const dataDirSafetyIssue =
@@ -416,7 +481,14 @@ export async function runPlannotatorUninstall(
     ) ?? inspectDataDir(state.dataDir);
 
   if (request.purge && dataDirSafetyIssue) {
-    const { reported: _reported, ...result } = state;
+    const {
+      reported: _reported,
+      ownershipDir: _ownershipDir,
+      manifestState: _manifestState,
+      removedManifestKeys: _removedManifestKeys,
+      recordedHookCommands: _recordedHookCommands,
+      ...result
+    } = state;
     return {
       ...result,
       ok: false,
@@ -426,96 +498,96 @@ export async function runPlannotatorUninstall(
     };
   }
 
+  const sharedDataDir = isSharedOrForeignDataDir(state.dataDir, environment, state.manifestState);
+
   // A running Inbox writes into inbox/ until it exits: purge stops it first,
-  // over its own token-guarded stop route (registry pid as the fallback).
+  // only when operating on a dedicated Asis data directory (never in a shared
+  // ~/.plannotator directory where the running Inbox may belong to Plannotator).
   let inboxBlocksPurge = false;
   let othersInbox = false;
-  if (request.purge && !dataDirSafetyIssue) {
+  if (request.purge && !dataDirSafetyIssue && !sharedDataDir) {
     if (request.dryRun) {
       const status = await inboxStatus(state.dataDir);
       if (status.state === "running") {
-        state.planned.push(`Stop the running Plannotator Inbox (pid ${status.entry.pid})`);
+        state.planned.push(`Stop the running Asis Inbox (pid ${status.entry.pid})`);
       }
     } else {
       const stopped = await stopInbox(state.dataDir);
       if (stopped.state === "stopped") {
-        state.removed.push(`Stopped the running Plannotator Inbox (pid ${stopped.pid})`);
+        state.removed.push(`Stopped the running Asis Inbox (pid ${stopped.pid})`);
       } else if (stopped.state === "not_running" && stopped.stale?.reason === "not_ours") {
-        // A copied data dir: its record names another data dir's Inbox, which refused the stop and
-        // runs on. Both tailnet mappings the record names are that Inbox's, so they stay up too.
         othersInbox = true;
-        state.warnings.push(`This data dir's record named the Plannotator Inbox of another data dir (pid ${stopped.stale.pid}); it was left running.`);
+        state.warnings.push(`This data dir's record named the Inbox of another data dir (pid ${stopped.stale.pid}); it was left running.`);
       } else if (stopped.state === "still_running") {
         inboxBlocksPurge = true;
         state.errors.push(
-          `The Plannotator Inbox (pid ${stopped.pid}) is still running; quit it and run uninstall --purge again.`,
+          `The Asis Inbox (pid ${stopped.pid}) is still running; quit it and run uninstall --purge again.`,
         );
       }
     }
-    // "Reach from my tailnet": the door mapping a crashed Inbox left behind, by its record (a clean stop already took its own down),
-    // or by inbox.json's `tailnet` when an older build left it (then only a mapping to exactly its door_port is taken down).
     const record = inboxBlocksPurge || othersInbox ? null : readTailnetDoorRecord(state.dataDir);
     const legacy = inboxBlocksPurge || othersInbox || hasTailnetDoorRecord(state.dataDir) ? undefined : readInboxRegistry(state.dataDir)?.tailnet;
     const door = record?.published ? record : legacy?.door_port ? { https_port: legacy.https_port } : null;
     if (door) {
       if (request.dryRun) {
-        state.planned.push(`Take down the Plannotator Inbox's tailnet address (tailscale serve --https=${door.https_port})`);
+        state.planned.push(`Take down the Inbox's tailnet address (tailscale serve --https=${door.https_port})`);
       } else {
         const tailnet = takeDownInboxTailnet(state.dataDir);
-        if (tailnet === "removed") state.removed.push(`Took down the Plannotator Inbox's tailnet address (tailscale serve --https=${door.https_port})`);
-        // Tailscale not running ("later"): an uninstall cannot wait for it, so it says as for a failure.
+        if (tailnet === "removed") state.removed.push(`Took down the Inbox's tailnet address (tailscale serve --https=${door.https_port})`);
         if (tailnet === "failed" || tailnet === "later") state.warnings.push(`Could not check or remove the Inbox's tailnet address; run: tailscale serve --https=${door.https_port} off`);
       }
     }
-    // "Over your tailnet": the window's mapping a crashed Inbox left behind (a clean stop, including the stop above, takes its own down).
     const kept = inboxBlocksPurge || othersInbox ? undefined : readInboxRegistry(state.dataDir)?.tailscale;
     if (kept?.https_port && kept.proxy_port) {
       if (request.dryRun) {
-        state.planned.push(`Take down the Plannotator Inbox's tailnet address (tailscale serve --https=${kept.https_port})`);
+        state.planned.push(`Take down the Inbox's tailnet address (tailscale serve --https=${kept.https_port})`);
       } else {
         const result = takeDownInboxTailscale(state.dataDir);
-        if (result === "removed") state.removed.push(`Took down the Plannotator Inbox's tailnet address (tailscale serve --https=${kept.https_port})`);
+        if (result === "removed") state.removed.push(`Took down the Inbox's tailnet address (tailscale serve --https=${kept.https_port})`);
         if (result === "failed") state.warnings.push(`Could not check or remove the Inbox's tailnet address; run: tailscale serve --https=${kept.https_port} off`);
       }
     }
   }
 
-  // The opt-in T3 Code connection's workers run from the binary being removed
-  // and write into t3-code/: stop them (reviews stay open). Nothing to do for
-  // anyone who never connected T3.
-  if (request.dryRun) {
-    for (const worker of await runningT3Workers(state.dataDir)) {
-      state.planned.push(`Stop the T3 Code companion for thread ${worker.thread} (pid ${worker.pid})`);
+  // Stop T3 Code workers only in dedicated Asis data dirs (or when not shared with Plannotator).
+  if (!sharedDataDir) {
+    if (request.dryRun) {
+      for (const worker of await runningT3Workers(state.dataDir)) {
+        state.planned.push(`Stop the T3 Code companion for thread ${worker.thread} (pid ${worker.pid})`);
+      }
+    } else {
+      for (const worker of await stopT3Workers(state.dataDir)) {
+        if (worker.state === "stopped") state.removed.push(`Stopped the T3 Code companion for thread ${worker.entry.thread} (pid ${worker.entry.pid})`);
+        if (worker.state === "still_running") state.warnings.push(`The T3 Code companion for thread ${worker.entry.thread} (pid ${worker.entry.pid}) did not stop; quit it before deleting ${join(state.dataDir, "t3-code")}.`);
+      }
     }
-  } else {
-    for (const worker of await stopT3Workers(state.dataDir)) {
-      if (worker.state === "stopped") state.removed.push(`Stopped the T3 Code companion for thread ${worker.entry.thread} (pid ${worker.entry.pid})`);
-      if (worker.state === "still_running") state.warnings.push(`The T3 Code companion for thread ${worker.entry.thread} (pid ${worker.entry.pid}) did not stop; quit it before deleting ${join(state.dataDir, "t3-code")}.`);
+
+    const login = inboxLoginItem({ platform: environment.platform, home: environment.homeDir, argv: [], dataDir: state.dataDir, run: async ([command, ...args]) => ({ code: (await environment.runCommand(command!, args)).exitCode }) });
+    if (login.path && existsSync(login.path)) {
+      if (request.dryRun) state.planned.push(`Remove the Inbox's start at login (${login.path})`);
+      else {
+        await login.remove();
+        state.removed.push(`Removed the Inbox's start at login (${login.path})`);
+      }
     }
   }
 
-  // Routines' start at login (inbox-scheduled-login.ts): with the binary gone it would fail at every login.
-  const login = inboxLoginItem({ platform: environment.platform, home: environment.homeDir, argv: [], dataDir: state.dataDir, run: async ([command, ...args]) => ({ code: (await environment.runCommand(command!, args)).exitCode }) });
-  if (login.path && existsSync(login.path)) {
-    if (request.dryRun) state.planned.push(`Remove the Inbox's start at login (${login.path})`);
-    else {
-      await login.remove();
-      state.removed.push(`Removed the Inbox's start at login (${login.path})`);
-    }
-  }
-
-  const paths = resolveOwnedPaths(environment);
+  const paths = resolveOwnedPaths(environment, state.manifestState);
 
   await removeHostPlugins(request, environment, paths, state);
   removeHostConfigEntries(request, environment, paths, state);
-  // Plain uninstall too: with the binary gone, an agent's plannotator-inbox
-  // entry would fail to start at every launch.
-  await removeInboxAgentConnections(request, environment, paths.binaryPaths, state);
+  if (!sharedDataDir) {
+    await removeInboxAgentConnections(request, environment, paths.binaryPaths, state);
+  }
   removeInstalledFiles(request, environment, paths, state);
   if (dataDirSafetyIssue) {
     state.warnings.push(
       `Preserved managed runtime paths under ${state.dataDir}: ${dataDirSafetyIssue}.`,
     );
+  } else if (sharedDataDir) {
+    if (request.purge && pathExists(state.dataDir)) {
+      state.preserved.push(`${state.dataDir} (shared or Plannotator data directory)`);
+    }
   } else {
     const destructiveBoundaryIssue = getDataDirDestructiveBoundaryIssue(
       state.dataDir,
@@ -541,7 +613,7 @@ export async function runPlannotatorUninstall(
   if (!request.dryRun) {
     for (const [owner, filePath, allowRelocatedBinary] of [
       ["Claude Code", join(paths.claudeDir, "settings.json"), false],
-      ["Codex", join(paths.codexDir, "hooks.json"), true],
+      ["Codex", join(paths.codexDir, "hooks.json"), false],
       ["Gemini CLI", join(environment.homeDir, ".gemini", "settings.json"), false],
       ["Mistral Vibe", join(paths.vibeDir, "hooks.toml"), false],
     ] as const) {
@@ -549,28 +621,41 @@ export async function runPlannotatorUninstall(
         ? readVibeHooks(filePath, request, state)
         : readJsonRecord(
           owner, filePath, "remaining host hooks",
-          { manualCleanup: `Make ${filePath} a readable, writable strict JSON object and remove only hooks that invoke Plannotator; preserve unrelated settings.` },
+          { manualCleanup: `Make ${filePath} a readable, writable strict JSON object and remove only hooks that invoke asis; preserve unrelated settings.` },
           request, state,
         );
-      reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, allowRelocatedBinary, request, state);
+      reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, allowRelocatedBinary, request, state, [], new Set(), state.recordedHookCommands);
     }
   }
 
   if (state.errors.length === 0) {
     await removeBinaries(request, environment, paths, state);
   }
+  if (!request.dryRun && state.removedManifestKeys.size > 0) {
+    removeManifestEntries(state.ownershipDir, [...state.removedManifestKeys]);
+    if (state.errors.length === 0) {
+      unlinkManifestFileIfEmpty(state.ownershipDir);
+    }
+  }
   if (state.errors.length > 0) {
     const hasSpecificRetryWarning = state.warnings.some((warning) =>
-      warning.startsWith("The Plannotator CLI remains at "),
+      warning.startsWith("The Asis CLI remains at "),
     );
     if (!hasSpecificRetryWarning) {
       state.warnings.push(
-        "Preserved the Plannotator CLI and its Windows PATH entry so you can resolve the errors and retry uninstall.",
+        "Preserved the Asis CLI and its Windows PATH entry so you can resolve the errors and retry uninstall.",
       );
     }
   }
 
-  const { reported: _reported, ...result } = state;
+  const {
+    reported: _reported,
+    ownershipDir: _ownershipDir,
+    manifestState: _manifestState,
+    removedManifestKeys: _removedManifestKeys,
+    recordedHookCommands: _recordedHookCommands,
+    ...result
+  } = state;
   return {
     ...result,
     ok: state.errors.length === 0,
@@ -696,8 +781,8 @@ async function removeInboxAgentConnections(
 
 function formatUninstallRetryCommand(request: UninstallRequest): string {
   return request.purge
-    ? "plannotator uninstall --purge"
-    : "plannotator uninstall";
+    ? "asis uninstall --purge"
+    : "asis uninstall";
 }
 
 function reportHostCleanupFailure(
@@ -714,7 +799,7 @@ function reportHostCleanupFailure(
 
 /**
  * A config uninstall must read to finish, but cannot: it keeps the CLI, since
- * the file may run Plannotator. Said once per file, with what to do.
+ * the file may run Asis. Said once per file, with what to do.
  */
 function reportUnreadableConfig(
   owner: string,
@@ -725,11 +810,11 @@ function reportUnreadableConfig(
   if (state.reported.has(file)) return;
   state.reported.add(file);
   state.errors.push(
-    `Could not read ${owner}'s ${file}: ${reason}. Plannotator did not change it. To continue, fix that (or put back a working copy of the file), then run \`${formatUninstallRetryCommand(request)}\` again.`,
+    `Could not read ${owner}'s ${file}: ${reason}. Asis did not change it. To continue, fix that (or put back a working copy of the file), then run \`${formatUninstallRetryCommand(request)}\` again.`,
   );
 }
 
-/** Hooks that still run Plannotator but are not ones uninstall removes itself: one error per file, naming each. */
+/** Hooks that still run Asis but are not ones uninstall removes itself: one error per file, naming each. */
 function reportRemainingHookReferences(
   owner: string,
   config: unknown,
@@ -741,11 +826,12 @@ function reportRemainingHookReferences(
   state: MutableUninstallResult,
   projectedRemovals: readonly ManagedHookSpec[] = [],
   removedVibeIndices: ReadonlySet<number> = new Set(),
+  recordedCommands?: ReadonlySet<string>,
 ): void {
-  const fields = remainingHookReferences(config, binaryPaths, platform, allowRelocatedBinary, projectedRemovals, removedVibeIndices);
+  const fields = remainingHookReferences(config, binaryPaths, platform, allowRelocatedBinary, projectedRemovals, removedVibeIndices, recordedCommands);
   if (fields.length === 0) return;
   state.errors.push(
-    `${owner}'s ${filePath} still runs Plannotator at ${fields.join(", ")}. Plannotator removes only the hooks it installs exactly as it wrote them, so it did not change ${fields.length === 1 ? "this one" : "these"}. To continue, remove only ${fields.length === 1 ? "that hook" : "those hooks"} (keep the rest of the file), then run \`${formatUninstallRetryCommand(request)}\` again.`,
+    `${owner}'s ${filePath} still runs asis at ${fields.join(", ")}. Asis removes only the hooks it installs exactly as it wrote them, so it did not change ${fields.length === 1 ? "this one" : "these"}. To continue, remove only ${fields.length === 1 ? "that hook" : "those hooks"} (keep the rest of the file), then run \`${formatUninstallRetryCommand(request)}\` again.`,
   );
 }
 
@@ -772,7 +858,12 @@ function parseVibeHooks(filePath: string, content: string, request: UninstallReq
   }
 }
 
-function resolveOwnedPaths(environment: UninstallEnvironment) {
+function isAsisBinaryName(filePath: string): boolean {
+  const name = basename(filePath).toLowerCase();
+  return name === "asis" || name === "asis.exe";
+}
+
+function resolveOwnedPaths(environment: UninstallEnvironment, manifestState: ManifestReadResult) {
   const { homeDir, env } = environment;
   const claudeDir = env.CLAUDE_CONFIG_DIR || join(homeDir, ".claude");
   const codexDir = env.CODEX_HOME || join(homeDir, ".codex");
@@ -788,13 +879,20 @@ function resolveOwnedPaths(environment: UninstallEnvironment) {
   ]);
   const localAppData = env.LOCALAPPDATA || join(homeDir, "AppData", "Local");
   const unixInstallDir = join(homeDir, ".local", "bin");
-  const windowsInstallDir = join(localAppData, "plannotator");
+  const windowsInstallDir = join(localAppData, "asis");
+
+  const manifestBinaries = manifestState.status === "valid"
+    ? Object.values(manifestState.manifest.entries)
+        .filter((entry) => entry.kind === "binary" && isAsisBinaryName(entry.path))
+        .map((entry) => entry.path)
+    : [];
 
   const binaryPaths = uniquePaths([
-    join(unixInstallDir, "plannotator"),
-    join(unixInstallDir, "plannotator.exe"),
-    join(windowsInstallDir, "plannotator"),
-    join(windowsInstallDir, "plannotator.exe"),
+    join(unixInstallDir, "asis"),
+    join(unixInstallDir, "asis.exe"),
+    join(windowsInstallDir, "asis"),
+    join(windowsInstallDir, "asis.exe"),
+    ...manifestBinaries,
   ]);
 
   return {
@@ -811,141 +909,52 @@ function resolveOwnedPaths(environment: UninstallEnvironment) {
   };
 }
 
+/**
+ * Upstream plugins (`plannotator@plannotator`, `plannotator-copilot@plannotator`,
+ * `npm:@plannotator/pi-extension`, Qwen `plannotator`, VS Code `backnotprop.plannotator-webview`)
+ * belong to upstream Plannotator and are never removed by `asis uninstall`.
+ */
 async function removeHostPlugins(
-  request: UninstallRequest,
-  environment: UninstallEnvironment,
-  paths: ReturnType<typeof resolveOwnedPaths>,
-  state: MutableUninstallResult,
+  _request: UninstallRequest,
+  _environment: UninstallEnvironment,
+  _paths: ReturnType<typeof resolveOwnedPaths>,
+  _state: MutableUninstallResult,
 ): Promise<void> {
-  const pluginId = "plannotator@plannotator";
-  const actions: ReadonlyArray<{
-    label: string;
-    /** The host, as the person knows it. */
-    owner: string;
-    command: string;
-    args: readonly string[];
-    references: () => HostReferences;
-  }> = [
-    {
-      label: "Claude Code plugin plannotator@plannotator",
-      owner: "Claude Code",
-      command: "claude",
-      args: [
-        "plugin",
-        "uninstall",
-        "plannotator@plannotator",
-        "--scope",
-        "user",
-        ...(request.purge ? [] : ["--keep-data"]),
-        "--yes",
-      ],
-      references: () => pluginReferences(paths.claudeDir, pluginId),
-    },
-    {
-      // Copilot CLI keeps one install per user: nothing in another scope to leave.
-      label: "GitHub Copilot CLI plugin plannotator-copilot@plannotator",
-      owner: "GitHub Copilot CLI",
-      command: "copilot",
-      // Copilot CLI 1.0.68: `copilot plugin uninstall <name>` (`plugins remove … --plugin` is refused).
-      args: ["plugin", "uninstall", "plannotator-copilot@plannotator"],
-      references: () => {
-        const enabled = enabledPluginReferences(join(paths.copilotDir, "settings.json"), "plannotator-copilot@plannotator");
-        const installed = directoryReferences(join(paths.copilotDir, "installed-plugins", "plannotator"), "plannotator-copilot");
-        return { references: [...enabled.references, ...installed.references], otherScopes: [], unreadable: [...enabled.unreadable, ...installed.unreadable] };
-      },
-    },
-    {
-      label: "Droid plugin plannotator@plannotator",
-      owner: "Droid",
-      command: "droid",
-      args: [
-        "plugin",
-        "uninstall",
-        "plannotator@plannotator",
-        "--scope",
-        "user",
-      ],
-      references: () => pluginReferences(paths.factoryDir, pluginId),
-    },
-    {
-      label: "Pi extension npm:@plannotator/pi-extension",
-      owner: "Pi",
-      command: "pi",
-      args: ["remove", "npm:@plannotator/pi-extension"],
-      references: () => {
-        const filePath = join(environment.env.PI_CODING_AGENT_DIR || join(environment.homeDir, ".pi", "agent"), "settings.json");
-        return piPackageReferences(filePath);
-      },
-    },
-    {
-      // The installers add it with `qwen extensions install`; Qwen's own
-      // command removes it from its extension store.
-      label: "Qwen Code extension plannotator",
-      owner: "Qwen Code",
-      command: "qwen",
-      args: ["extensions", "uninstall", "plannotator"],
-      references: () => {
-        const folder = join(paths.qwenDir, "extensions", "plannotator");
-        return { references: existsSync(join(folder, "qwen-extension.json")) ? [folder] : [], otherScopes: [], unreadable: [] };
-      },
-    },
-    {
-      label: "VS Code extension backnotprop.plannotator-webview",
-      owner: "VS Code",
-      command: "code",
-      args: ["--uninstall-extension", "backnotprop.plannotator-webview"],
-      references: () => vscodeReferences(join(environment.homeDir, ".vscode", "extensions")),
-    },
-  ];
+  // No-op for upstream plugins; Asis does not install or own Plannotator's host plugins.
+}
 
-  const retry = formatUninstallRetryCommand(request);
-  for (const action of actions) {
-    const scan = action.references();
-    if (scan.unreadable.length > 0) {
-      for (const unreadable of scan.unreadable) reportUnreadableConfig(action.owner, unreadable, request, state);
-      continue;
-    }
-    // `--scope user` leaves a project's install: named, never waited for (every retry would stop on it).
-    for (const other of scan.otherScopes) {
-      const where = other.project ? ` for ${other.project}` : "";
-      const how = other.project && (other.scope === "project" || other.scope === "local")
-        ? `; to remove it, run \`${action.command} plugin uninstall ${pluginId} --scope ${other.scope}\` in ${other.project}`
-        : "";
-      state.warnings.push(`Skipped: ${action.label} installed in ${other.scope} scope${where} (${other.field}), which uninstall leaves. Its hooks need the plannotator command${how}.`);
-    }
-    const references = scan.references;
-    if (references.length === 0) continue;
-    const executable = environment.which(action.command);
-    const manualCommand = [action.command, ...action.args].join(" ");
-    const byHand = (entries: readonly string[]) => `remove only these Plannotator entries by hand: ${entries.join("; ")}. Keep everything else, then run \`${retry}\` again.`;
-    if (!executable) {
-      state.errors.push(
-        `${action.label} was detected but ${action.command} is unavailable; it was not removed. Manual cleanup: restore ${action.command} on PATH and run \`${manualCommand}\`. After it succeeds, rerun \`${retry}\`. If ${action.owner} was uninstalled for good, ${byHand(references)}`,
-      );
-      continue;
-    }
-
-    if (request.dryRun) {
-      state.planned.push(action.label);
-      continue;
-    }
-    const result = await environment.runCommand(executable, action.args);
-    if (result.exitCode === 0) {
-      // Only what that command removes counts: another scope's install was named above.
-      const remaining = action.references();
-      for (const unreadable of remaining.unreadable) reportUnreadableConfig(action.owner, unreadable, request, state);
-      if (remaining.unreadable.length > 0) continue;
-      if (remaining.references.length > 0) {
-        state.errors.push(`${action.label} is still there after \`${manualCommand}\` reported success. To continue, ${byHand(remaining.references)}`);
-      } else {
-        state.removed.push(action.label);
-      }
-    } else {
-      state.errors.push(
-        `${action.label} was not removed automatically (${result.timedOut ? "command timed out" : `exit ${result.exitCode}`}). Manual cleanup: run \`${manualCommand}\` directly and resolve the host error until it succeeds. Then rerun \`${retry}\`. If ${action.command} keeps refusing because ${action.owner} no longer has it installed, ${action.command === "claude" ? `run \`claude plugin disable ${pluginId} --scope user\` to turn off its settings key, or ` : ""}${byHand(references)}`,
-      );
-    }
+function removeOwnedPath(
+  targetPath: string,
+  expectedKind: OwnershipKind,
+  allowUnrecordedRegular: boolean,
+  request: UninstallRequest,
+  state: MutableUninstallResult,
+  recovery?: HostCleanupRecovery,
+  entryKey?: string,
+): boolean {
+  const verification = verifyTargetForUninstall(
+    targetPath,
+    entryKey,
+    expectedKind,
+    state.manifestState,
+    { allowUnrecordedRegular },
+  );
+  if (verification.decision === "missing") return false;
+  if (verification.decision === "preserve") {
+    state.preserved.push(`${targetPath} (${verification.reason})`);
+    return false;
   }
+  removePath(targetPath, request, state, recovery);
+  if (!request.dryRun && verification.entry && !state.reported.has(targetPath)) {
+    state.removedManifestKeys.add(verification.entry.key);
+  }
+  return true;
+}
+
+function manifestEntryForPath(manifestState: ManifestReadResult, targetPath: string) {
+  if (manifestState.status !== "valid") return undefined;
+  const resolved = resolve(targetPath);
+  return Object.values(manifestState.manifest.entries).find((entry) => resolve(entry.path) === resolved);
 }
 
 function removeHostConfigEntries(
@@ -954,8 +963,9 @@ function removeHostConfigEntries(
   paths: ReturnType<typeof resolveOwnedPaths>,
   state: MutableUninstallResult,
 ): void {
+  const claudeSettingsPath = join(paths.claudeDir, "settings.json");
   cleanupHooksJson(
-    join(paths.claudeDir, "settings.json"),
+    claudeSettingsPath,
     [
       { event: "PermissionRequest", matcher: "ExitPlanMode", suffix: "" },
       { event: "PreToolUse", matcher: "EnterPlanMode", suffix: "improve-context" },
@@ -969,31 +979,46 @@ function removeHostConfigEntries(
       owner: "Claude Code",
     },
     "managed Claude Code hooks",
-    `Make ${join(paths.claudeDir, "settings.json")} a readable, writable strict JSON object. Remove only Plannotator command hooks from hooks.PermissionRequest entries whose matcher is "ExitPlanMode", hooks.PreToolUse entries whose matcher is "EnterPlanMode", and Plannotator t3-hook commands in Bash entries, then save the file.`,
+    `Make ${claudeSettingsPath} a readable, writable strict JSON object. Remove only Asis command hooks from hooks.PermissionRequest entries whose matcher is "ExitPlanMode", hooks.PreToolUse entries whose matcher is "EnterPlanMode", and Asis t3-hook commands in Bash entries, then save the file.`,
     request,
     state,
   );
-  // The backup `t3-hook install` (install.sh --with-t3) made before its first
-  // change to settings.json. The name is Plannotator's own; nothing else writes it.
-  removePath(join(paths.claudeDir, `settings.json${T3_SETTINGS_BACKUP_SUFFIX}`), request, state);
+  removeOwnedPath(
+    join(paths.claudeDir, `settings.json${ASIS_T3_SETTINGS_BACKUP_SUFFIX}`),
+    "backup",
+    state.manifestState.status === "missing",
+    request,
+    state,
+  );
 
-  cleanupHooksJson(
-    join(paths.codexDir, "hooks.json"),
+  const codexHooksPath = join(paths.codexDir, "hooks.json");
+  const codexHooksEntry = manifestEntryForPath(state.manifestState, codexHooksPath);
+  const canDeleteEmptyCodexHooks =
+    codexHooksEntry?.origin === "created" &&
+    verifyTargetForUninstall(codexHooksPath, codexHooksEntry.key, "hook-file", state.manifestState).decision === "remove";
+  const codexHooksChanged = cleanupHooksJson(
+    codexHooksPath,
     [{ event: "Stop", suffix: "" }],
     paths.binaryPaths,
     environment.platform,
     {
-      allowRelocatedBinary: true,
-      removeFileWhenEmpty: true,
+      allowRelocatedBinary: false,
+      removeFileWhenEmpty: canDeleteEmptyCodexHooks,
       owner: "Codex",
     },
     "managed Codex Stop hook",
-    `Make ${join(paths.codexDir, "hooks.json")} a readable, writable strict JSON object. Remove only Plannotator command hooks from hooks.Stop entries, then save the file; delete it only if no other settings remain.`,
+    `Make ${codexHooksPath} a readable, writable strict JSON object. Remove only Asis command hooks from hooks.Stop entries, then save the file; preserve Plannotator and third-party hooks.`,
     request,
     state,
   );
+  if (!request.dryRun && codexHooksChanged && codexHooksEntry && !state.reported.has(codexHooksPath)) {
+    state.removedManifestKeys.add(codexHooksEntry.key);
+  }
   cleanupCodexConfig(
     join(paths.codexDir, "config.toml"),
+    codexHooksPath,
+    paths.binaryPaths,
+    environment.platform,
     request,
     state,
   );
@@ -1025,186 +1050,80 @@ function removeInstalledFiles(
   paths: ReturnType<typeof resolveOwnedPaths>,
   state: MutableUninstallResult,
 ): void {
+  const allowMissingManifestRegular = state.manifestState.status === "missing";
+  const visited = new Set<string>();
+  const removeKnown = (targetPath: string, kind: OwnershipKind, recovery?: HostCleanupRecovery) => {
+    const resolved = resolve(targetPath);
+    if (visited.has(resolved)) return;
+    visited.add(resolved);
+    removeOwnedPath(targetPath, kind, allowMissingManifestRegular, request, state, recovery);
+  };
+
   for (const skill of [...CORE_SKILLS, INBOX_SKILL, ...KNOWLEDGE_SKILLS]) {
-    removePath(
-      join(paths.claudeDir, "skills", skill),
-      request,
-      state,
-    );
-    removePath(
-      join(environment.homeDir, ".agents", "skills", skill),
-      request,
-      state,
-    );
-  }
-
-  for (const skill of STALE_SHARED_SKILLS) {
-    removePath(join(paths.claudeDir, "skills", skill), request, state);
-    removePath(
-      join(environment.homeDir, ".agents", "skills", skill),
-      request,
-      state,
-    );
-  }
-
-  cleanupStaleSkillLayout(
-    join(paths.claudeDir, "skills", "core"),
-    [...CORE_SKILLS, ...KNOWLEDGE_SKILLS],
-    request,
-    state,
-  );
-  cleanupStaleSkillLayout(
-    join(paths.claudeDir, "skills", "extra"),
-    EXTRA_SKILLS,
-    request,
-    state,
-  );
-
-  for (const skill of STALE_CODEX_SKILLS) {
-    removePath(join(paths.codexDir, "skills", skill), request, state);
+    removeKnown(join(paths.claudeDir, "skills", skill), "skill");
+    removeKnown(join(environment.homeDir, ".agents", "skills", skill), "skill");
   }
 
   for (const skill of KIRO_SKILLS) {
-    removePath(
-      join(environment.homeDir, ".kiro", "skills", skill),
-      request,
-      state,
-    );
+    removeKnown(join(environment.homeDir, ".kiro", "skills", skill), "skill");
   }
 
   for (const skill of VIBE_SKILLS) {
-    removePath(
-      join(paths.vibeDir, "skills", skill),
-      request,
-      state,
-    );
+    removeKnown(join(paths.vibeDir, "skills", skill), "skill");
   }
 
   for (const skill of QWEN_SKILLS) {
-    removePath(join(paths.qwenDir, "skills", skill), request, state);
+    removeKnown(join(paths.qwenDir, "skills", skill), "skill");
   }
 
-  for (const command of LEGACY_COMMAND_NAMES) {
-    removePath(
-      join(paths.claudeDir, "commands", `${command}.md`),
-      request,
-      state,
-    );
+  for (const command of LEGACY_OPENCODE_COMMANDS) {
     for (const configDir of paths.configDirs) {
-      removePath(
-        join(configDir, "opencode", "commands", `${command}.md`),
-        request,
-        state,
-      );
+      removeKnown(join(configDir, "opencode", "commands", `${command}.md`), "command");
     }
   }
-  // The /plannotator-inbox OpenCode stub the installer writes (never a Claude command).
-  for (const configDir of paths.configDirs) {
-    removePath(join(configDir, "opencode", "commands", `${INBOX_SKILL}.md`), request, state);
-  }
 
-  // @plannotator/opencode's postinstall writes the knowledge skill here so
-  // OpenCode's `{skill,skills}/**/SKILL.md` scan under its config dir finds it.
-  // Skills only — the sibling commands/ sweep above is driven by
-  // LEGACY_COMMAND_NAMES precisely so a user's own commands/plannotator.md
-  // stays out of scope.
   for (const skill of KNOWLEDGE_SKILLS) {
     for (const configDir of paths.configDirs) {
-      removePath(
-        join(configDir, "opencode", "skills", skill),
-        request,
-        state,
-      );
+      removeKnown(join(configDir, "opencode", "skills", skill), "skill");
     }
   }
 
   for (const command of [
-    "plannotator-review",
-    "plannotator-annotate",
-    "plannotator-last",
+    "asis-review",
+    "asis-annotate",
+    "asis-last",
     INBOX_SKILL,
   ]) {
-    removePath(
-      join(environment.homeDir, ".gemini", "commands", `${command}.toml`),
-      request,
-      state,
-    );
+    removeKnown(join(environment.homeDir, ".gemini", "commands", `${command}.toml`), "command");
   }
 
-  removePath(
-    join(environment.homeDir, ".gemini", "policies", "plannotator.toml"),
-    request,
-    state,
-  );
+  removeKnown(join(environment.homeDir, ".gemini", "policies", "asis.toml"), "hook-file");
 
-  cleanupRecognizableKiroAgent(
-    join(environment.homeDir, ".kiro", "agents", "plannotator.json"),
-    request,
-    state,
-  );
+  const kiroAgentPath = join(environment.homeDir, ".kiro", "agents", "asis.json");
+  visited.add(resolve(kiroAgentPath));
+  cleanupRecognizableKiroAgent(kiroAgentPath, request, state);
+
   for (const configDir of paths.configDirs) {
-    cleanupRecognizableAmpPlugin(
-      join(configDir, "amp", "plugins", "plannotator.ts"),
-      request,
-      state,
-    );
+    const ampPluginPath = join(configDir, "amp", "plugins", "asis.ts");
+    visited.add(resolve(ampPluginPath));
+    cleanupRecognizableAmpPlugin(ampPluginPath, request, state);
   }
 
-  for (const cachePath of [
-    join(
-      paths.xdgCacheDir,
-      "opencode",
-      "node_modules",
-      "@plannotator",
-      "opencode",
-    ),
-    join(
-      paths.xdgCacheDir,
-      "opencode",
-      "packages",
-      "@plannotator",
-      "opencode",
-    ),
-    join(
-      environment.homeDir,
-      ".cache",
-      "opencode",
-      "node_modules",
-      "@plannotator",
-      "opencode",
-    ),
-    join(
-      environment.homeDir,
-      ".cache",
-      "opencode",
-      "packages",
-      "@plannotator",
-      "opencode",
-    ),
-  ]) {
-    removePath(cachePath, request, state);
+  // Also remove any extra Asis skills/commands/agents/backups recorded in the manifest
+  // (e.g. extra skills like asis-setup-goal or relocated installs) that were not in the static list.
+  if (state.manifestState.status === "valid") {
+    for (const entry of Object.values(state.manifestState.manifest.entries)) {
+      if (entry.kind === "binary" || entry.kind === "shared-config") continue;
+      if (entry.origin === "shared") continue;
+      if (visited.has(resolve(entry.path))) continue;
+      if (resolve(entry.path) === resolve(join(paths.codexDir, "config.toml"))) continue;
+      if (resolve(entry.path) === resolve(join(paths.codexDir, "hooks.json"))) continue;
+      if (resolve(entry.path) === resolve(join(environment.homeDir, ".gemini", "settings.json"))) continue;
+      if (resolve(entry.path) === resolve(join(paths.vibeDir, "hooks.toml"))) continue;
+      visited.add(resolve(entry.path));
+      removeOwnedPath(entry.path, entry.kind, false, request, state, undefined, entry.key);
+    }
   }
-
-  // OpenCode 2 caches npm plugins at <cache>/opencode/npm/<name>@<spec>/
-  // (packages/util/src/npm.ts), i.e. npm/@plannotator/opencode@latest.
-  for (const cacheRoot of uniquePaths([
-    paths.xdgCacheDir,
-    join(environment.homeDir, ".cache"),
-  ])) {
-    cleanupDirectoryEntriesWithPrefix(
-      join(cacheRoot, "opencode", "npm", "@plannotator"),
-      "opencode",
-      request,
-      state,
-    );
-  }
-
-  cleanupDirectoryEntriesWithPrefix(
-    join(environment.homeDir, ".bun", "install", "cache", "@plannotator"),
-    "opencode",
-    request,
-    state,
-  );
 }
 
 function removeInstallerData(
@@ -1358,7 +1277,7 @@ async function removeWindowsPathEntry(
       `Removed ${paths.windowsInstallDir} from the Windows user PATH but could not capture the original PATH for safe rollback.`,
     );
     state.warnings.push(
-      `The Plannotator CLI remains at ${environment.execPath}, but its Windows PATH entry was removed without a usable backup. Run that full path to retry, then restore PATH manually if needed.`,
+      `The Asis CLI remains at ${environment.execPath}, but its Windows PATH entry was removed without a usable backup. Run that full path to retry, then restore PATH manually if needed.`,
     );
   } else if (result.exitCode !== 3) {
     state.errors.push(
@@ -1383,15 +1302,33 @@ async function removeBinaries(
   paths: ReturnType<typeof resolveOwnedPaths>,
   state: MutableUninstallResult,
 ): Promise<void> {
-  const existingBinaryPaths = paths.binaryPaths.filter(pathExists);
-  const currentBinary = existingBinaryPaths.find((binaryPath) =>
+  const verifiableBinaries: string[] = [];
+  for (const binaryPath of paths.binaryPaths) {
+    if (!pathExists(binaryPath)) continue;
+    const verification = verifyTargetForUninstall(
+      binaryPath,
+      undefined,
+      "binary",
+      state.manifestState,
+      { allowUnrecordedRegular: true },
+    );
+    if (verification.decision === "preserve") {
+      state.preserved.push(`${binaryPath} (${verification.reason})`);
+      continue;
+    }
+    if (verification.decision === "remove") {
+      verifiableBinaries.push(binaryPath);
+    }
+  }
+
+  const currentBinary = verifiableBinaries.find((binaryPath) =>
     pathsReferToSameEntry(
       binaryPath,
       environment.execPath,
       environment.platform,
     ),
   );
-  const inactiveBinaries = existingBinaryPaths.filter(
+  const inactiveBinaries = verifiableBinaries.filter(
     (binaryPath) => binaryPath !== currentBinary,
   );
 
@@ -1402,6 +1339,8 @@ async function removeBinaries(
     }
     removePath(binaryPath, request, state);
     if (state.errors.length > 0) return;
+    const entry = manifestEntryForPath(state.manifestState, binaryPath);
+    if (entry && !state.reported.has(binaryPath)) state.removedManifestKeys.add(entry.key);
   }
 
   const originalWindowsPath = await removeWindowsPathEntry(
@@ -1430,6 +1369,8 @@ async function removeBinaries(
     );
     if (scheduled) {
       state.removed.push(`${currentBinary} (scheduled after exit)`);
+      const entry = manifestEntryForPath(state.manifestState, currentBinary);
+      if (entry) state.removedManifestKeys.add(entry.key);
     } else {
       state.errors.push(
         `Could not schedule removal of the running executable ${currentBinary}.`,
@@ -1447,6 +1388,8 @@ async function removeBinaries(
   }
 
   removePath(currentBinary, request, state);
+  const currentEntry = manifestEntryForPath(state.manifestState, currentBinary);
+  if (currentEntry && !state.reported.has(currentBinary)) state.removedManifestKeys.add(currentEntry.key);
 }
 
 async function restoreWindowsPathEntry(
@@ -1476,7 +1419,7 @@ async function restoreWindowsPathEntry(
       `Could not restore ${paths.windowsInstallDir} to the Windows user PATH after self-delete scheduling failed (${result.timedOut ? "command timed out" : `exit ${result.exitCode}`}).`,
     );
     state.warnings.push(
-      `The Plannotator CLI remains at ${environment.execPath}, but its Windows PATH entry could not be restored. Run that full path to retry, then restore PATH manually if needed.`,
+      `The Asis CLI remains at ${environment.execPath}, but its Windows PATH entry could not be restored. Run that full path to retry, then restore PATH manually if needed.`,
     );
     return;
   }
@@ -1502,7 +1445,7 @@ function cleanupHooksJson(
   manualCleanup: string,
   request: UninstallRequest,
   state: MutableUninstallResult,
-): void {
+): boolean {
   const recovery = { manualCleanup };
   const parsed = readJsonRecord(
     policy.owner,
@@ -1512,11 +1455,25 @@ function cleanupHooksJson(
     request,
     state,
   );
-  if (!parsed) return;
-  if (request.dryRun) reportRemainingHookReferences(policy.owner, parsed, filePath, binaryPaths, platform, policy.allowRelocatedBinary, request, state, specs);
+  if (!parsed) return false;
+  if (request.dryRun) {
+    reportRemainingHookReferences(
+      policy.owner,
+      parsed,
+      filePath,
+      binaryPaths,
+      platform,
+      policy.allowRelocatedBinary,
+      request,
+      state,
+      specs,
+      new Set(),
+      state.recordedHookCommands,
+    );
+  }
 
   const hooks = asRecord(parsed.hooks);
-  if (!hooks) return;
+  if (!hooks) return false;
 
   let changed = false;
   for (const spec of specs) {
@@ -1549,6 +1506,7 @@ function cleanupHooksJson(
             spec.suffix,
             platform,
             policy.allowRelocatedBinary,
+            state.recordedHookCommands,
           ),
       );
       if (nextHooks.length === hookEntries.length) {
@@ -1570,38 +1528,92 @@ function cleanupHooksJson(
   }
 
   if (!changed) {
-    return;
+    return false;
   }
   if (Object.keys(hooks).length === 0) delete parsed.hooks;
   else parsed.hooks = hooks;
 
   if (request.dryRun) {
     state.planned.push(`${label} in ${filePath}`);
-    return;
+    return true;
   }
 
   if (policy.removeFileWhenEmpty && Object.keys(parsed).length === 0) {
     removePath(filePath, request, state, recovery);
-    return;
+    return true;
   }
 
   writeJson(filePath, parsed, label, recovery, request, state);
+  return true;
+}
+
+function hasAnyHooksInJson(filePath: string): boolean {
+  if (!existsSync(filePath)) return false;
+  try {
+    const parsed = asRecord(JSON.parse(readFileSync(filePath, "utf8")) as unknown);
+    const hooks = parsed ? asRecord(parsed.hooks) : null;
+    if (!hooks) return false;
+    return Object.values(hooks).some((entries) => Array.isArray(entries) && entries.length > 0);
+  } catch {
+    // If hooks.json cannot be parsed, conservatively treat it as having hooks so config.toml stays intact.
+    return true;
+  }
 }
 
 function cleanupCodexConfig(
   filePath: string,
+  codexHooksPath: string,
+  binaryPaths: readonly string[],
+  platform: NodeJS.Platform,
   request: UninstallRequest,
   state: MutableUninstallResult,
 ): void {
   if (!existsSync(filePath)) return;
   const recovery = {
-    manualCleanup: `Make ${filePath} readable and writable. If its only nonblank lines are [features] and hooks = true, delete the file; otherwise leave its custom content in place.`,
+    manualCleanup: `Make ${filePath} readable and writable. If it was created solely by Asis and no Codex hooks remain, delete the file; otherwise leave its custom content in place.`,
   };
+
+  const entry = manifestEntryForPath(state.manifestState, filePath);
+
+  // Never delete config.toml if Plannotator or third-party hooks still exist in hooks.json
+  if (hasAnyHooksInJson(codexHooksPath)) {
+    // In dryRun, hooks.json was not mutated on disk yet; check whether hooks remain AFTER removing Asis hooks.
+    if (!request.dryRun) {
+      if (entry) state.removedManifestKeys.add(entry.key);
+      state.preserved.push(`${filePath} (Codex hooks still present in ${codexHooksPath})`);
+      return;
+    }
+    try {
+      const parsed = asRecord(JSON.parse(readFileSync(codexHooksPath, "utf8")) as unknown);
+      const hooks = parsed ? asRecord(parsed.hooks) : null;
+      const stopEntries = hooks && Array.isArray(hooks.Stop) ? hooks.Stop : [];
+      const nonAsisHooksRemain = hooks
+        ? Object.entries(hooks).some(([event, entries]) => {
+            if (!Array.isArray(entries) || entries.length === 0) return false;
+            if (event !== "Stop") return true;
+            return entries.some((entry) => {
+              const rec = asRecord(entry);
+              const list = rec && Array.isArray(rec.hooks) ? rec.hooks : [];
+              return list.some(
+                (hook) => !isManagedHook(hook, binaryPaths, "", platform, false, state.recordedHookCommands),
+              );
+            });
+          })
+        : false;
+      if (nonAsisHooksRemain || stopEntries.length === 0 && hooks && Object.keys(hooks).length > 0) {
+        state.preserved.push(`${filePath} (Codex hooks remain in ${codexHooksPath})`);
+        return;
+      }
+    } catch {
+      state.preserved.push(`${filePath} (Codex hooks file could not be verified)`);
+      return;
+    }
+  }
+
   let content: string;
   try {
     content = readFileSync(filePath, "utf8");
   } catch (error) {
-    // The Inbox check reads this file too: said once.
     reportUnreadableConfig("Codex", { file: filePath, reason: describeFsError(error) }, request, state);
     return;
   }
@@ -1609,28 +1621,33 @@ function cleanupCodexConfig(
   const meaningfulLines = content
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
   const isInstallerTemplate =
     meaningfulLines.length === 2 &&
     meaningfulLines[0] === "[features]" &&
     /^hooks\s*=\s*true$/.test(meaningfulLines[1]);
 
-  if (!isInstallerTemplate) return;
-  removePath(filePath, request, state, recovery);
+  if (!isInstallerTemplate) {
+    if (!request.dryRun && entry) state.removedManifestKeys.add(entry.key);
+    return;
+  }
+
+  // Without a valid manifest proving Asis created config.toml from scratch with matching sha256,
+  // config.toml is ambiguous (could belong to Plannotator or user) and MUST be preserved.
+  if (!entry || entry.origin !== "created") {
+    if (!request.dryRun && entry) state.removedManifestKeys.add(entry.key);
+    state.preserved.push(`${filePath} (not exclusively created by Asis)`);
+    return;
+  }
+  removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key);
 }
 
-const VIBE_MANAGED_START = "# >>> plannotator-managed-vibe-hooks";
-const VIBE_MANAGED_END = "# <<< plannotator-managed-vibe-hooks";
+const VIBE_MANAGED_START = "# >>> asis-managed-vibe-hooks";
+const VIBE_MANAGED_END = "# <<< asis-managed-vibe-hooks";
 
 /**
- * Strip the installer's managed hook block from $VIBE_HOME/hooks.toml.
- *
- * The block is delimited by the plannotator-managed-vibe-hooks markers; only
- * lines between them (markers included) are ours, so everything else stays.
- * When nothing recognizable remains, the file is deleted; when a managed
- * start marker exists with no end marker, the whole tail from the marker is
- * treated as ours (the installer always writes both markers, so this is
- * corrupt-input handling) and the file is kept only if content survives.
+ * Strip Asis's managed hook block from $VIBE_HOME/hooks.toml.
+ * Leaves Plannotator and user hooks untouched.
  */
 function cleanupVibeHooks(
   filePath: string,
@@ -1640,7 +1657,7 @@ function cleanupVibeHooks(
   state: MutableUninstallResult,
 ): void {
   const recovery = {
-    manualCleanup: `Make ${filePath} readable and writable. Remove the lines between and including the "${VIBE_MANAGED_START}" and "${VIBE_MANAGED_END}" markers; keep every other hook. Delete the file only if nothing remains.`,
+    manualCleanup: `Make ${filePath} readable and writable. Remove the lines between and including the "${VIBE_MANAGED_START}" and "${VIBE_MANAGED_END}" markers; keep every other hook.`,
   };
   let content: string;
   try {
@@ -1676,21 +1693,21 @@ function cleanupVibeHooks(
     nextLines.push(line);
   }
 
-  // Parsed before anything is written: a file it cannot read as TOML is left exactly as it was.
   const original = parseVibeHooks(filePath, content, request, state);
   if (state.reported.has(filePath)) return;
   if (request.dryRun) {
-    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
+    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices, state.recordedHookCommands);
   }
   if (!sawStart) return;
 
+  const entry = manifestEntryForPath(state.manifestState, filePath);
   const remaining = nextLines.filter((line) => line.trim().length > 0);
-  if (remaining.length === 0) {
-    removePath(filePath, request, state, recovery);
+  if (remaining.length === 0 && entry?.origin === "created") {
+    removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key);
     return;
   }
 
-  const label = "Plannotator Vibe plan-review hook";
+  const label = "Asis Vibe plan-review hook";
   if (request.dryRun) {
     state.planned.push(`${label} in ${filePath}`);
     return;
@@ -1704,6 +1721,7 @@ function cleanupVibeHooks(
       "utf8",
     );
     state.removed.push(`${label} in ${filePath}`);
+    if (entry) state.removedManifestKeys.add(entry.key);
   } catch (error) {
     state.reported.add(filePath);
     reportHostCleanupFailure(
@@ -1724,7 +1742,7 @@ function cleanupGeminiSettings(
   state: MutableUninstallResult,
 ): void {
   const recovery = {
-    manualCleanup: `Make ${filePath} a readable, writable strict JSON object. Remove only Plannotator command hooks from hooks.BeforeTool entries whose matcher is "exit_plan_mode", then save the file.`,
+    manualCleanup: `Make ${filePath} a readable, writable strict JSON object. Remove only Asis command hooks from hooks.BeforeTool entries whose matcher is "exit_plan_mode", then save the file.`,
   };
   const parsed = readJsonRecord(
     "Gemini CLI",
@@ -1735,12 +1753,15 @@ function cleanupGeminiSettings(
     state,
   );
   if (!parsed) return;
-  if (request.dryRun) reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state,
-    [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }]);
+  if (request.dryRun) {
+    reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state,
+      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set(), state.recordedHookCommands);
+  }
   const wasInstallerTemplate = isGeminiInstallerTemplate(
     parsed,
     binaryPaths,
     platform,
+    state.recordedHookCommands,
   );
 
   const hooks = asRecord(parsed.hooks);
@@ -1763,7 +1784,7 @@ function cleanupGeminiSettings(
     }
 
     const nextHooks = entry.hooks.filter(
-      (hook) => !isManagedHook(hook, binaryPaths, "", platform),
+      (hook) => !isManagedHook(hook, binaryPaths, "", platform, false, state.recordedHookCommands),
     );
     if (nextHooks.length === entry.hooks.length) {
       nextEntries.push(value);
@@ -1789,9 +1810,11 @@ function cleanupGeminiSettings(
     return;
   }
 
-  if (wasInstallerTemplate) {
-    removePath(filePath, request, state, recovery);
-    return;
+  const entry = manifestEntryForPath(state.manifestState, filePath);
+  if (wasInstallerTemplate && entry?.origin === "created") {
+    if (removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key)) {
+      return;
+    }
   }
 
   writeJson(
@@ -1802,6 +1825,7 @@ function cleanupGeminiSettings(
     request,
     state,
   );
+  if (entry && !state.reported.has(filePath)) state.removedManifestKeys.add(entry.key);
 }
 
 function cleanupOpenCodeConfig(
@@ -1811,7 +1835,7 @@ function cleanupOpenCodeConfig(
 ): void {
   if (!existsSync(filePath)) return;
   const recovery = {
-    manualCleanup: `Make ${filePath} readable, writable, and valid JSON or JSONC. Remove every plugin array entry for @plannotator/opencode, including versioned entries and tuple entries, then save the file.`,
+    manualCleanup: `Make ${filePath} readable, writable, and valid JSON or JSONC. Remove only @asis/opencode plugin array entries, then save the file.`,
   };
 
   let content: string;
@@ -1829,28 +1853,31 @@ function cleanupOpenCodeConfig(
   });
   const parsed = asRecord(parsedValue);
   if (parseErrors.length > 0 || !parsed) {
-    reportMalformedSharedConfig(
-      filePath,
-      "it is not valid JSON or JSONC",
-      "@plannotator/opencode plugin entries",
-      recovery,
-      request,
-      state,
-    );
+    // Only fail if the file actually mentions @asis/opencode; never block on unrelated config when Asis isn't there.
+    if (content.includes("@asis/opencode")) {
+      reportMalformedSharedConfig(
+        filePath,
+        "it is not valid JSON or JSONC",
+        "@asis/opencode plugin entries",
+        recovery,
+        request,
+        state,
+      );
+    }
     return;
   }
   if (!Array.isArray(parsed.plugin)) return;
 
   const matchingIndexes = parsed.plugin
     .map((entry, index) =>
-      isPlannotatorOpenCodePlugin(entry) ? index : -1,
+      isAsisOpenCodePlugin(entry) ? index : -1,
     )
     .filter((index) => index >= 0)
     .reverse();
   if (matchingIndexes.length === 0) return;
 
   if (request.dryRun) {
-    state.planned.push(`@plannotator/opencode entry in ${filePath}`);
+    state.planned.push(`@asis/opencode entry in ${filePath}`);
     return;
   }
 
@@ -1861,7 +1888,7 @@ function cleanupOpenCodeConfig(
   writeTextUpdate(
     filePath,
     updated,
-    "@plannotator/opencode entry",
+    "@asis/opencode entry",
     recovery,
     request,
     state,
@@ -1934,12 +1961,12 @@ function cleanupRecognizableKiroAgent(
   state: MutableUninstallResult,
 ): void {
   const recovery = {
-    manualCleanup: `Make ${filePath} a readable, writable strict JSON object without changing its intent. If it is the installer-provided Plannotator Kiro agent, delete it; otherwise keep the repaired custom agent at that path.`,
+    manualCleanup: `Make ${filePath} a readable, writable strict JSON object without changing its intent. If it is the installer-provided Asis Kiro agent, delete it; otherwise keep the repaired custom agent at that path.`,
   };
   const parsed = readJsonRecord(
     "Kiro",
     filePath,
-    "the Plannotator Kiro agent",
+    "the Asis Kiro agent",
     recovery,
     request,
     state,
@@ -1950,12 +1977,12 @@ function cleanupRecognizableKiroAgent(
   const description =
     typeof parsed.description === "string" ? parsed.description : "";
   const recognizable =
-    parsed.name === "plannotator" &&
-    description.includes("Kiro custom agent wiring for Plannotator") &&
-    prompt.includes("Each skill runs a `plannotator` shell command");
+    parsed.name === "asis" &&
+    description.includes("Kiro custom agent wiring for Asis") &&
+    prompt.includes("Each skill runs an `asis` shell command");
 
   if (recognizable) {
-    removePath(filePath, request, state, recovery);
+    removeOwnedPath(filePath, "agent", state.manifestState.status === "missing", request, state, recovery);
   } else {
     state.preserved.push(`${filePath} (custom or unrecognized Kiro agent)`);
   }
@@ -1968,7 +1995,7 @@ function cleanupRecognizableAmpPlugin(
 ): void {
   if (!existsSync(filePath)) return;
   const recovery = {
-    manualCleanup: `Make ${filePath} readable and writable. If it contains the installer-provided Plannotator Amp plugin, delete it; otherwise keep the custom plugin at that path.`,
+    manualCleanup: `Make ${filePath} readable and writable. If it contains the installer-provided Asis Amp plugin, delete it; otherwise keep the custom plugin at that path.`,
   };
   let content: string;
   try {
@@ -1979,12 +2006,12 @@ function cleanupRecognizableAmpPlugin(
   }
 
   const recognizable =
-    content.includes('const CATEGORY = "Plannotator"') &&
-    content.includes("export default function plannotatorAmpPlugin") &&
-    content.includes("PLANNOTATOR_ORIGIN");
+    content.includes('const CATEGORY = "Asis"') &&
+    content.includes("export default function asisAmpPlugin") &&
+    content.includes("ASIS_ORIGIN");
 
   if (recognizable) {
-    removePath(filePath, request, state, recovery);
+    removeOwnedPath(filePath, "plugin", state.manifestState.status === "missing", request, state, recovery);
   } else {
     state.preserved.push(`${filePath} (custom or unrecognized Amp plugin)`);
   }
@@ -2111,70 +2138,6 @@ function writeTextUpdate(
   }
 }
 
-function cleanupStaleSkillLayout(
-  directory: string,
-  managedSkills: readonly string[],
-  request: UninstallRequest,
-  state: MutableUninstallResult,
-): void {
-  let entries: string[];
-  try {
-    const stat = lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      state.preserved.push(`${directory} (custom or unrecognized skill layout)`);
-      return;
-    }
-    entries = readdirSync(directory);
-  } catch (error) {
-    if (isMissingPathError(error)) return;
-    state.errors.push(`Could not inspect ${directory}: ${formatError(error)}`);
-    return;
-  }
-
-  const managed = new Set(managedSkills);
-  const managedEntries = entries.filter((entry) => managed.has(entry));
-  if (managedEntries.length === 0) return;
-
-  for (const entry of managedEntries) {
-    removePath(join(directory, entry), request, state);
-  }
-
-  const customEntries = entries.filter((entry) => !managed.has(entry));
-  for (const entry of customEntries) {
-    state.preserved.push(
-      `${join(directory, entry)} (custom or unrecognized skill layout entry)`,
-    );
-  }
-
-  if (customEntries.length === 0) {
-    removeEmptyOwnedParent(directory, managedSkills, request, state);
-  }
-}
-
-function cleanupDirectoryEntriesWithPrefix(
-  directory: string,
-  prefix: string,
-  request: UninstallRequest,
-  state: MutableUninstallResult,
-): void {
-  let entries: string[];
-  try {
-    const stat = lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
-    entries = readdirSync(directory);
-  } catch (error) {
-    if (isMissingPathError(error)) return;
-    state.errors.push(`Could not inspect ${directory}: ${formatError(error)}`);
-    return;
-  }
-
-  for (const entry of entries) {
-    if (entry === prefix || entry.startsWith(`${prefix}@`)) {
-      removePath(join(directory, entry), request, state);
-    }
-  }
-}
-
 function directoryContainsOnly(
   directory: string,
   allowedEntries: readonly string[],
@@ -2279,6 +2242,7 @@ function isGeminiInstallerTemplate(
   value: JsonRecord,
   binaryPaths: readonly string[],
   platform: NodeJS.Platform,
+  recordedCommands?: ReadonlySet<string>,
 ): boolean {
   const hooks = asRecord(value.hooks);
   const experimental = asRecord(value.experimental);
@@ -2310,18 +2274,18 @@ function isGeminiInstallerTemplate(
   return (
     hook !== null &&
     hasOnlyKeys(hook, ["type", "command", "timeout"]) &&
-    isManagedHook(hook, binaryPaths, "", platform)
+    isManagedHook(hook, binaryPaths, "", platform, false, recordedCommands)
   );
 }
 
-function isPlannotatorOpenCodePlugin(value: unknown): boolean {
+function isAsisOpenCodePlugin(value: unknown): boolean {
   const spec =
     typeof value === "string"
       ? value
       : Array.isArray(value) && typeof value[0] === "string"
         ? value[0]
         : null;
-  return spec !== null && /^@plannotator\/opencode(?:@|$)/.test(spec);
+  return spec !== null && /^@asis\/opencode(?:@|$)/.test(spec);
 }
 
 /**

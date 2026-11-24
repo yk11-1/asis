@@ -4,7 +4,7 @@ import { basename, join, resolve, sep } from "node:path";
 import * as z from "zod";
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { parsePlannotatorToolInput, plannotatorCommandToToolInput } from "@plannotator/shared/plannotator-tool";
-import { isAgentSdkEntrypoint } from "@plannotator/shared/t3-hook-command";
+import { isAgentSdkEntrypoint, t3HookProduct } from "@plannotator/shared/t3-hook-command";
 import { privateWrite, T3Credentials } from "./auth";
 import { callDaemon } from "./daemon";
 import { findHookThread } from "./hook-routing";
@@ -130,7 +130,7 @@ export async function runT3Hook(args: readonly string[], selfCommand: readonly s
     return;
   }
   if (args[0] === "plan-hook-present" && args.length === 2) {
-    process.exit(hasPlanHookOverlap(resolve(args[1]!)) ? 0 : 1);
+    process.exit(hasPlanHookOverlap(resolve(args[1]!), t3HookProduct(selfCommand[0] ?? "")) ? 0 : 1);
   }
   if (!args.length) {
     // Fail silent: an unreachable T3, a revoked grant or an ambiguous owner

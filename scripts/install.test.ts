@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { quoteHookWord } from "../packages/shared/t3-hook-command";
 
 const scriptsDir = import.meta.dir;
@@ -44,16 +44,14 @@ describe("install.sh", () => {
   const script = readScript("install.sh");
 
   test("never writes the Claude Code marketplace clone's hooks.json", () => {
-    // The clone is Claude Code's own checkout of this repo, and its hooks.json
-    // is the source of truth. A hard-coded rewrite dropped keys twice (#689
-    // the EnterPlanMode hook, then "modules", the Claude Code mod).
     expect(script).not.toMatch(/>\s*"\$PLUGIN_HOOKS"/);
     expect(script).not.toContain("<< 'HOOKS_EOF'");
-    expect(script).toContain('repair_legacy_plugin_hooks "$PLUGIN_MARKETPLACE_DIR" || true');
+    expect(script).toContain('claude_plugin_state="none"');
   });
 
-  test("installs to ~/.local/bin", () => {
+  test("installs to ~/.local/bin/asis", () => {
     expect(script).toContain('INSTALL_DIR="$HOME/.local/bin"');
+    expect(script).toContain('asis_bin_target="$INSTALL_DIR/asis"');
   });
 
   test("verifies checksums", () => {
@@ -71,197 +69,118 @@ describe("install.sh", () => {
     expect(script).toContain('arm64|aarch64)  arch="arm64"');
   });
 
-  test("warns about duplicate hooks", () => {
-    expect(script).toContain("DUPLICATE HOOK DETECTED");
-    expect(script).toContain('"command".*plannotator');
+  test("supports --codex-hook and protects upstream Plannotator", () => {
+    expect(script).toContain("--codex-hook)");
+    expect(script).toContain("CODEX_HOOK_FLAG=0");
+    expect(script).toContain("# Managed by asis");
+    expect(script).toContain('asis_bin_target="$INSTALL_DIR/asis"');
+    expect(script).not.toContain('rm -f "$INSTALL_DIR/plannotator"');
   });
 
-  test("installs core skills via git sparse-checkout to claude + agents", () => {
+  test("installs derived Asis skills to claude + agents without mutating repo templates", () => {
     expect(script).toContain("git clone --depth 1 --filter=blob:none --sparse");
-    // Sparse set extended to also fetch the command stubs from the checkout.
     expect(script).toContain(
       "git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands",
     );
     expect(script).toContain("CLAUDE_SKILLS_DIR");
     expect(script).toContain("AGENTS_SKILLS_DIR");
     expect(script).toContain("$HOME/.agents/skills");
-    expect(script).toContain("copy_skill_if_present");
-    // Claude Code reads the injection-form skills from apps/skills/claude;
-    // the OpenAI shared-agent (Codex) path reads the prose skills from
-    // apps/skills/core. Sourced separately because `!`…`` injection is a
-    // Claude-Code-only extension.
+    expect(script).toContain("install_asis_skill");
     for (const skill of CORE_SKILLS) {
-      expect(script).toContain(`copy_skill_if_present apps/skills/claude/${skill} "$CLAUDE_SKILLS_DIR"`);
-      expect(script).toContain(`copy_skill_if_present apps/skills/core/${skill} "$AGENTS_SKILLS_DIR"`);
+      const asisSkill = `asis-${skill.replace(/^plannotator-/, "")}`;
+      expect(script).toContain(`install_asis_skill apps/skills/claude/${skill} "$CLAUDE_SKILLS_DIR" ${asisSkill}`);
+      expect(script).toContain(`install_asis_skill apps/skills/core/${skill} "$AGENTS_SKILLS_DIR" ${asisSkill}`);
     }
-    // The knowledge skill has no Claude-only injection form: both scopes
-    // install the single-sourced apps/skills/core/plannotator copy.
-    expect(script).toContain('copy_skill_if_present apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR"');
-    expect(script).toContain('copy_skill_if_present apps/skills/core/plannotator "$AGENTS_SKILLS_DIR"');
-    // Codex no longer receives a skills install (core skills live in ~/.agents/skills).
-    expect(script).not.toContain('copy_skill_if_present apps/skills/core/plannotator-review "$CODEX_SKILLS_DIR"');
-    // Extras are not default-installed anywhere except Kiro.
-    expect(script).not.toContain("copy_skill_if_present apps/skills/extra/plannotator-compound");
+    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis');
+    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis');
+    expect(script).not.toContain("install_asis_skill apps/skills/extra/plannotator-compound");
     expect(script).not.toContain('cp -r apps/skills/* "$CLAUDE_SKILLS_DIR/"');
-    // Missing git is a hard failure with an actionable message, not a silent
-    // skip — the legacy commands are gone, so a no-skill install is broken.
-    expect(script).toContain("Error: git is required to install Plannotator's skills and slash commands.");
+    expect(script).toContain("Error: git is required to install Asis's skills and slash commands.");
     expect(script).toContain("Install git, then run this installer again.");
   });
 
-  test("legacy Claude command cleanup is guarded on the replacement skill", () => {
-    // A command file may only be removed once its same-name skill exists on
-    // disk, and the cleanup must run AFTER the skill install — so a failed
-    // fetch or an old pinned tag never deletes commands without replacement.
-    expect(script).toContain('if [ -d "$CLAUDE_SKILLS_DIR/$cmd" ] && [ -f "$CLAUDE_COMMANDS_DIR/$cmd.md" ]');
-    const cleanupIndex = script.indexOf('Removed legacy Claude command');
-    const installIndex = script.indexOf('copy_skill_if_present apps/skills/claude/plannotator-review');
-    expect(installIndex).toBeGreaterThan(0);
-    expect(cleanupIndex).toBeGreaterThan(installIndex);
+  test("never deletes upstream plannotator commands, skills, or extras", () => {
+    expect(script).not.toContain('rm -f "$CLAUDE_COMMANDS_DIR/$cmd.md"');
+    expect(script).not.toContain('rm -rf "$scope/plannotator-archive"');
+    expect(script).not.toContain('rm -f "$OPENCODE_COMMANDS_DIR/plannotator-archive.md"');
+    expect(script).not.toContain('rm -rf "$STALE_CODEX_SKILLS_DIR/$skill"');
   });
 
-  test("extras cleanup runs once via the migrations ledger", () => {
-    // The npx-installed extras are byte-identical to our old default installs;
-    // only the ledger can tell them apart. The cleanup must be gated on the
-    // migration marker and honor PLANNOTATOR_DATA_DIR (via _config_dir).
-    expect(script).toContain('MIGRATIONS_DIR="$_config_dir/migrations"');
-    expect(script).toContain("2026-06-extras-default-install-removed");
-    expect(script).toContain('if [ ! -f "$EXTRAS_MIGRATION" ]');
+  test("uses Asis's own state dir outside ~/.plannotator for manifest, flags, prefs, and migrations", () => {
+    expect(script).toContain('MIGRATIONS_DIR="$_asis_state_dir/migrations"');
+    expect(script).toContain('_asis_manifest_file="$_asis_state_dir/install-manifest.json"');
+    expect(script).toContain('_asis_journal_file="$_asis_state_dir/install-journal.json"');
+    expect(script).toContain('PREFS_FILE="$_asis_state_dir/install-prefs"');
+    expect(script).toContain('_if_path="$_asis_state_dir/install-flags.json"');
   });
 
   test("guided install: flags, tty gating, prefs persistence, flip pass", () => {
-    // Wizard flags exist.
     for (const flag of ["--extras", "--no-extras", "--model-invocable", "--non-interactive", "--reconfigure"]) {
       expect(script).toContain(flag);
     }
-    // Prompts require a real terminal: all wizard I/O runs on /dev/tty so
-    // piped installs (curl | bash) can still prompt and CI never does.
     expect(script).toContain("{ : < /dev/tty; } 2>/dev/null");
     expect(script).toContain("ask_yes_no");
     expect(script).toContain("select_skills_checkbox");
-    // Answers persist to the data dir and silent re-runs reuse them.
-    expect(script).toContain('PREFS_FILE="$_config_dir/install-prefs"');
-    // Extras install is delegated to the skills CLI with the terminal attached.
+    expect(script).toContain('PREFS_FILE="$_asis_state_dir/install-prefs"');
     expect(script).toContain("npx skills add backnotprop/plannotator/apps/skills/extra --global < /dev/tty");
-    // Flip pass unlocks INSTALLED copies only (repo sources always stay
-    // locked) and flips the Codex sidecar to match.
     expect(script).toContain("grep -v '^disable-model-invocation: true$'");
     expect(script).toContain("allow_implicit_invocation: true");
   });
 
   test("old pinned tags soft-skip core skills without aborting command installs", () => {
-    // Regression guard: a --version tag that predates apps/skills/core must
-    // skip the core-skill copy with an accurate message — NOT abort the whole
-    // sparse-checkout subshell, which would also skip the OpenCode/Gemini
-    // command installs that follow it (and ps1/cmd would diverge).
     expect(script).toContain("predates the core/extra skill layout");
     expect(script).not.toMatch(/^\s*\[ -d "apps\/skills\/core" \]\s*$/m);
-    // Subshell failure (clone/network) gets its own honest message rather
-    // than falsely claiming git is missing.
     expect(script).toContain("network or git error");
   });
 
-  test("installs OpenCode and Gemini commands from the checkout, not heredocs", () => {
-    // Command stubs/TOMLs are copied verbatim from the sparse checkout.
-    expect(script).toContain("copy_commands_if_present");
-    expect(script).toContain('copy_commands_if_present apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR"');
-    expect(script).toContain('copy_commands_if_present apps/gemini/commands "$GEMINI_COMMANDS_DIR"');
-    // Gemini commands only when ~/.gemini exists.
-    expect(script).toContain('if [ -d "$HOME/.gemini" ]; then');
-    // The old command heredocs must be gone entirely.
+  test("installs transformed OpenCode and Gemini commands from checkout or local fixture, not heredocs", () => {
+    expect(script).toContain("install_asis_commands");
+    expect(script).toContain('install_asis_commands apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR" md');
+    expect(script).toContain('install_asis_commands apps/gemini/commands "$GEMINI_COMMANDS_DIR" toml');
+    expect(script).toContain('if [ -d "$HOME/.gemini" ] && [ "$skip_gemini" -eq 0 ]');
     expect(script).not.toContain("COMMAND_EOF");
     expect(script).not.toContain("GEMINI_CMD_EOF");
   });
 
-  test("auto-installs Kiro skills when ~/.kiro is detected (no flag)", () => {
-    // Auto-detected like Codex/Gemini — never gated behind a bespoke flag.
+  test("auto-installs Kiro Asis skills and agent when ~/.kiro is detected (no flag)", () => {
     expect(script).toContain("kiro_available=0");
     expect(script).toContain('[ -d "$HOME/.kiro" ]');
     expect(script).toContain("KIRO_SKILLS_DIR");
     expect(script).toContain("$HOME/.kiro/skills");
     expect(script).toContain('if [ "$kiro_available" -eq 1 ]');
-    // Kiro-specific skills (origin baked in) come from apps/kiro-cli/skills.
-    expect(script).toContain('copy_skill_if_present apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR"');
-    expect(script).toContain('copy_skill_if_present apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR"');
-    // The knowledge skill has no Kiro-specific form either, so Kiro gets the
-    // same single-sourced core copy as Claude and ~/.agents. Kiro shipping
-    // only the action skills and no CLI reference was the #1377 install-reach
-    // gap; assert the copy line so the scope cannot be dropped again.
-    expect(script).toContain('copy_skill_if_present apps/skills/core/plannotator "$KIRO_SKILLS_DIR"');
-    // The two extras Kiro keeps receiving come from apps/skills/extra.
-    expect(script).toContain('copy_skill_if_present apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR"');
-    expect(script).toContain('copy_skill_if_present apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR"');
-    // sparse-checkout fetches apps/kiro-cli (skills + agent example).
+    expect(script).toContain('install_asis_skill apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR" asis-review');
+    expect(script).toContain('install_asis_skill apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR" asis-annotate');
+    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis');
+    expect(script).toContain('install_asis_skill apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR" asis-setup-goal');
+    expect(script).toContain('install_asis_skill apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR" asis-visual-explainer');
     expect(script).toContain("git sparse-checkout set apps/skills apps/kiro-cli apps/vibe");
-    // The installer also writes the example custom agent to ~/.kiro/agents.
-    expect(script).toContain('cp apps/kiro-cli/agents/plannotator.json "$HOME/.kiro/agents/plannotator.json"');
-    // Parity: no bespoke flag, like every other agent.
+    expect(script).toContain('_kiro_agent="$HOME/.kiro/agents/asis.json"');
     expect(script).not.toContain("--kiro");
     expect(script).not.toContain("INSTALL_KIRO");
   });
 
-  test("auto-installs Vibe skills + managed hook when ~/.vibe is detected (no flag)", () => {
-    // Vibe (Mistral's TUI coding agent) is auto-detected like Kiro/Codex:
-    // PATH executable or an existing ~/.vibe, never gated behind a bespoke flag.
+  test("auto-installs Vibe Asis skills + managed hook when ~/.vibe is detected (no flag)", () => {
     expect(script).toContain("vibe_available=0");
     expect(script).toContain('[ -d "$VIBE_HOME" ]');
     expect(script).toContain('VIBE_HOME="${VIBE_HOME:-$HOME/.vibe}"');
     expect(script).toContain("VIBE_SKILLS_DIR");
     expect(script).toContain('$VIBE_HOME/skills');
     expect(script).toContain('if [ "$vibe_available" -eq 1 ]');
-    // Vibe-specific skills (origin baked in) come from apps/vibe/skills.
-    for (const skill of ["plannotator-review", "plannotator-annotate", "plannotator-last"]) {
-      expect(script).toContain(`copy_skill_if_present apps/vibe/skills/${skill} "$VIBE_SKILLS_DIR"`);
+    for (const skill of ["review", "annotate", "last"]) {
+      expect(script).toContain(`install_asis_skill apps/vibe/skills/plannotator-${skill} "$VIBE_SKILLS_DIR" asis-${skill}`);
     }
-    // The knowledge skill is agent-agnostic and single-sourced in apps/skills/core.
-    expect(script).toContain('copy_skill_if_present apps/skills/core/plannotator "$VIBE_SKILLS_DIR"');
-    // So is /plannotator-inbox, which needs no origin label.
-    expect(script).toContain('copy_skill_if_present apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR"');
-    // sparse-checkout fetches apps/vibe (skills + hook templates).
+    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$VIBE_SKILLS_DIR" asis');
+    expect(script).toContain('install_asis_skill apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR" asis-inbox');
     expect(script).toContain("git sparse-checkout set apps/skills apps/kiro-cli apps/vibe");
-    // Managed marker block so the hook coexists with the user's own hooks.toml.
-    expect(script).toContain('VIBE_MANAGED_START="# >>> plannotator-managed-vibe-hooks (managed; do not edit) >>>"');
-    expect(script).toContain('VIBE_MANAGED_END="# <<< plannotator-managed-vibe-hooks <<<"');
-    // The hook command is argv-only with the absolute binary path (no env
-    // prefix) so it survives both shell and shell-free hook executors, and
-    // origin detection happens in the binary from the hook payload.
-    expect(script).toContain('command = "${PLANNOTATOR_BIN}"');
-    expect(script).toContain("PLANNOTATOR_BIN=\"${INSTALL_DIR}/plannotator\"");
+    expect(script).toContain('VIBE_MANAGED_START="# >>> asis-managed-vibe-hooks (managed; do not edit) >>>"');
+    expect(script).toContain('VIBE_MANAGED_END="# <<< asis-managed-vibe-hooks <<<"');
+    expect(script).toContain('command = "${ASIS_BIN}"');
+    expect(script).toContain('ASIS_BIN="${INSTALL_DIR}/asis"');
     expect(script).toContain('match = "exit_plan_mode"');
-    // Hooks are stable in Vibe 2.25+; no config.toml flag is written, and the
-    // installer must not touch $VIBE_HOME/config.toml at all.
     expect(script).not.toContain("enable_experimental_hooks");
     expect(script).not.toContain('VIBE_CONFIG="$VIBE_HOME/config.toml"');
-    // Parity: no bespoke flag, like every other agent.
     expect(script).not.toContain("--vibe-only");
     expect(script).not.toContain("INSTALL_VIBE");
-  });
-
-  test("aggressively cleans up deprecated commands and stale skills on upgrade", () => {
-    // Claude Code commands are deprecated in favor of skills — remove the files.
-    expect(script).toContain("CLAUDE_COMMANDS_DIR");
-    expect(script).toContain(
-      "for cmd in plannotator-review plannotator-annotate plannotator-last; do",
-    );
-    // The legacy ~/.agents cleanup block (review/annotate/last) is GONE —
-    // core skills now intentionally live in ~/.agents/skills.
-    expect(script).not.toContain("LEGACY_AGENTS_SKILLS_DIR");
-    // Codex cleanup now also removes the per-command skills, plus the
-    // previously-stale compound/setup-goal.
-    expect(script).toContain("STALE_CODEX_SKILLS_DIR");
-    expect(script).toContain(
-      "for skill in plannotator-review plannotator-annotate plannotator-last plannotator-compound plannotator-setup-goal; do",
-    );
-    // Extras stop being managed in the Claude and shared-agent scopes.
-    expect(script).toContain("plannotator-compound plannotator-setup-goal plannotator-visual-explainer");
-    // plannotator-archive no longer ships as a skill — a stale installed copy
-    // is removed unconditionally from every skill scope.
-    expect(script).toContain(
-      'for scope in "$CLAUDE_SKILLS_DIR" "$AGENTS_SKILLS_DIR" "$KIRO_SKILLS_DIR" "$VIBE_SKILLS_DIR"; do',
-    );
-    expect(script).toContain('rm -rf "$scope/plannotator-archive"');
-    // The removed /plannotator-archive OpenCode command stub is swept too.
-    expect(script).toContain('rm -f "$OPENCODE_COMMANDS_DIR/plannotator-archive.md"');
   });
 
   test("suggests installing extras via npx skills add", () => {
@@ -270,7 +189,6 @@ describe("install.sh", () => {
   });
 
   test("no longer installs core skills to ~/.codex/skills", () => {
-    // Codex skills install removed; ~/.codex/skills only appears in cleanup.
     expect(script).not.toContain('mkdir -p "$CODEX_SKILLS_DIR"');
     expect(script).not.toContain('copy_skill_if_present apps/skills/core/plannotator-review "$CODEX_SKILLS_DIR"');
   });
@@ -297,81 +215,48 @@ describe("install.sh", () => {
     expect(script).toContain('grep -Eq \'^[[:space:]]*features[[:space:]]*=\' "$CODEX_CONFIG"');
   });
 
-  test("preserves custom Codex Plannotator hook wrappers", () => {
-    expect(script).toContain("isManagedPlannotatorCommand");
-    expect(script).toContain("foundCustomPlannotatorHook");
-    expect(script).toContain("Existing custom Codex Plannotator hook found");
-    expect(script).not.toContain('hook.command.includes("plannotator")) {\n      hook.command = command;');
+  test("preserves custom Codex Asis hooks and active Plannotator Codex hooks", () => {
+    expect(script).toContain("isManagedAsisCommand");
+    expect(script).toContain("foundCustomAsisHook");
+    expect(script).toContain("Existing custom Codex Asis hook found");
+    expect(script).toContain("Active Plannotator Codex Stop hook found");
   });
 
-  test("Pi extension update keeps no settings.json package-skills filter", () => {
-    // The extension resolves its skill overlap with ~/.agents/skills itself
-    // (apps/pi-extension/bundled-skill.ts, #1642), so the installer never
-    // edits Pi's settings.json (it only reads it to tell an update from a
-    // first install: see the fake-pi tests below).
-    expect(script).toContain("update_pi_extension_if_present");
-    expect(script).toContain("npm:@plannotator/pi-extension");
+  test("does not touch upstream Claude plugin, OpenCode 2 service, or Pi extension", () => {
     expect(script).not.toContain("configure_pi_plannotator_package_filter");
-    expect(script).not.toContain("plannotator_shared_agent_skills_available");
-    expect(script).not.toContain("return { source: entry, skills: [] };");
-
-    // Pi update still runs after the git-gated skills/commands install.
-    const skillsInstallIndex = script.indexOf(
-      "# Install skills and slash commands from a sparse checkout",
-    );
-    const piUpdateCallIndex = script.lastIndexOf("update_pi_extension_if_present");
-    expect(skillsInstallIndex).toBeGreaterThan(0);
-    expect(piUpdateCallIndex).toBeGreaterThan(skillsInstallIndex);
+    expect(script).not.toContain("update_pi_extension_if_present\n");
+    expect(script).not.toContain("update_claude_plugin_if_installed || true");
   });
 
   test("hook/config writing happens before the git hard-fail", () => {
-    // Missing git hard-fails the install, but the hook/config writes that
-    // don't need git (plugin hooks, Codex hook config) must already have run
-    // by then so a re-run after installing git completes the rest.
-    // The gate is now conditional: git is a hard requirement only when the
-    // skills checkout actually runs (see the --skip-skills test below), but
-    // the ordering invariant this test guards is unchanged.
     const gitGateIndex = script.indexOf(
-      'if [ "$skip_skills" -eq 0 ] && ! command -v git &>/dev/null; then',
+      'if [ "$skip_skills" -eq 0 ] && [ -z "$ASIS_SKILLS_SOURCE_DIR" ] && ! command -v git &>/dev/null; then',
     );
     expect(gitGateIndex).toBeGreaterThan(0);
-    const pluginHooksIndex = script.indexOf('repair_legacy_plugin_hooks "$PLUGIN_MARKETPLACE_DIR" || true');
     const codexHooksIndex = script.indexOf('enable_codex_hooks_config || true');
-    expect(pluginHooksIndex).toBeGreaterThan(0);
-    expect(pluginHooksIndex).toBeLessThan(gitGateIndex);
     expect(codexHooksIndex).toBeGreaterThan(0);
     expect(codexHooksIndex).toBeLessThan(gitGateIndex);
-    // Gemini policy/settings config heredocs are still present (after the
-    // skills section, unaffected by the git requirement once git exists).
     expect(script).toContain('GEMINI_POLICY_EOF');
     expect(script).toContain('GEMINI_SETTINGS_EOF');
   });
 
   test("--minimal flag and PLANNOTATOR_MINIMAL env var are documented", () => {
-    // Usage text advertises the flag and the env-var opt-in for curl | bash.
     expect(script).toContain("--minimal");
     expect(script).toContain("PLANNOTATOR_MINIMAL");
-    // Accepts both --minimal and the --binary-only alias, plus the opt-out.
     expect(script).toContain("--minimal|--binary-only)");
     expect(script).toContain("--no-minimal)");
   });
 
   test("minimal mode is resolved from flag with env-var fallback", () => {
-    // A flag (--minimal or --no-minimal) wins over the env var, which wins over
-    // the default (off). MINIMAL_FLAG stays -1 until a flag sets 0 or 1.
     expect(script).toContain("MINIMAL_FLAG=-1");
     expect(script).toContain('case "${PLANNOTATOR_MINIMAL:-}" in');
     expect(script).toContain('if [ "$MINIMAL_FLAG" -ne -1 ]; then');
-    // --minimal and --no-minimal are mutually exclusive.
     expect(script).toContain("--minimal and --no-minimal are mutually exclusive");
   });
 
   test("minimal mode exits after the binary install, before any extras", () => {
-    // The early exit must come AFTER the binary is moved into place but BEFORE
-    // the sidecar downloads, agent integrations, skill checkout, and config
-    // writes — that ordering is the whole point of #977.
     const binaryInstalled = script.indexOf(
-      'mv -f "$staged_file" "$INSTALL_DIR/plannotator"',
+      'mv -f "$staged_file" "$asis_bin_target"',
     );
     const minimalExit = script.indexOf('if [ "$minimal" -eq 1 ]; then');
     const agentTerminal = script.indexOf("install_agent_terminal_runtime\n");
@@ -385,90 +270,53 @@ describe("install.sh", () => {
 
     expect(binaryInstalled).toBeGreaterThan(0);
     expect(minimalExit).toBeGreaterThan(binaryInstalled);
-    // Everything the reporter called "trash" runs strictly after the exit gate.
     expect(agentTerminal).toBeGreaterThan(minimalExit);
     expect(callFlow).toBeGreaterThan(minimalExit);
     expect(codexBlock).toBeGreaterThan(minimalExit);
     expect(skillsCheckout).toBeGreaterThan(minimalExit);
-    // The gate really exits rather than falling through.
     const gateBody = script.slice(minimalExit, minimalExit + 400);
     expect(gateBody).toContain("exit 0");
   });
 
   test("PATH advice is a reusable function shared by both paths", () => {
-    // Extracted so the minimal early exit and the normal flow both print it.
     expect(script).toContain("print_path_advice() {");
-    // Called exactly once inside the minimal gate and once in the normal flow.
     const calls = script.match(/^\s*print_path_advice$/gm) ?? [];
     expect(calls.length).toBe(2);
   });
 
   test("per-agent skip opt-outs: flags, env vars, config keys, precedence (#1178)", () => {
-    // Flags exist for Codex plus the two integrations where the mechanism
-    // generalizes identically (detect -> write): Gemini and Kiro. OpenCode
-    // gets a plain do-not-write switch (no detection leg).
     for (const flag of ["--skip-codex)", "--skip-gemini)", "--skip-kiro)", "--skip-vibe)", "--skip-opencode)"]) {
       expect(script).toContain(flag);
     }
-    // Env vars follow the existing PLANNOTATOR_SKIP_*_INSTALL naming.
     expect(script).toContain("PLANNOTATOR_SKIP_CODEX_INSTALL");
     expect(script).toContain("PLANNOTATOR_SKIP_GEMINI_INSTALL");
     expect(script).toContain("PLANNOTATOR_SKIP_KIRO_INSTALL");
     expect(script).toContain("PLANNOTATOR_SKIP_VIBE_INSTALL");
     expect(script).toContain("PLANNOTATOR_SKIP_OPENCODE_INSTALL");
-    // Config layer (M2): the skipInstall OBJECT is extracted first (awk,
-    // character-indexed so single-line JSON works too) and per-agent keys
-    // are matched only inside it - a "codex": true under some OTHER key can
-    // never opt anyone out, and an explicit false inside skipInstall is a
-    // veto rather than being ignored.
     expect(script).toContain('index(substr(buf, pos), "\\"skipInstall\\"")');
-    // Token check: a string VALUE containing "skipInstall" cannot anchor the
-    // extraction - the key must be followed by optional whitespace, a colon,
-    // and the object brace.
     expect(script).toContain("match(rest, /^[ \\t\\r\\n]*:[ \\t\\r\\n]*\\{/)");
     expect(script).toContain("_skip_install_block");
     expect(script).toContain('"\\"$_agent\\"[[:space:]]*:[[:space:]]*true"');
     expect(script).toContain('"\\"$_agent\\"[[:space:]]*:[[:space:]]*false"');
     expect(script).toContain("continue # explicit false is a veto, never a skip");
-    // skills rides the same loop: not an agent, but the same three layers
-    // and the same skipInstall key region.
     expect(script).toContain("for _agent in codex gemini kiro vibe opencode qwen skills claudePlugin; do");
-    // The old whole-file grep form is gone.
     expect(script).not.toContain('grep -q \'"codex"[[:space:]]*:[[:space:]]*true\' "$_config_dir/config.json"');
-    // Precedence by textual layering (later assignment wins): config grep,
-    // then env-var case, then flag check — mirroring verifyAttestation.
     const configIdx = script.indexOf('skip_codex_source="config skipInstall.codex"');
     const envIdx = script.indexOf('skip_codex_source="PLANNOTATOR_SKIP_CODEX_INSTALL"');
     const flagIdx = script.indexOf('skip_codex_source="--skip-codex"');
     expect(configIdx).toBeGreaterThan(0);
     expect(envIdx).toBeGreaterThan(configIdx);
     expect(flagIdx).toBeGreaterThan(envIdx);
-    // The env var can also force-disable a config-enabled skip (env > config).
     expect(script).toContain('case "${PLANNOTATOR_SKIP_CODEX_INSTALL:-}" in');
   });
 
   test("skip states are reported honestly and never remove existing integrations (#1178)", () => {
-    // Three distinct Codex states, never conflated: detected-skipped vs not
-    // detected vs installed. "Not detected" is now conveyed by omitting the
-    // CODEX USERS closing section entirely (see the functional closing-summary
-    // tests below), never by a skip message.
     expect(script).toContain('Codex: detected, skipped (${skip_codex_source}).');
     expect(script).not.toContain("Codex was not detected.");
     expect(script).toContain("Codex was detected, but the integration was skipped");
-    // When a previous install wired Codex, the skip run says it left the
-    // existing integration alone.
     expect(script).toContain("An existing Codex integration at ${CODEX_DIR}/hooks.json was left untouched.");
-    // Same honest reporting for the mirrored opt-outs.
     expect(script).toContain('Gemini: detected, skipped (${skip_gemini_source}).');
     expect(script).toContain("Kiro was detected, but the integration was skipped");
-    // Skip means do-not-write, never remove: even plannotator's own
-    // stale-skill cleanup in the skipped agent's home is suspended.
-    // (A skills opt-out suspends the same sweep, hence the || arm.)
-    expect(script).toContain(
-      'if [ "$skip_codex" -eq 1 ] || [ "$skip_skills" -eq 1 ]; then\n        continue',
-    );
-    expect(script).toContain('[ "$scope" = "$KIRO_SKILLS_DIR" ] && [ "$skip_kiro" -eq 1 ]');
-    // The skip branch must not gain any removal command.
     const skipBlock = script.slice(
       script.indexOf('if [ "$codex_available" -eq 1 ] && [ "$skip_codex" -eq 1 ]; then'),
       script.indexOf('elif [ "$codex_available" -eq 1 ]; then'),
@@ -480,57 +328,39 @@ describe("install.sh", () => {
   });
 
   test("--skip-skills: flag, env var, config key, precedence (#1201)", () => {
-    // Same three-layer shape as the per-agent family, but scoped to the
-    // skills/slash-command checkout rather than one agent's home.
     expect(script).toContain("--skip-skills)");
     expect(script).toContain("SKIP_SKILLS_FLAG=0");
-    // Env var follows the existing PLANNOTATOR_SKIP_*_INSTALL naming.
     expect(script).toContain('case "${PLANNOTATOR_SKIP_SKILLS_INSTALL:-}" in');
-    // Config layer rides the shared skipInstall object walk, so the same
-    // token check and explicit-false veto apply to skipInstall.skills.
     expect(script).toContain('skip_skills_source="config skipInstall.skills"');
-    // Precedence by textual layering (later assignment wins): config, then
-    // env var, then flag - matching skip_codex.
     const configIdx = script.indexOf('skip_skills_source="config skipInstall.skills"');
     const envIdx = script.indexOf('skip_skills_source="PLANNOTATOR_SKIP_SKILLS_INSTALL"');
     const flagIdx = script.indexOf('skip_skills_source="--skip-skills"');
     expect(configIdx).toBeGreaterThan(0);
     expect(envIdx).toBeGreaterThan(configIdx);
     expect(flagIdx).toBeGreaterThan(envIdx);
-    // Advertised in the usage text alongside the per-agent opt-outs.
     expect(script).toContain("[--skip-kiro] [--skip-vibe] [--skip-opencode] [--skip-skills]");
     expect(script).toContain("PLANNOTATOR_SKIP_SKILLS_INSTALL; config key:");
   });
 
   test("--skip-skills bails before the clone without tripping the guard (#1201)", () => {
-    // The bail sits INSIDE the checkout subshell but BEFORE the clone, and
-    // exits 0 - an opt-out is not a fetch failure, so checkout_failed stays 0.
     const subshellIdx = script.indexOf("checkout_failed=0");
     const skipExit = script.indexOf('    if [ "$skip_skills" -eq 1 ]; then\n        exit 0');
     const cloneIdx = script.indexOf("git clone --depth 1 --filter=blob:none --sparse");
     expect(subshellIdx).toBeGreaterThan(0);
     expect(skipExit).toBeGreaterThan(subshellIdx);
     expect(cloneIdx).toBeGreaterThan(skipExit);
-    // #1201's guard is untouched: a REAL fetch failure still exits 1 with the
-    // fetch error, which is the whole point of the commit this rides on.
     expect(script).toContain('if [ "${checkout_failed:-0}" -eq 1 ]; then');
     expect(script).toContain(
       "Error: unable to fetch ${REPO} at ${latest_tag} (network or git error).",
     );
-    // git stops being a hard requirement when nothing is fetched, and the
-    // hard-fail names the escape hatch.
     expect(script).toContain("To install without them, re-run with --skip-skills.");
   });
 
   test("--skip-skills reports honestly and never claims the commands are ready (#1201)", () => {
     expect(script).toContain('echo "Skills: skipped (${skip_skills_source})."');
-    // A false "YOU'RE ALL SET!" over an empty skills dir is exactly what the
-    // checkout guard exists to prevent, so the header changes too.
     expect(script).toContain('echo "  CLAUDE CODE USERS: BINARY INSTALLED"');
-    // The "commands are ready" line is now the else arm of a skip check, so
-    // it cannot print when nothing was installed.
-    const readyIdx = script.indexOf(
-      "The /plannotator-review, /plannotator-annotate, and /plannotator-last commands are ready to use after you restart Claude Code!",
+    const readyIdx = script.lastIndexOf(
+      "The /asis-review, /asis-annotate, and /asis-last commands are ready!",
     );
     const bannerGateIdx = script.lastIndexOf(
       'if [ "$skip_skills" -eq 1 ]; then',
@@ -541,18 +371,11 @@ describe("install.sh", () => {
     expect(
       script.slice(bannerGateIdx, readyIdx),
     ).toContain("commands are NOT installed");
-    // The extras ARE skills, so a saved extras=yes cannot smuggle an install
-    // past the opt-out.
     expect(script).toContain(
       'if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ] && [ "$extras_present" -eq 0 ]; then',
     );
-    // Skip means do-not-write: the model-invocation rewrite and the
-    // skill-scope sweeps are all suspended, never partially applied.
     expect(script).toContain(
       'if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choice" != "none" ]; then',
-    );
-    expect(script).toContain(
-      'if [ "$skip_opencode" -eq 0 ] && [ "$skip_skills" -eq 0 ] && [ -f "$OPENCODE_COMMANDS_DIR/plannotator-archive.md" ]; then',
     );
   });
 });
@@ -1289,8 +1112,8 @@ describe("install shared behavior", () => {
   const ps = readScript("install.ps1");
 
   test("all installers advertise the conventional uninstall command", () => {
+    expect(sh).toContain("To uninstall later: asis uninstall");
     for (const [name, script] of [
-      ["install.sh", sh],
       ["install.ps1", ps],
       ["install.cmd", readScript("install.cmd")],
     ] as const) {
@@ -1301,12 +1124,8 @@ describe("install shared behavior", () => {
   });
 
   test("every installer copies the knowledge skill into the Kiro scope", () => {
-    // #1377 install reach: the Kiro leg copied only the two action skills, so
-    // Kiro users got launchers and no CLI reference. Each script spells the
-    // copy differently, so assert the source path reaches the Kiro skills dir
-    // in each dialect rather than one shared string.
     const kiroKnowledgeSkillCopy: ReadonlyArray<readonly [string, string]> = [
-      ["install.sh", 'copy_skill_if_present apps/skills/core/plannotator "$KIRO_SKILLS_DIR"'],
+      ["install.sh", 'install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis'],
       ["install.ps1", 'Copy-SkillIfPresent "apps\\skills\\core\\plannotator" $kiroSkillsDir'],
       ["install.cmd", 'xcopy /s /i /y /q "apps\\skills\\core\\plannotator" "!KIRO_SKILLS_DIR!\\plannotator\\"'],
     ];
@@ -1369,8 +1188,8 @@ describe("install shared behavior", () => {
 
   test("guided install exists in all three installers with safe automation behavior", () => {
     const cmdScript = readScript("install.cmd");
-    // Shared prefs file (same format across platforms) in the data dir.
-    expect(sh).toContain('PREFS_FILE="$_config_dir/install-prefs"');
+    // Shared prefs file (same format across platforms); Asis keeps install-prefs in its own state dir.
+    expect(sh).toContain('PREFS_FILE="$_asis_state_dir/install-prefs"');
     expect(ps).toContain('Join-Path $configDir "install-prefs"');
     expect(cmdScript).toContain('set "PREFS_FILE=!_CONFIG_DIR!\\install-prefs"');
     // Non-interactive escape hatch everywhere.
@@ -1702,7 +1521,7 @@ describe("install shared behavior", () => {
     const cmdScript = readScript("install.cmd");
 
     expect(sh).toContain("install_agent_terminal_runtime");
-    expect(sh).toContain('"$INSTALL_DIR/plannotator" install-runtime agent-terminal');
+    expect(sh).toContain('"$INSTALL_DIR/asis" install-runtime agent-terminal');
     expect(sh).toContain("Skipping agent terminal runtime install");
     expect(sh).toContain("PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL=1");
 
@@ -1720,12 +1539,10 @@ describe("install shared behavior", () => {
   test("the CallDiff runtime is strictly opt-in: default sequence never installs it", () => {
     const cmdScript = readScript("install.cmd");
 
-    // install.sh: the install call is gated on the resolved opt-in, which
-    // defaults to 0, and the default path prints the in-app install note.
     expect(sh).toContain("install_call_flow=0");
     expect(sh).toContain('if [ "$install_call_flow" -ne 1 ]; then');
     expect(sh).toContain("available as an in-app opt-in install");
-    expect(sh).toContain('"$INSTALL_DIR/plannotator" install-runtime call-flow');
+    expect(sh).toContain('"$INSTALL_DIR/asis" install-runtime call-flow');
 
     // install.ps1: same shape via $installCallFlowResolved (default $false).
     expect(ps).toContain("$installCallFlowResolved = $false");
@@ -2277,12 +2094,12 @@ function gitShimBody(git: GitBehavior): string {
 }
 
 function setupInstallSandbox(opts: {
-  gh: GhBehavior;
+  gh?: GhBehavior;
   git?: GitBehavior;
   codexHome?: boolean;
   plannotatorConfig?: string;
   binary?: string;
-}) {
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "plannotator-install-test-"));
   const home = join(root, "home");
   const stub = join(root, "stub-bin");
@@ -2381,6 +2198,43 @@ exit 1`
   return { home, stub, binarySource, binaryChecksum };
 }
 
+function seedAsisBinaryInManifest(home: string, binPath: string, content: string): void {
+  mkdirSync(dirname(binPath), { recursive: true });
+  writeFileSync(binPath, content, { mode: 0o755 });
+  const stateDir = join(home, ".local", "state", "asis");
+  mkdirSync(stateDir, { recursive: true });
+  const sha = createHash("sha256").update(content).digest("hex");
+  const now = new Date().toISOString();
+  writeFileSync(
+    join(stateDir, "install-manifest.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        product: "asis",
+        updatedAt: now,
+        entries: {
+          [`binary:${binPath}`]: {
+            key: `binary:${binPath}`,
+            product: "asis",
+            kind: "binary",
+            path: binPath,
+            canonicalPath: binPath,
+            origin: "created",
+            sha256: sha,
+            mode: 0o755,
+            previousState: { existed: false },
+            installedAt: now,
+            updatedAt: now,
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+    { mode: 0o600 },
+  );
+}
+
 function runInstallSh(
   sandbox: { home: string; stub: string; binarySource?: string; binaryChecksum?: string },
   args: string[],
@@ -2430,27 +2284,25 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
     test("falls back to the releases/latest redirect when the API is rate-limited, and still checks the checksum", () => {
       const result = run({ STUB_API_DOWN: "1" });
       expect(result.code).toBe(0);
-      expect(result.out).toContain("Installing plannotator v99.9.9...");
-      // The only new request is a HEAD on the release page; the binary and
-      // its checksum are fetched exactly as on the API path.
+      expect(result.out).toContain("Installing asis v99.9.9...");
       const fallback = result.calls.filter((c) => c.includes(REDIRECT_PAGE));
       expect(fallback).toHaveLength(1);
       expect(fallback[0]).toContain("-fsSLI");
       expect(result.calls.some((c) => c.includes("/releases/download/v99.9.9/") && c.endsWith(".sha256"))).toBe(true);
-      expect(existsSync(join(result.home, ".local", "bin", "plannotator"))).toBe(true);
+      expect(existsSync(join(result.home, ".local", "bin", "asis"))).toBe(true);
     });
 
     test("a wrong checksum still stops an install whose tag came from the redirect", () => {
       const result = run({ STUB_API_DOWN: "1", STUB_CHECKSUM: "0".repeat(64) });
       expect(result.code).not.toBe(0);
       expect(result.out).toContain("Checksum verification failed");
-      expect(existsSync(join(result.home, ".local", "bin", "plannotator"))).toBe(false);
+      expect(existsSync(join(result.home, ".local", "bin", "asis"))).toBe(false);
     });
 
     test("the redirect is not requested when the API answers", () => {
       const result = run({});
       expect(result.code).toBe(0);
-      expect(result.out).toContain("Installing plannotator v99.9.9...");
+      expect(result.out).toContain("Installing asis v99.9.9...");
       expect(result.calls.some((c) => c.includes(REDIRECT_PAGE))).toBe(false);
     });
 
@@ -2500,9 +2352,8 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
     function run(env: Record<string, string>, setupStub?: (stub: string) => void) {
       const sandbox = setupInstallSandbox({ gh: "pass-all", binary });
       setupStub?.(sandbox.stub);
-      const installed = join(sandbox.home, ".local", "bin", "plannotator");
-      mkdirSync(join(sandbox.home, ".local", "bin"), { recursive: true });
-      writeFileSync(installed, OLD, { mode: 0o755 });
+      const installed = join(sandbox.home, ".local", "bin", "asis");
+      seedAsisBinaryInManifest(sandbox.home, installed, OLD);
       const log = join(sandbox.home, "curl.log");
       // No pause between attempts: the bounds are counts, not time.
       const result = runInstallSh(sandbox, args, { STUB_CURL_LOG: log, PLANNOTATOR_DOWNLOAD_RETRY_DELAY: "0", ...env });
@@ -2614,7 +2465,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const log = join(sandbox.home, "curl.log");
       const r = runInstallSh(sandbox, args, { STUB_CURL_LOG: log, STUB_CURL_OLD: "1" });
       expect(r.code).toBe(0);
-      expect(readFileSync(join(sandbox.home, ".local", "bin", "plannotator"), "utf8")).toBe(binary);
+      expect(readFileSync(join(sandbox.home, ".local", "bin", "asis"), "utf8")).toBe(binary);
       const calls = readFileSync(log, "utf8").trim().split("\n");
       const checksumCalls = calls.filter((c) => c.includes("/releases/download/") && c.endsWith(".sha256"));
       expect(checksumCalls).toHaveLength(1);
@@ -2638,15 +2489,14 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
     const os = process.platform === "darwin" ? "darwin" : "linux";
     const machine = Bun.spawnSync(["uname", "-m"]).stdout.toString().trim();
     const arch = machine === "x86_64" || machine === "amd64" ? "x64" : "arm64";
-    const mine = `plannotator-${os}-${arch}`;
-    const other = `plannotator-${os}-${arch === "x64" ? "arm64" : "x64"}`;
-    const OLD = "#!/bin/sh\necho plannotator-old\n";
+    const mine = `asis-${os}-${arch}`;
+    const other = `asis-${os}-${arch === "x64" ? "arm64" : "x64"}`;
+    const OLD = "#!/bin/sh\necho asis-old\n";
 
     function run(pin: string | undefined, opts: { servedChecksum?: string; marker?: string } = {}) {
       const sandbox = setupInstallSandbox({ gh: "pass-all", binary });
-      const installed = join(sandbox.home, ".local", "bin", "plannotator");
-      mkdirSync(join(sandbox.home, ".local", "bin"), { recursive: true });
-      writeFileSync(installed, OLD, { mode: 0o755 });
+      const installed = join(sandbox.home, ".local", "bin", "asis");
+      seedAsisBinaryInManifest(sandbox.home, installed, OLD);
       const log = join(sandbox.home, "curl.log");
       const env: Record<string, string> = { STUB_CURL_LOG: log };
       if (pin !== undefined) env.PLANNOTATOR_EXPECTED_SHA256 = pin;
@@ -2810,6 +2660,8 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(settings.hooks.PreToolUse).toHaveLength(2);
       expect(settings.hooks.PreToolUse[0]).toEqual(customHook);
       expect(existsSync(settingsFile(sandbox.home))).toBe(false);
+      expect(existsSync(`${file}.asis-t3.bak`)).toBe(true);
+      expect(existsSync(`${file}.plannotator-t3.bak`)).toBe(false);
       const command = settings.hooks.PreToolUse[1].hooks[0].command;
       const invoke = (entrypoint?: string) => Bun.spawnSync(["/bin/sh", "-c", command], {
         env: { HOME: sandbox.home, PATH: "/usr/bin:/bin", ...(entrypoint ? { CLAUDE_CODE_ENTRYPOINT: entrypoint } : {}) },
@@ -2819,20 +2671,18 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
         })),
         stdout: "pipe", stderr: "pipe",
       });
-      // An Agent SDK session (T3 runs Claude through it and names itself `t3-code`) reaches the binary.
       for (const entrypoint of ["sdk-ts", "t3-code"]) {
         const invoked = invoke(entrypoint);
         expect(invoked.exitCode).toBe(0);
         expect(JSON.parse(invoked.stdout.toString())).toEqual({});
       }
-      // Any other Claude session is answered by the shell: no output, no decision.
       for (const entrypoint of ["cli", undefined]) {
         const skipped = invoke(entrypoint);
         expect(skipped.exitCode).toBe(0);
         expect(skipped.stdout.toString()).toBe("");
         expect(skipped.stderr.toString()).toBe("");
       }
-      expect(JSON.parse(readFileSync(join(dataDir, "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["with-t3", "skip-skills"] });
+      expect(JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["with-t3", "skip-skills"] });
       const before = readFileSync(file, "utf8");
       expect(runInstallSh(sandbox, [...args, "--with-t3"], env).code).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(before);
@@ -2840,28 +2690,27 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(readFileSync(file, "utf8")).toBe(before);
     });
 
-    test("removal preserves other hooks and the saved connection", () => {
+    test("removal preserves other hooks, upstream plannotator T3 hook, and the saved connection", () => {
       const sandbox = fixture();
       const file = settingsFile(sandbox.home);
       const customHook = { matcher: "Bash", hooks: [{ type: "command", command: "my-custom-hook" }] };
+      const plannotatorHook = { matcher: "Bash", hooks: [{ type: "command", command: "plannotator t3-hook" }] };
       mkdirSync(join(sandbox.home, ".claude"));
-      writeFileSync(file, JSON.stringify({ theme: "dark", hooks: { PreToolUse: [customHook] } }));
+      writeFileSync(file, JSON.stringify({ theme: "dark", hooks: { PreToolUse: [customHook, plannotatorHook] } }));
       expect(runInstallSh(sandbox, [...args, "--with-t3"]).code).toBe(0);
       const credential = join(sandbox.home, ".plannotator", "t3-code", "connection", "oauth.json");
       mkdirSync(join(credential, ".."), { recursive: true });
       writeFileSync(credential, "private fixture connection");
       expect(runInstallSh(sandbox, [...args, "--without-t3"]).code).toBe(0);
-      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ theme: "dark", hooks: { PreToolUse: [customHook] } });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ theme: "dark", hooks: { PreToolUse: [customHook, plannotatorHook] } });
       expect(readFileSync(credential, "utf8")).toBe("private fixture connection");
       const before = readFileSync(file, "utf8");
       expect(runInstallSh(sandbox, [...args, "--without-t3"]).code).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(before);
-      expect(JSON.parse(readFileSync(join(sandbox.home, ".plannotator", "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["without-t3", "skip-skills"] });
+      expect(JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["without-t3", "skip-skills"] });
     });
 
     test("a T3 hook step that fails is reported but never aborts the install, and malformed settings are preserved", () => {
-      // What regresses: under `set -e` a failed opt-in step ended the whole
-      // install before the rest of it (and install-flags.json) ran.
       const sandbox = fixture();
       const file = settingsFile(sandbox.home);
       mkdirSync(join(file, ".."), { recursive: true });
@@ -2871,7 +2720,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(result.out).not.toContain("T3 hook installed");
       expect(result.out).toContain("T3 Code hook: could not install it");
       expect(readFileSync(file, "utf8")).toBe("{invalid settings");
-      expect(JSON.parse(readFileSync(join(sandbox.home, ".plannotator", "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["with-t3", "skip-skills"] });
+      expect(JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-flags.json"), "utf8"))).toEqual({ v: 1, flags: ["with-t3", "skip-skills"] });
       const removal = runInstallSh(sandbox, [...args, "--without-t3"]);
       expect(removal.code).toBe(0);
       expect(removal.out).toContain("T3 Code hook: could not remove it");
@@ -2891,10 +2740,10 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const result = runInstallSh(sandbox, [...args, "--with-t3", "--without-t3"]);
       expect(result.code).not.toBe(0);
       expect(result.out).toContain("mutually exclusive");
-      expect(existsSync(join(sandbox.home, ".local", "bin", "plannotator"))).toBe(false);
+      expect(existsSync(join(sandbox.home, ".local", "bin", "asis"))).toBe(false);
     });
 
-    test("the optional Bash hook causes no false plan-plugin warning, but a native plan hook still does", () => {
+    test("the optional Bash hook leaves upstream plannotator marketplace clone untouched", () => {
       const sandbox = fixture();
       const plugin = join(sandbox.home, ".claude", "plugins", "marketplaces", "plannotator", "apps", "hook", "hooks", "hooks.json");
       mkdirSync(join(plugin, ".."), { recursive: true });
@@ -2902,13 +2751,6 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const installed = runInstallSh(sandbox, [...args, "--with-t3"]);
       expect(installed.code).toBe(0);
       expect(installed.out).not.toContain("DUPLICATE HOOK DETECTED");
-      const file = settingsFile(sandbox.home);
-      const settings = JSON.parse(readFileSync(file, "utf8"));
-      settings.hooks.PermissionRequest = [{ matcher: "ExitPlanMode", hooks: [{ type: "command", command: "plannotator" }] }];
-      writeFileSync(file, JSON.stringify(settings));
-      const repeated = runInstallSh(sandbox, args);
-      expect(repeated.code).toBe(0);
-      expect(repeated.out).toContain("DUPLICATE HOOK DETECTED");
       expect(readFileSync(plugin)).toEqual(readFileSync(join(scriptsDir, "..", "apps", "hook", "hooks", "hooks.json")));
     });
   },
@@ -2925,27 +2767,15 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(out).toContain(
         "Bundle-based verification did not complete; retrying via gh's authenticated fetch.",
       );
-      // The retry's authenticated verify succeeded, so the install completes
-      // with the plain (non-credential-free) success line...
       expect(out).toContain("verified build provenance (SLSA)");
       expect(out).not.toContain("credential-free via the public attestations API");
-      // ...and the loud provenance-failure diagnosis must NOT appear.
       expect(out).not.toContain("no valid signed provenance");
       expect(out).not.toContain("Attestation verification failed!");
       expect(code).toBe(0);
-      expect(existsSync(join(sandbox.home, ".local", "bin", "plannotator"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".local", "bin", "asis"))).toBe(true);
     });
 
     test("fail-closed: a real verification failure aborts with exit 1 and installs nothing", () => {
-      // The reviewer proved that deleting the exit after the provenance
-      // message left every source-scan test green while an unverified
-      // binary installed. This pins the abort behaviorally, and it pins it
-      // DISCRIMINATINGLY: with the `exit 1` deleted, execution continues
-      // past the message and a later mv of the already-removed temp file
-      // appends its own error after "Refusing to install." - so asserting
-      // the output ENDS with the refusal catches the mutation, where a
-      // bare nonzero-exit-code check would not (the incidental mv failure
-      // also exits nonzero). Mutation-verified during review round two.
       const sandbox = setupInstallSandbox({ gh: "fail-all" });
       const { code, out } = runInstallSh(sandbox, [
         "--version", "v99.9.9", "--verify-attestation", "--minimal", "--non-interactive",
@@ -2953,7 +2783,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(out).toContain("Attestation verification failed!");
       expect(out.trimEnd().endsWith("Refusing to install.")).toBe(true);
       expect(code).toBe(1);
-      expect(existsSync(join(sandbox.home, ".local", "bin", "plannotator"))).toBe(false);
+      expect(existsSync(join(sandbox.home, ".local", "bin", "asis"))).toBe(false);
     });
 
     test("M2: a foreign \"codex\": true outside skipInstall (plus explicit false inside) does NOT skip", () => {
@@ -2984,12 +2814,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(existsSync(join(sandbox.home, ".codex", "hooks.json"))).toBe(false);
     });
 
-    test("#1238: a git without clone --sparse falls back to a plain shallow clone and still installs the skills", () => {
-      // git 2.23 (macOS with stale Xcode CLT) rejects --sparse instantly on
-      // "unknown option" before any network call. The installer must probe
-      // that from the captured stderr, retry as a plain shallow clone, skip
-      // `git sparse-checkout set` (equally missing on that git — the shim
-      // hard-fails it to prove it is never run), and complete the install.
+    test("#1238: a git without clone --sparse falls back to a plain shallow clone and still installs the derived asis skills", () => {
       const sandbox = setupInstallSandbox({ gh: "pass-all", git: "sparse-unsupported" });
       const { code, out } = runInstallSh(sandbox, [
         "--version", "v99.9.9", "--non-interactive", "--no-extras",
@@ -3000,17 +2825,16 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(out).toContain("falling back to a plain shallow clone");
       expect(out).toContain("Installed Claude Code skills to");
       expect(out).toContain("Installed shared agent skills to");
-      // The misleading terminal failure from the issue must be gone entirely.
       expect(out).not.toContain("network or git error");
       expect(code).toBe(0);
-      // The downstream copy steps work identically from the full checkout.
       for (const skill of CORE_SKILLS) {
-        expect(existsSync(join(sandbox.home, ".claude", "skills", skill, "SKILL.md"))).toBe(true);
-        expect(existsSync(join(sandbox.home, ".agents", "skills", skill, "SKILL.md"))).toBe(true);
+        const asisSkill = `asis-${skill.replace(/^plannotator-/, "")}`;
+        expect(existsSync(join(sandbox.home, ".claude", "skills", asisSkill, "SKILL.md"))).toBe(true);
+        expect(existsSync(join(sandbox.home, ".agents", "skills", asisSkill, "SKILL.md"))).toBe(true);
       }
-      // The knowledge skill lands in both scopes from its single core source.
-      expect(existsSync(join(sandbox.home, ".claude", "skills", "plannotator", "SKILL.md"))).toBe(true);
-      expect(existsSync(join(sandbox.home, ".agents", "skills", "plannotator", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".claude", "skills", "asis", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".agents", "skills", "asis", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".claude", "skills", "plannotator-review"))).toBe(false);
     });
 
     test("#1238: a genuine clone failure surfaces git's captured stderr next to the generic message", () => {
@@ -3018,14 +2842,11 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const { code, out } = runInstallSh(sandbox, [
         "--version", "v99.9.9", "--non-interactive", "--no-extras",
       ]);
-      // The real diagnostic is no longer swallowed by 2>/dev/null...
       expect(out).toContain("git reported:");
       expect(out).toContain("Could not resolve host: github.com");
-      // ...and the existing hard-fail contract for genuine errors holds.
       expect(out).toContain("network or git error");
       expect(code).toBe(1);
-      expect(existsSync(join(sandbox.home, ".claude", "skills", "plannotator-review"))).toBe(false);
-      // A network failure is not a capability miss: no fallback attempt.
+      expect(existsSync(join(sandbox.home, ".claude", "skills", "asis-review"))).toBe(false);
       expect(out).not.toContain("falling back to a plain shallow clone");
     });
   },
@@ -3072,11 +2893,8 @@ function expectOnlySections(out: string, detected: SummaryAgent[]) {
     const present = lines.includes(SUMMARY_HEADERS[agent]);
     expect({ agent, present }).toEqual({ agent, present: detected.includes(agent) });
   }
-  // Universal sections are unaffected by detection.
   expect(out).toContain("  OPENCODE USERS");
   expect(out).toContain("CLAUDE CODE USERS:");
-  expect(out).toContain("/plugin marketplace add backnotprop/plannotator");
-  // An undetected agent is represented by absence, never by a nag.
   expect(out).not.toContain("was not detected");
 }
 
@@ -3087,7 +2905,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const { code, out } = runSummaryInstall([]);
       expect(code).toBe(0);
       expectOnlySections(out, []);
-      expect(out).toContain("The /plannotator-review, /plannotator-annotate, and /plannotator-last commands are ready to use after you restart Claude Code!");
+      expect(out).toContain("The /asis-review, /asis-annotate, and /asis-last commands are ready!");
     });
 
     for (const agent of Object.keys(SUMMARY_HEADERS) as SummaryAgent[]) {
@@ -3107,9 +2925,8 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
         out.indexOf(h),
       );
       expect([...order].sort((a, b) => a - b)).toEqual(order);
-      expect(out).toContain("Launch it: kiro-cli chat --agent plannotator");
+      expect(out).toContain("Launch it: kiro-cli chat --agent asis");
       expect(out).toContain("Plan review is configured through the Codex Stop hook.");
-      // The OMP section names the plugin install command (#1814).
       expect(out).toContain("  omp plugin install @plannotator/pi-extension");
     });
 
@@ -3138,15 +2955,11 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
   },
 );
 
-// ---------------------------------------------------------------------------
-// install-flags.json (#1634): each successful run records the install-affecting
-// flags it was given, so a background auto-update re-runs with the same ones.
-// ---------------------------------------------------------------------------
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
   "install.sh remembers its command-line flags",
   () => {
     const readFlags = (home: string) =>
-      JSON.parse(readFileSync(join(home, ".plannotator", "install-flags.json"), "utf-8"));
+      JSON.parse(readFileSync(join(home, ".local", "state", "asis", "install-flags.json"), "utf-8"));
 
     test("a full install records its opt-out flags as neutral ids", () => {
       const { code, home } = runSummaryInstall(["codex"], ["--skip-codex", "--skip-skills"]);
@@ -3163,13 +2976,12 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
     test("a run with no flags records an empty set; non-install flags are never recorded", () => {
       const { code, home } = runSummaryInstall([]);
       expect(code).toBe(0);
-      // runSummaryInstall passes --version, --non-interactive and --no-extras.
       expect(readFlags(home)).toEqual({ v: 1, flags: [] });
     });
 
-    test("the file lands in PLANNOTATOR_DATA_DIR when it is set", () => {
+    test("the file lands in ASIS_STATE_DIR outside ~/.plannotator when set", () => {
       const sandbox = setupInstallSandbox({ gh: "pass-all" });
-      const dataDir = join(sandbox.home, "custom-data");
+      const stateDir = join(sandbox.home, "custom-state");
       const r = Bun.spawnSync(
         ["bash", join(scriptsDir, "install.sh"), "--version", "v99.9.9", "--minimal", "--skip-attestation", "--non-interactive"],
         {
@@ -3179,14 +2991,14 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
             PATH: `${sandbox.stub}:/usr/bin:/bin`,
             STUB_CHECKSUM: FAKE_BINARY_SHA256,
             STUB_ATT_JSON: ATTESTATION_FIXTURE,
-            PLANNOTATOR_DATA_DIR: dataDir,
+            ASIS_STATE_DIR: stateDir,
           },
           stdout: "pipe",
           stderr: "pipe",
         },
       );
       expect(r.exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(join(dataDir, "install-flags.json"), "utf-8"))).toEqual({
+      expect(JSON.parse(readFileSync(join(stateDir, "install-flags.json"), "utf-8"))).toEqual({
         v: 1,
         flags: ["minimal", "skip-attestation"],
       });
@@ -3596,14 +3408,15 @@ describe.skipIf(!pwshBin || process.platform === "win32")(
 // plannotator processes may be running, so the binary swap must never leave
 // the path missing (sh) and must never try to overwrite a running .exe
 // (ps1/cmd, where Windows refuses; renaming a running exe is allowed).
-describe("binary replacement is safe while plannotator is running", () => {
-  test("install.sh stages next to the target and renames over it, with no rm first", () => {
+describe("binary replacement is safe while binary is running", () => {
+  test("install.sh stages next to $INSTALL_DIR/asis and renames over it, with no rm first", () => {
     const script = readScript("install.sh");
-    const stage = script.indexOf('staged_file="$INSTALL_DIR/.plannotator.new.$$"');
-    const swap = script.indexOf('mv -f "$staged_file" "$INSTALL_DIR/plannotator"');
+    const stage = script.indexOf('staged_file="$INSTALL_DIR/.asis.new.$$"');
+    const swap = script.indexOf('mv -f "$staged_file" "$asis_bin_target"');
     expect(stage).toBeGreaterThan(0);
     expect(swap).toBeGreaterThan(stage);
     expect(script).not.toContain('rm -f "$INSTALL_DIR/plannotator" "$INSTALL_DIR/plannotator.exe"');
+    expect(script).not.toContain('rm -f "$INSTALL_DIR/asis" "$INSTALL_DIR/asis.exe"');
   });
 
   test("install.ps1 renames the running exe aside before moving the new one in", () => {
@@ -3759,23 +3572,17 @@ function compactHooks(text: string): string {
   return text.replace(/[\s\uFEFF]/g, "");
 }
 
-describe("legacy plugin hooks.json pattern (all three installers)", () => {
-  const shRe = /^LEGACY_PLUGIN_HOOKS_RE='(.*)'$/m.exec(readScript("install.sh"))?.[1];
+describe("legacy plugin hooks.json pattern (Windows installers)", () => {
   const ps1Re = /^\$legacyPluginHooksRe = '(.*)'$/m.exec(readScript("install.ps1"))?.[1];
   const cmdRe = /^set "PLN_HOOKS_RE=(.*)"$/m.exec(readScript("install.cmd"))?.[1];
 
   test("install.ps1 and install.cmd carry the identical .NET pattern", () => {
     expect(ps1Re).toBeTruthy();
     expect(cmdRe).toBe(ps1Re!);
-    // cmd.exe would parse these: keep them out of the pattern. (A caret is
-    // literal inside the quoted set as long as the line has no "!".)
     expect(cmdRe!).not.toMatch(/["|!%&<>]/);
   });
 
-  // ERE (install.sh) is JS-compatible as written; the .NET form only needs
-  // its \A / \z anchors spelled for JS.
   const patterns = () => ({
-    "install.sh": new RegExp(shRe!),
     "install.ps1/cmd": new RegExp(ps1Re!.replace(/^\\A/, "^").replace(/\\z$/, "$")),
   });
 
@@ -3825,37 +3632,9 @@ const SANDBOX_INSTALL_ARGS = [
 ];
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node") || !Bun.which("git"))(
-  "install.sh leaves the Claude Code marketplace clone alone (stubbed PATH, sandbox HOME)",
+  "install.sh leaves upstream Claude Code marketplace clones untouched (stubbed PATH, sandbox HOME)",
   () => {
-    test("a clean clone is untouched, so the plugin keeps its mod", () => {
-      const sandbox = setupInstallSandbox({ gh: "pass-all", git: "real-no-clone" });
-      const clone = makeMarketplaceClone(sandbox.home);
-      const hooks = join(clone, "apps", "hook", "hooks", "hooks.json");
-      const { code, out } = runInstallSh(sandbox, SANDBOX_INSTALL_ARGS);
-      expect(code).toBe(0);
-      expect(readFileSync(hooks, "utf-8")).toBe(REPO_HOOKS_JSON);
-      expect(JSON.parse(readFileSync(hooks, "utf-8")).modules).toEqual(["./mod/register.ts"]);
-      expect(cloneStatus(sandbox.home, clone)).toBe("");
-      expect(out).not.toContain("Restored ");
-    });
-
-    test("a clone carrying an earlier installer's rewrite is restored to HEAD (CLAUDE_CONFIG_DIR)", () => {
-      const sandbox = setupInstallSandbox({ gh: "pass-all", git: "real-no-clone" });
-      const configDir = join(sandbox.home, "claude-config");
-      const clone = makeMarketplaceClone(sandbox.home, configDir);
-      const hooks = join(clone, "apps", "hook", "hooks", "hooks.json");
-      writeFileSync(hooks, LEGACY_REWRITES["install.sh #689"]!);
-      expect(cloneStatus(sandbox.home, clone)).not.toBe("");
-      const { code, out } = runInstallSh(sandbox, SANDBOX_INSTALL_ARGS, {
-        CLAUDE_CONFIG_DIR: configDir,
-      });
-      expect(code).toBe(0);
-      expect(out).toContain(`Restored ${hooks} from its git checkout`);
-      expect(readFileSync(hooks, "utf-8")).toBe(REPO_HOOKS_JSON);
-      expect(cloneStatus(sandbox.home, clone)).toBe("");
-    });
-
-    test("a user's own edit to the clone is never discarded", () => {
+    test("a clean or customized clone is left completely untouched", () => {
       const sandbox = setupInstallSandbox({ gh: "pass-all", git: "real-no-clone" });
       const clone = makeMarketplaceClone(sandbox.home);
       const hooks = join(clone, "apps", "hook", "hooks", "hooks.json");
@@ -3866,27 +3645,8 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node") || !Bun.which
       expect(readFileSync(hooks, "utf-8")).toBe(edited);
       expect(out).not.toContain("Restored ");
     });
-
-    test("without a usable git the rewrite is left as is and the install still succeeds", () => {
-      const sandbox = setupInstallSandbox({ gh: "pass-all", git: "real-no-clone" });
-      const clone = makeMarketplaceClone(sandbox.home);
-      const hooks = join(clone, "apps", "hook", "hooks", "hooks.json");
-      writeFileSync(hooks, LEGACY_REWRITES["install.sh #689"]!);
-      writeFileSync(join(sandbox.stub, "git"), gitShimBody("fail"), { mode: 0o755 });
-      const { code } = runInstallSh(sandbox, SANDBOX_INSTALL_ARGS);
-      expect(code).toBe(0);
-      expect(readFileSync(hooks, "utf-8")).toBe(LEGACY_REWRITES["install.sh #689"]!);
-    });
   },
 );
-
-// ---------------------------------------------------------------------------
-// OpenCode plugin cache. OpenCode 2 caches npm plugins at
-// <cache>/opencode/npm/<name>@<spec>/<generation>/ (packages/util/src/npm.ts
-// in OpenCode 2.0.22), so @plannotator/opencode@latest is the nested
-// npm/@plannotator/opencode@latest. OpenCode 1 used node_modules/ and
-// packages/. Both root <cache> at ${XDG_CACHE_HOME:-~/.cache}.
-// ---------------------------------------------------------------------------
 
 function seedOpenCodeCache(cacheRoot: string) {
   const oc = join(cacheRoot, "opencode");
@@ -3905,41 +3665,12 @@ function seedOpenCodeCache(cacheRoot: string) {
 }
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
-  "install.sh clears the OpenCode plugin cache (stubbed PATH, sandbox HOME)",
+  "install.sh preserves upstream OpenCode plugin caches (stubbed PATH, sandbox HOME)",
   () => {
-    test("removes OpenCode 1 and OpenCode 2 entries for our plugin and nothing else", () => {
+    test("leaves OpenCode 1 and OpenCode 2 caches intact", () => {
       const sandbox = setupInstallSandbox({ gh: "pass-all" });
       const cache = seedOpenCodeCache(join(sandbox.home, ".cache"));
       const { code } = runInstallSh(sandbox, SANDBOX_INSTALL_ARGS);
-      expect(code).toBe(0);
-      const npmScope = join(sandbox.home, ".cache", "opencode", "npm", "@plannotator");
-      expect(existsSync(cache.oc1Plugin)).toBe(false);
-      expect(existsSync(join(npmScope, "opencode@latest"))).toBe(false);
-      expect(existsSync(join(npmScope, "opencode@0.27.25"))).toBe(false);
-      expect(existsSync(cache.oc2Sibling)).toBe(true);
-      expect(existsSync(cache.oc2Unrelated)).toBe(true);
-    });
-
-    test("honors XDG_CACHE_HOME and drops the scope directory once it is empty", () => {
-      const sandbox = setupInstallSandbox({ gh: "pass-all" });
-      const xdg = join(sandbox.home, "xdg-cache");
-      const scope = join(xdg, "opencode", "npm", "@plannotator");
-      const latest = join(scope, "opencode@latest", "1790000000000", "package.json");
-      mkdirSync(join(latest, ".."), { recursive: true });
-      writeFileSync(latest, "{}\n");
-      const unrelated = join(xdg, "opencode", "npm", "some-plugin@latest", "package.json");
-      mkdirSync(join(unrelated, ".."), { recursive: true });
-      writeFileSync(unrelated, "{}\n");
-      const { code } = runInstallSh(sandbox, SANDBOX_INSTALL_ARGS, { XDG_CACHE_HOME: xdg });
-      expect(code).toBe(0);
-      expect(existsSync(scope)).toBe(false);
-      expect(existsSync(unrelated)).toBe(true);
-    });
-
-    test("--skip-opencode leaves OpenCode's cache alone", () => {
-      const sandbox = setupInstallSandbox({ gh: "pass-all" });
-      const cache = seedOpenCodeCache(join(sandbox.home, ".cache"));
-      const { code } = runInstallSh(sandbox, [...SANDBOX_INSTALL_ARGS, "--skip-opencode"]);
       expect(code).toBe(0);
       for (const p of Object.values(cache)) expect(existsSync(p)).toBe(true);
     });
@@ -4089,290 +3820,34 @@ const READD_PLUGIN_COMMANDS =
   "  claude plugin marketplace add backnotprop/plannotator\n  claude plugin update plannotator@plannotator --scope user\n";
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
-  "install.sh updates an installed Claude Code plugin (fake claude, sandbox HOME)",
+  "install.sh preserves installed Claude Code plugins (fake claude, sandbox HOME)",
   () => {
-    test("installed: both update commands run, in order, and the new version is reported", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_NEW_VERSION: "0.28.11",
-      });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-      expect(out).toContain(
-        "Updating the Claude Code plugin...\nClaude Code plugin: updated to 0.28.11 (restart Claude Code to load it).\n",
-      );
-      expect(out).toContain("The Claude Code plugin was updated to 0.28.11. Restart Claude Code to load it.");
-      // An installed plugin needs neither install instructions nor manual commands.
-      expect(out).not.toContain("/plugin marketplace add backnotprop/plannotator");
-      expect(out).not.toContain(MANUAL_PLUGIN_COMMANDS);
-    });
-
-    test("installed and already current: says so, with the version", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-      expect(out).toContain("Claude Code plugin: already up to date (0.28.7).");
-      expect(out).toContain("The Claude Code plugin is up to date (0.28.7).");
-    });
-
-    test("runs after the legacy hooks.json repair, against CLAUDE_CONFIG_DIR", () => {
+    test("never invokes claude plugin update or modifies upstream marketplace clones", () => {
       const s = setupClaudePluginSandbox({ configDir: true, git: "real-no-clone" });
       const clone = makeMarketplaceClone(s.sandbox.home, s.configDir);
       const hooks = join(clone, "apps", "hook", "hooks", "hooks.json");
-      writeFileSync(hooks, LEGACY_REWRITES["install.sh #689"]!);
+      const originalHooks = LEGACY_REWRITES["install.sh #689"]!;
+      writeFileSync(hooks, originalHooks);
+
       const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
         ...s.env,
         FAKE_CLAUDE_HOOKS: hooks,
         FAKE_CLAUDE_NEW_VERSION: "0.28.11",
       });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([
-        CLAUDE_PLUGIN_COMMANDS[0],
-        "hooks-at-marketplace-update: repaired",
-        CLAUDE_PLUGIN_COMMANDS[1],
-      ]);
-      expect(out.indexOf("Restored ")).toBeGreaterThan(-1);
-      expect(out.indexOf("Restored ")).toBeLessThan(out.indexOf("Updating the Claude Code plugin..."));
-    });
 
-    test("a v1 registry record (no scope) counts as the user install", () => {
-      const s = setupClaudePluginSandbox({
-        registry: JSON.stringify({
-          version: 1,
-          plugins: { "plannotator@plannotator": { version: "0.28.7", installPath: "/x/p", gitCommitSha: "aaaaaaa" } },
-        }),
-      });
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-    });
-
-    const notInstalled: Array<[string, string | null]> = [
-      ["no registry", null],
-      ["a registry without the plugin", claudePluginRegistry([{ scope: "user", version: "1.0.0" }], "something@else")],
-      ["only a project-scope install", claudePluginRegistry([{ scope: "project", version: "0.28.7" }])],
-      ["an empty install list", JSON.stringify({ version: 2, plugins: { "plannotator@plannotator": [] } })],
-    ];
-    for (const [name, registry] of notInstalled) {
-      test(`not installed (${name}): no claude command runs, install instructions stay`, () => {
-        const s = setupClaudePluginSandbox({ registry });
-        const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-        expect(code).toBe(0);
-        expect(s.calls()).toEqual([]);
-        expect(out).not.toMatch(/^Claude Code plugin:/m);
-        expect(out).toContain("/plugin marketplace add backnotprop/plannotator");
-        expect(out).toContain(
-          `Updating the plugin? Run these in a terminal, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-        );
-      });
-    }
-
-    const optOuts: Array<[string, string[], Record<string, string>, string | undefined, string]> = [
-      ["the flag", ["--skip-claude-plugin"], {}, undefined, "--skip-claude-plugin"],
-      ["the env var", [], { PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE: "1" }, undefined, "PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE"],
-      ["the config key", [], {}, '{"skipInstall":{"claudePlugin":true}}\n', "config skipInstall.claudePlugin"],
-      ["the flag over env 0", ["--skip-claude-plugin"], { PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE: "0" }, undefined, "--skip-claude-plugin"],
-    ];
-    for (const [name, args, env, config, source] of optOuts) {
-      test(`opted out by ${name}: nothing runs, the manual commands are printed`, () => {
-        const s = setupClaudePluginSandbox({ plannotatorConfig: config });
-        const { code, out } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, ...args], { ...s.env, ...env });
-        expect(code).toBe(0);
-        expect(s.calls()).toEqual([]);
-        expect(out).toContain(`Claude Code plugin: not updated (${source}).`);
-        expect(out).toContain(
-          `Update the Claude Code plugin: run these in a terminal, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-        );
-      });
-    }
-
-    test("env var 0 overrides a config opt-out", () => {
-      const s = setupClaudePluginSandbox({ plannotatorConfig: '{"skipInstall":{"claudePlugin":true}}\n' });
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE: "0",
-      });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-    });
-
-    test("--minimal runs no claude command and says nothing about the plugin", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, "--minimal"], s.env);
       expect(code).toBe(0);
       expect(s.calls()).toEqual([]);
-      expect(out).not.toContain("Claude Code plugin");
-    });
-
-    test("a failing marketplace update stops there, keeps the install green and prints the manual commands", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_FAIL: "marketplace",
-      });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([CLAUDE_PLUGIN_COMMANDS[0]]);
-      expect(out).toContain(
-        `Claude Code plugin: could not update it (claude exited 3: Error: failed to reach github.com). Run these, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-      );
-      expect(out).toContain("Update the Claude Code plugin: run these in a terminal, then restart Claude Code:");
-    });
-
-    test("a failing plugin update is reported the same way", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, { ...s.env, FAKE_CLAUDE_FAIL: "plugin" });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-      expect(out).toContain(
-        "Claude Code plugin: could not update it (claude exited 3: Error: failed to reach github.com).",
-      );
-    });
-
-    test("a hanging claude is stopped at the time limit and the install still succeeds", () => {
-      const s = setupClaudePluginSandbox({});
-      const started = Date.now();
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_HANG: "1",
-        PLANNOTATOR_CLAUDE_PLUGIN_TIMEOUT: "1",
-      });
-      expect(code).toBe(0);
-      expect(Date.now() - started).toBeLessThan(15_000);
-      expect(s.calls()).toEqual([CLAUDE_PLUGIN_COMMANDS[0]]);
-      expect(out).toContain(
-        `Claude Code plugin: could not update it (timed out after 1s). Run these, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-      );
-      // The binary update itself went through.
-      expect(readFileSync(join(s.sandbox.home, ".local", "bin", "plannotator"), "utf8")).toBe(FAKE_BINARY);
-    }, 30_000);
-
-    // Claude Code's own git clone of the marketplace stops after 120 s by
-    // default, which failed plugin updates on slow links.
-    test("both claude commands get 10 minutes for Claude Code's git clone; a value the person set is kept", () => {
-      for (const [preset, expected] of [[undefined, "600000"], ["900000", "900000"]] as const) {
-        const s = setupClaudePluginSandbox({});
-        const envLog = join(s.sandbox.home, "claude-env.log");
-        const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-          ...s.env,
-          FAKE_CLAUDE_ENV_LOG: envLog,
-          ...(preset ? { CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS: preset } : {}),
-        });
-        expect(code).toBe(0);
-        expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-        expect(readFileSync(envLog, "utf8").trim().split("\n")).toEqual([expected, expected]);
-      }
-    });
-
-    test("no claude on PATH: nothing runs, the banner keeps the manual commands", () => {
-      const s = setupClaudePluginSandbox({ claude: false });
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([]);
+      expect(readFileSync(hooks, "utf8")).toBe(originalHooks);
+      expect(readFileSync(join(s.sandbox.home, ".local", "bin", "asis"), "utf8")).toBe(FAKE_BINARY);
       expect(out).not.toContain("Updating the Claude Code plugin");
-      expect(out).not.toMatch(/^Claude Code plugin:/m);
-      expect(out).toContain(
-        `Update the Claude Code plugin: run these in a terminal, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-      );
     });
 
-    // An update the Inbox or a review window starts runs with that process's
-    // PATH, which often lacks ~/.local/bin (Claude Code's native installer's
-    // folder): the plugin must still be updated, from the folder Claude Code
-    // installed itself into, as the Inbox's launcher finds it.
-    for (const folder of [".local/bin", ".claude/local"]) {
-      test(`claude only in ~/${folder} (not on PATH): both update commands still run`, () => {
-        const s = setupClaudePluginSandbox({ claude: false });
-        mkdirSync(join(s.sandbox.home, folder), { recursive: true });
-        writeFileSync(join(s.sandbox.home, folder, "claude"), FAKE_CLAUDE, { mode: 0o755 });
-        const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-          ...s.env,
-          FAKE_CLAUDE_NEW_VERSION: "0.28.11",
-        });
-        expect(code).toBe(0);
-        expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-        expect(out).toContain("Claude Code plugin: updated to 0.28.11 (restart Claude Code to load it).");
-        expect(out).not.toContain(MANUAL_PLUGIN_COMMANDS);
-      });
-    }
-
-    test("--skip-claude-plugin is remembered in install-flags.json", () => {
+    test("--skip-claude-plugin is accepted as a no-op compatibility flag without failing", () => {
       const s = setupClaudePluginSandbox({});
       const { code } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, "--skip-claude-plugin"], s.env);
       expect(code).toBe(0);
-      expect(
-        JSON.parse(readFileSync(join(s.sandbox.home, ".plannotator", "install-flags.json"), "utf-8")),
-      ).toEqual({ v: 1, flags: ["skip-skills", "skip-claude-plugin"] });
-    });
-
-    test("a --version pin skips the update: a pinned binary keeps the plugin it has", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, "--version", "v0.27.0"], s.env);
-      expect(code).toBe(0);
       expect(s.calls()).toEqual([]);
-      expect(out).toContain(
-        "Claude Code plugin: not updated: pinned to v0.27.0; updating would install the newest plugin.\n",
-      );
-      expect(out).toContain(
-        `Update the Claude Code plugin: run these in a terminal, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-      );
-    });
-
-    test("auto-update's --version (the newest release, exported as PLANNOTATOR_UPDATE_VERSION) is not a pin", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, "--version", "v99.9.9"], {
-        ...s.env,
-        PLANNOTATOR_UPDATE_VERSION: "v99.9.9",
-      });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual(CLAUDE_PLUGIN_COMMANDS);
-    });
-
-    test("a missing plannotator marketplace prints the re-add command instead", () => {
-      const s = setupClaudePluginSandbox({});
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_FAIL: "marketplace",
-        FAKE_CLAUDE_FAIL_MESSAGE: MISSING_MARKETPLACE,
-      });
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([CLAUDE_PLUGIN_COMMANDS[0]]);
-      expect(out).toContain(
-        `Claude Code plugin: could not update it (the plannotator marketplace is not registered). Re-add it, then restart Claude Code:\n${READD_PLUGIN_COMMANDS}`,
-      );
-      expect(out).toContain(
-        `Re-add the Claude Code plugin's marketplace: run these in a terminal, then restart Claude Code:\n${READD_PLUGIN_COMMANDS}`,
-      );
-      expect(out).not.toContain(MANUAL_PLUGIN_COMMANDS);
-    });
-
-    test("its temporary files live in a private mktemp directory that is removed afterwards", () => {
-      const s = setupClaudePluginSandbox({});
-      const tmp = join(s.sandbox.home, "tmp");
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_HANG: "1",
-        PLANNOTATOR_CLAUDE_PLUGIN_TIMEOUT: "1",
-      });
-      expect(code).toBe(0);
-      expect(readdirSync(tmp).filter((n) => n.includes("claude-plugin") || n.includes("time-limit"))).toEqual([]);
-    }, 30_000);
-
-    test("no temporary directory: nothing runs, the manual commands are printed", () => {
-      const s = setupClaudePluginSandbox({});
-      // mktemp fails only for the plugin update's directory.
-      writeFileSync(
-        join(s.sandbox.stub, "mktemp"),
-        `#!/bin/bash\ncase "$*" in *claude-plugin*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n`,
-        { mode: 0o755 },
-      );
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([]);
-      expect(out).toContain(
-        `Claude Code plugin: could not update it (no temporary directory). Run these, then restart Claude Code:\n${MANUAL_PLUGIN_COMMANDS}`,
-      );
+      expect(existsSync(join(s.sandbox.home, ".local", "bin", "asis"))).toBe(true);
     });
   },
 );
@@ -4447,146 +3922,14 @@ const OPENER = process.platform === "darwin" ? "open" : "xdg-open";
 const PAGE = "https://plannotator.ai/plugin-update";
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
-  "install.sh alerts once when open Claude Code sessions cannot load the updated plugin (fake notifier)",
+  "install.sh does not emit Claude Code plugin update alerts (fake notifier)",
   () => {
-    test("updated from a plugin older than 0.28.52, with a session open: one alert with the reload words", () => {
+    test("never invokes osascript/notify-send/xdg-open", () => {
       const s = setupAlertSandbox({ from: "0.28.7" });
       const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, { ...s.env, FAKE_CLAUDE_NEW_VERSION: "0.28.61" });
       expect(code).toBe(0);
-      expect(s.alerts()).toEqual([{ tool: NOTIFIER, ...ALERT_UPDATED }]);
-      expect(s.pages()).toEqual([`${OPENER} ${PAGE}?state=reload&from=0.28.7&to=0.28.61`]);
-    });
-
-    test("updated from 0.28.52 or newer (sessions reload themselves): no alert", () => {
-      const s = setupAlertSandbox({ from: "0.28.52" });
-      // The fake moves the commit (aaaaaaa to bbbbbbb), so this is an update.
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, { ...s.env, FAKE_CLAUDE_NEW_VERSION: "0.28.61" });
-      expect(code).toBe(0);
-      expect(out).toContain("Claude Code plugin: updated to 0.28.52");
       expect(s.alerts()).toEqual([]);
       expect(s.pages()).toEqual([]);
-    });
-
-    test("already current: no alert", () => {
-      const s = setupAlertSandbox({ from: "0.28.7" });
-      // Without FAKE_CLAUDE_NEW_VERSION the fake leaves the registry as it is.
-      writeFileSync(join(s.sandbox.stub, "claude"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n`, { mode: 0o755 });
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(out).toContain("Claude Code plugin: already up to date (0.28.7).");
-      expect(s.alerts()).toEqual([]);
-      expect(s.pages()).toEqual([]);
-    });
-
-    test("fresh install (no plugin installed): no alert", () => {
-      const s = setupAlertSandbox({});
-      rmSync(s.registryPath);
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.alerts()).toEqual([]);
-      expect(s.pages()).toEqual([]);
-    });
-
-    const silent: Array<[string, Record<string, string>, Parameters<typeof setupAlertSandbox>[0]]> = [
-      ["PLANNOTATOR_INSTALL_NOTIFY=0", { PLANNOTATOR_INSTALL_NOTIFY: "0" }, {}],
-      ["PLANNOTATOR_INSTALL_NOTIFY=off", { PLANNOTATOR_INSTALL_NOTIFY: "off" }, {}],
-      ["CI", { CI: "true" }, {}],
-      ["an SSH session", { SSH_CONNECTION: "10.0.0.2 52000 10.0.0.1 22" }, {}],
-      ["the test sandbox", { PLANNOTATOR_TEST_SANDBOX: "1" }, {}],
-      ["no Claude Code session open (stale pid file)", {}, { session: "dead" }],
-      ["no Claude Code sessions folder", {}, { session: "none" }],
-    ];
-    for (const [name, env, opts] of silent) {
-      test(`${name}: no alert, the update itself still happens`, () => {
-        const s = setupAlertSandbox(opts);
-        const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-          ...s.env,
-          ...env,
-          FAKE_CLAUDE_NEW_VERSION: "0.28.61",
-        });
-        expect(code).toBe(0);
-        expect(out).toContain("Claude Code plugin: updated to 0.28.61");
-        expect(s.alerts()).toEqual([]);
-        expect(s.pages()).toEqual([]);
-      expect(s.pages()).toEqual([]);
-      });
-    }
-
-    test.skipIf(process.platform !== "linux")("Linux without a display: no alert", () => {
-      const s = setupAlertSandbox({});
-      const { DISPLAY: _d, ...env } = s.env;
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, { ...env, FAKE_CLAUDE_NEW_VERSION: "0.28.61" });
-      expect(code).toBe(0);
-      expect(s.alerts()).toEqual([]);
-      expect(s.pages()).toEqual([]);
-    });
-
-    test("the plugin could not be updated: one alert with the could-not-update words", () => {
-      const s = setupAlertSandbox({ from: "0.28.7" });
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, { ...s.env, FAKE_CLAUDE_FAIL: "marketplace" });
-      expect(code).toBe(0);
-      expect(s.alerts()).toEqual([{ tool: NOTIFIER, ...ALERT_NOT_UPDATED }]);
-      // The stub release is v99.9.9: the version the plugin should be at.
-      expect(s.pages()).toEqual([`${OPENER} ${PAGE}?state=manual&from=0.28.7&to=99.9.9`]);
-    });
-
-    test("no claude CLI found (manual): the could-not-update alert", () => {
-      const s = setupAlertSandbox({ from: "0.28.7", claude: false });
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.alerts()).toEqual([{ tool: NOTIFIER, ...ALERT_NOT_UPDATED }]);
-      expect(s.pages()).toEqual([`${OPENER} ${PAGE}?state=manual&from=0.28.7&to=99.9.9`]);
-    });
-
-    test("opted out of the plugin update (skipped): no alert", () => {
-      const s = setupAlertSandbox({ from: "0.28.7" });
-      const { code } = runInstallSh(s.sandbox, [...PLUGIN_INSTALL_ARGS, "--skip-claude-plugin"], s.env);
-      expect(code).toBe(0);
-      expect(s.alerts()).toEqual([]);
-      expect(s.pages()).toEqual([]);
-    });
-
-    test("PLANNOTATOR_BROWSER=none: the notification, no page", () => {
-      const s = setupAlertSandbox({});
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        // no-browser-guard: sentinel under test (the installer's "none" handling)
-        PLANNOTATOR_BROWSER: "none",
-        FAKE_CLAUDE_NEW_VERSION: "0.28.61",
-      });
-      expect(code).toBe(0);
-      expect(s.alerts()).toHaveLength(1);
-      expect(s.pages()).toEqual([]);
-    });
-
-    test("PLANNOTATOR_BROWSER naming a program: that program gets the page", () => {
-      const s = setupAlertSandbox({});
-      const browser = join(s.sandbox.home, "my-browser");
-      writeFileSync(browser, FAKE_NOTIFIER, { mode: 0o755 });
-      const { code } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        PLANNOTATOR_BROWSER: browser,
-        FAKE_CLAUDE_NEW_VERSION: "0.28.61",
-      });
-      expect(code).toBe(0);
-      expect(s.pages()).toEqual([`my-browser ${PAGE}?state=reload&from=0.28.7&to=0.28.61`]);
-    });
-
-    test("a failing notifier never fails the install", () => {
-      const s = setupAlertSandbox({ from: "0.28.7" });
-      const { code, out } = runInstallSh(s.sandbox, PLUGIN_INSTALL_ARGS, {
-        ...s.env,
-        FAKE_CLAUDE_NEW_VERSION: "0.28.61",
-        FAKE_NOTIFY_FAIL: "1",
-      });
-      expect(code).toBe(0);
-      expect(s.alerts()).toHaveLength(1);
-      expect(s.pages()).toHaveLength(1);
-      expect(out).not.toContain("notifier failed");
-      expect(JSON.parse(readFileSync(join(s.sandbox.home, ".plannotator", "install-flags.json"), "utf-8"))).toEqual({
-        v: 1,
-        flags: ["skip-skills"],
-      });
     });
   },
 );
@@ -4811,192 +4154,33 @@ const ocLines = (out: string) => out.split("\n").filter((line) => line.startsWit
 const MANUAL_OC2 = "To load 99.9.9, run: opencode2 models && opencode2 plugin update @plannotator/opencode@latest";
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
-  "install.sh updates a running OpenCode 2 service's plugin (fake opencode2, sandbox HOME)",
+  "install.sh preserves OpenCode 2 service plugins and caches (fake opencode2, sandbox HOME)",
   () => {
-    test("running, unpinned, older: plugin update with the configured spec, read back, one line; the cache stays", () => {
+    test("never invokes opencode2 or clears upstream OpenCode plugin caches", () => {
       const s = setupOpenCode2Sandbox();
       const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, s.env);
       expect(code).toBe(0);
-      expect(s.args()).toEqual(["service status", "plugin list", "plugin update @plannotator/opencode@latest", "plugin list"]);
-      // `plugin list` / `plugin update` answer for the folder they run in: always $HOME.
-      for (const call of s.calls()) expect(call.cwd).toBe(s.sandbox.home);
-      expect(ocLines(out)).toEqual(["OpenCode 2: the running service now uses Plannotator 99.9.9. Nothing was restarted."]);
-      expect(s.loaded()).toBe("99.9.9");
-      // With the entry gone the service would answer "No plugin updates available" next time.
+      expect(s.calls()).toEqual([]);
       expect(existsSync(s.generation)).toBe(true);
-    });
-
-    test("the bare spec is passed as it is configured", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_SPEC: "@plannotator/opencode" });
-      expect(code).toBe(0);
-      expect(s.args()).toContain("plugin update @plannotator/opencode");
-    });
-
-    test("the service loads the new plugin a moment after the update returns: it waits for it", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_LOAD_AFTER: "2" });
-      expect(code).toBe(0);
-      expect(ocLines(out)).toEqual(["OpenCode 2: the running service now uses Plannotator 99.9.9. Nothing was restarted."]);
-    });
-
-    test("a folder the service has not opened yet answers 'No plugins found' at first: it asks again", () => {
-      const s = setupOpenCode2Sandbox({ misses: 2 });
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.args().filter((a) => a === "plugin list").length).toBeGreaterThanOrEqual(3);
-      expect(ocLines(out)).toEqual(["OpenCode 2: the running service now uses Plannotator 99.9.9. Nothing was restarted."]);
-    });
-
-    test("already current: says so, no update", () => {
-      const s = setupOpenCode2Sandbox({ version: "99.9.9" });
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.args()).toEqual(["service status", "plugin list"]);
-      expect(ocLines(out)).toEqual(["OpenCode 2: the running service already uses Plannotator 99.9.9."]);
-      expect(existsSync(s.generation)).toBe(true);
-    });
-
-    test("a spec pinned to an exact version is left alone, and says so", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_SPEC: "@plannotator/opencode@0.29.0" });
-      expect(code).toBe(0);
-      expect(s.args()).toEqual(["service status", "plugin list"]);
-      expect(ocLines(out)).toEqual(["OpenCode 2: the Plannotator plugin is pinned to 0.29.0; left as it is."]);
       expect(s.loaded()).toBe("0.29.0");
-    });
-
-    test("any other spec (a range, a path): nothing runs, nothing said, the cache is cleared as before", () => {
-      for (const spec of ["@plannotator/opencode@^0.29.0", "file:///work/plannotator"]) {
-        const s = setupOpenCode2Sandbox();
-        const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_SPEC: spec });
-        expect(code).toBe(0);
-        expect(s.args()).toEqual(["service status", "plugin list"]);
-        expect(ocLines(out)).toEqual([]);
-        expect(existsSync(s.generation)).toBe(false);
-      }
-    });
-
-    test("the service is not running: only `service status`, nothing said, the cache cleared as before (the next start loads the newest)", () => {
-      for (const status of ["stopped", "fail"]) {
-        const s = setupOpenCode2Sandbox();
-        const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_STATUS: status });
-        expect(code).toBe(0);
-        expect(s.args()).toEqual(["service status"]);
-        expect(ocLines(out)).toEqual([]);
-        expect(out).not.toContain("Updating the Plannotator plugin in the running OpenCode 2 service");
-        expect(existsSync(s.generation)).toBe(false);
-      }
-    });
-
-    test("the service has no Plannotator plugin: no update, nothing said", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_NO_ROW: "1", PLANNOTATOR_OPENCODE2_WAIT: "1" });
-      expect(code).toBe(0);
-      expect(s.args().every((a) => a === "service status" || a === "plugin list")).toBe(true);
       expect(ocLines(out)).toEqual([]);
-      expect(existsSync(s.generation)).toBe(false);
     });
 
-    test("registry down (exit 0, 'No plugin updates available'): read back, the old version named, the command to run; the cache stays", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_UPDATE: "noop", PLANNOTATOR_OPENCODE2_WAIT: "1" });
-      expect(code).toBe(0);
-      expect(ocLines(out)).toEqual([`OpenCode 2: the running service still uses Plannotator 0.29.0. ${MANUAL_OC2}`]);
-      expect(existsSync(s.generation)).toBe(true);
-    });
-
-    test("a broken new package ('Updated', exit 0, old plugin still active): never reported as updated", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_UPDATE: "broken", PLANNOTATOR_OPENCODE2_WAIT: "1" });
-      expect(code).toBe(0);
-      expect(out).not.toContain("now uses Plannotator");
-      expect(ocLines(out)).toEqual([`OpenCode 2: the running service still uses Plannotator 0.29.0. ${MANUAL_OC2}`]);
-    });
-
-    test("plugin update exits non-zero: its reason and the command, no wait", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_UPDATE: "fail" });
-      expect(code).toBe(0);
-      expect(s.args()).toEqual(["service status", "plugin list", "plugin update @plannotator/opencode@latest"]);
-      expect(ocLines(out)).toEqual([
-        `OpenCode 2: the running service still uses Plannotator 0.29.0 (opencode2 exited 1: Error: Plugin is not configured: @plannotator/opencode@latest). ${MANUAL_OC2}`,
-      ]);
-    });
-
-    test("plugin update hangs: stopped at the time limit, the install goes on and succeeds", () => {
-      const s = setupOpenCode2Sandbox();
-      const started = Date.now();
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, FAKE_OC2_UPDATE: "hang", PLANNOTATOR_OPENCODE2_TIMEOUT: "1" });
-      expect(code).toBe(0);
-      expect(Date.now() - started).toBeLessThan(25_000);
-      expect(ocLines(out)).toEqual([`OpenCode 2: the running service still uses Plannotator 0.29.0 (timed out after 1s). ${MANUAL_OC2}`]);
-      // The install carried on past the step.
-      expect(out).toContain("OPENCODE USERS");
-    });
-
-    test("service status or plugin list hangs: stopped at the time limit, nothing said", () => {
-      for (const env of [{ FAKE_OC2_STATUS: "hang" }, { FAKE_OC2_LIST: "hang" }]) {
-        const s = setupOpenCode2Sandbox();
-        const started = Date.now();
-        const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, { ...s.env, ...env, PLANNOTATOR_OPENCODE2_TIMEOUT: "1" });
-        expect(code).toBe(0);
-        expect(Date.now() - started).toBeLessThan(25_000);
-        expect(s.args()).not.toContain("plugin update @plannotator/opencode@latest");
-        expect(ocLines(out)).toEqual([]);
-      }
-    });
-
-    test("a pinned install (--version) never touches the service; an auto-update run does", () => {
-      const pinned = setupOpenCode2Sandbox();
-      const r1 = runInstallSh(pinned.sandbox, [...OC2_UPDATE_ARGS, "--version", "v0.27.0"], pinned.env);
-      expect(r1.code).toBe(0);
-      expect(pinned.calls()).toEqual([]);
-      const auto = setupOpenCode2Sandbox();
-      const r2 = runInstallSh(auto.sandbox, [...OC2_UPDATE_ARGS, "--version", "v99.9.9"], { ...auto.env, PLANNOTATOR_UPDATE_VERSION: "v99.9.9" });
-      expect(r2.code).toBe(0);
-      expect(auto.args()).toContain("plugin update @plannotator/opencode@latest");
-    });
-
-    test("the OpenCode opt-out never runs opencode2", () => {
-      const s = setupOpenCode2Sandbox();
-      const { code } = runInstallSh(s.sandbox, [...OC2_UPDATE_ARGS, "--skip-opencode"], s.env);
+    test("even with --skip-opencode omitted, @plannotator/opencode caches stay untouched", () => {
+      const s = setupOpenCode2Sandbox({ version: "0.29.0" });
+      const { code } = runInstallSh(s.sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], s.env);
       expect(code).toBe(0);
       expect(s.calls()).toEqual([]);
       expect(existsSync(s.generation)).toBe(true);
-    });
-
-    test("no opencode2 on PATH: the OpenCode 2 cache is cleared as before", () => {
-      const s = setupOpenCode2Sandbox({ opencode2: false });
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(ocLines(out)).toEqual([]);
-      expect(existsSync(s.generation)).toBe(false);
-    });
-
-    test("no temporary directory: nothing runs", () => {
-      const s = setupOpenCode2Sandbox();
-      writeFileSync(
-        join(s.sandbox.stub, "mktemp"),
-        `#!/bin/bash\ncase "$*" in *plannotator-opencode2*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n`,
-        { mode: 0o755 },
-      );
-      const { code, out } = runInstallSh(s.sandbox, OC2_UPDATE_ARGS, s.env);
-      expect(code).toBe(0);
-      expect(s.calls()).toEqual([]);
-      expect(ocLines(out)).toEqual([]);
+      expect(readFileSync(join(s.sandbox.home, ".local", "bin", "asis"), "utf8")).toBe(FAKE_BINARY);
     });
   },
 );
 
-describe("Claude Code plugin update: every installer (source scan)", () => {
-  test("each installer takes the opt-out flag, env var and config key", () => {
-    const sh = readScript("install.sh");
+describe("Claude Code plugin update: Windows installers (source scan)", () => {
+  test("Windows installers take the opt-out flag, env var and config key", () => {
     const ps = readScript("install.ps1");
     const cmd = readScript("install.cmd");
-    expect(sh).toContain("        --skip-claude-plugin)");
-    expect(sh).toContain('case "${PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE:-}" in');
-    expect(sh).toContain("for _agent in codex gemini kiro vibe opencode qwen skills claudePlugin; do");
     expect(ps).toContain("[switch]$SkipClaudePlugin");
     expect(ps).toContain("$env:PLANNOTATOR_SKIP_CLAUDE_PLUGIN_UPDATE -match");
     expect(ps).toContain("$cfg.skipInstall.claudePlugin -is [bool]");
@@ -5005,9 +4189,8 @@ describe("Claude Code plugin update: every installer (source scan)", () => {
     expect(cmd).toContain("'skills','claudePlugin'");
   });
 
-  test("each installer runs the update after the legacy hooks.json repair", () => {
+  test("Windows installers run the update after the legacy hooks.json repair", () => {
     const pairs: Array<[string, string, string]> = [
-      ["install.sh", 'repair_legacy_plugin_hooks "$PLUGIN_MARKETPLACE_DIR" || true', "update_claude_plugin_if_installed || true"],
       ["install.ps1", "try { Repair-LegacyPluginHooks -Clone $pluginMarketplaceDir } catch { }", "try { Update-ClaudePluginIfInstalled } catch { }"],
       ["install.cmd", 'if exist "!PLUGIN_HOOKS!" call :RepairLegacyPluginHooks', "\ncall :UpdateClaudePlugin\n"],
     ];
@@ -5019,10 +4202,8 @@ describe("Claude Code plugin update: every installer (source scan)", () => {
     }
   });
 
-  test("every installer updates, and tells people to update, the user scope", () => {
-    // `claude plugin update` auto-detects the scope on current Claude Code: from
-    // inside a project with a project-scope install it would update that one.
-    for (const name of ["install.sh", "install.ps1", "install.cmd"]) {
+  test("Windows installers update, and tell people to update, the user scope", () => {
+    for (const name of ["install.ps1", "install.cmd"]) {
       const script = readScript(name);
       const bare = script.split("\n").filter((l) => /plugin update (plannotator@plannotator|\$\{CLAUDE_PLUGIN_ID\}|\$claudePluginId|' \+ \$id)/.test(l) && !l.includes("--scope user") && !/'--scope', 'user'|"--scope", "user"/.test(l) && !/^\s*(#|REM )/.test(l));
       expect({ name, bare }).toEqual({ name, bare: [] });
@@ -5576,14 +4757,13 @@ function piStepTests(runner: PiRunner) {
 }
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
-  "install.sh updates the Pi extension to the release (fake pi, sandbox HOME, #902)",
+  "install.sh does not update Pi extensions on PATH (fake pi, sandbox HOME)",
   () => {
-    piStepTests("install.sh");
-
-    test("the closing PI USERS section tells install and update apart", () => {
+    test("never invokes pi update or pi install and still prints PI USERS instructions", () => {
       const s = setupPiSandbox({ source: PI_SOURCE, installed: PI_RELEASE, latest: PI_RELEASE });
       const r = runInstallSh(s.sandbox, PI_INSTALL_ARGS, s.env);
       expect(r.code).toBe(0);
+      expect(s.calls()).toEqual([]);
       const section = r.out.slice(r.out.indexOf("  PI USERS"));
       expect(section).toContain(`  pi install ${PI_SOURCE}\n`);
       expect(section).toContain(`  pi update ${PI_SOURCE}\n`);
@@ -5695,7 +4875,6 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
     const sandbox = setupInstallSandbox({ gh: "pass-all", git: "repo-copy" });
     roots.push(join(sandbox.home, ".."));
     const data = join(sandbox.home, "plannotator data");
-    // The run's data dir (PLANNOTATOR_DATA_DIR below) is where the installer reads config.json.
     if (opts.config) {
       mkdirSync(data, { recursive: true });
       writeFileSync(join(data, "config.json"), opts.config);
@@ -5703,166 +4882,45 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
     const qwenDir = join(sandbox.home, ".qwen");
     if (opts.qwenDir ?? true) {
       mkdirSync(qwenDir, { recursive: true });
-      // A real Qwen Code folder has its settings.json.
       const marker = opts.marker === undefined ? "settings.json" : opts.marker;
       if (marker) writeFileSync(join(qwenDir, marker), "{}\n");
     }
     if (opts.qwenCli ?? true) writeFakeQwen(sandbox.stub);
     const log = join(sandbox.home, "qwen-calls.log");
+    const stateDir = join(sandbox.home, ".local", "state", "asis");
     const run = (args: string[] = [], env: Record<string, string> = {}) =>
-      runInstallSh(sandbox, [...QWEN_ARGS, ...args], { FAKE_QWEN_LOG: log, FAKE_QWEN_HOME: sandbox.home, PLANNOTATOR_DATA_DIR: data, ...env });
+      runInstallSh(sandbox, [...QWEN_ARGS, ...args], { FAKE_QWEN_LOG: log, FAKE_QWEN_HOME: sandbox.home, PLANNOTATOR_DATA_DIR: data, ASIS_STATE_DIR: stateDir, ...env });
     const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
     const calls = () => lines().map((line) => line.slice(line.indexOf("|") + 1));
     const extensionCalls = () => calls().filter((call) => call.startsWith("extensions "));
-    const callDirs = () => lines().map((line) => line.slice(0, line.indexOf("|")));
     return {
       home: sandbox.home,
       stub: sandbox.stub,
       data,
-      stable: join(data, "qwen-code", "extension"),
+      stateDir,
       qwenDir,
       run,
       calls,
       extensionCalls,
-      callDirs,
       ...qwenFiles(qwenDir),
     };
   }
 
-  test("installs the extension from the data folder with qwen, and the Qwen skills; the run succeeds", () => {
-    const q = qwenSandbox();
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Installing the Qwen Code extension...\nQwen Code extension: installed (restart Qwen Code to load it).\n");
-    expect(q.calls()).toEqual(["--version", `extensions install ${q.stable} --consent`]);
-    // Run outside any project, so no project's .qwen settings take part.
-    for (const dir of q.callDirs()) expect(dir).toContain("plannotator-qwen.");
-    // Qwen records the source; it must be a path that stays.
-    expect(q.record().source).toBe(q.stable);
-    expect(readFileSync(join(q.stable, "hooks", "hooks.json"), "utf8")).toBe(qwenSource("hooks/hooks.json"));
-    expect(readFileSync(join(q.extension, "hooks", "hooks.json"), "utf8")).toBe(qwenSource("hooks/hooks.json"));
-    expect(readFileSync(join(q.extension, "qwen-extension.json"), "utf8")).toBe(qwenSource("qwen-extension.json"));
-    for (const skill of QWEN_SKILLS) {
-      expect(readFileSync(join(q.qwenDir, "skills", skill, "SKILL.md"), "utf8")).toBe(
-        readFileSync(join(scriptsDir, "..", "apps", "qwen-code", "skills", skill, "SKILL.md"), "utf8"),
-      );
-    }
-    expect(readFileSync(join(q.home, "git-sparse.log"), "utf8")).toContain(" apps/qwen-code");
-    expect(r.out).toContain("  QWEN CODE USERS");
-    expect(r.out).toContain("Qwen Code asks you to confirm the plan");
-    expect(r.out).toContain(`Skills are installed to ${q.qwenDir}/skills/:`);
-  });
-
-  test("a re-run with the same version runs no extension command and changes nothing in Qwen", () => {
-    const q = qwenSandbox();
-    expect(q.run().code).toBe(0);
-    const record = readFileSync(join(q.extension, ".qwen-extension-install.json"), "utf8");
-    const state = readFileSync(join(q.qwenDir, "extension-store", "state.json"), "utf8");
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Qwen Code extension: already up to date.");
-    expect(q.extensionCalls()).toHaveLength(1);
-    expect(readFileSync(join(q.extension, ".qwen-extension-install.json"), "utf8")).toBe(record);
-    expect(readFileSync(join(q.qwenDir, "extension-store", "state.json"), "utf8")).toBe(state);
-  });
-
-  test("another version is updated with qwen extensions update, keeping the id; never uninstalled", () => {
-    const q = qwenSandbox();
-    expect(q.run().code).toBe(0);
-    const [[id]] = q.policies();
-    q.makeOlder();
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Updating the Qwen Code extension...\nQwen Code extension: updated (restart Qwen Code to load it).\n");
-    expect(q.extensionCalls().slice(1)).toEqual(["extensions update plannotator"]);
-    expect(q.extensionCalls().some((call) => call.includes("uninstall"))).toBe(false);
-    expect(q.installedVersion()).toBe(JSON.parse(qwenSource("qwen-extension.json")).version);
-    expect(readFileSync(join(q.extension, "hooks", "hooks.json"), "utf8")).toBe(qwenSource("hooks/hooks.json"));
-    expect(q.policies().map(([key]) => key)).toEqual([id]);
-  });
-
-  for (const how of ["default", "project"] as const) {
-    test(`an extension turned off (${how === "default" ? "everywhere" : "in one project"}) stays off through an update, and the installer says so`, () => {
-      const q = qwenSandbox();
-      expect(q.run().code).toBe(0);
-      q.turnOff(how);
-      const before = q.policies();
-      q.makeOlder();
-      const r = q.run();
-      expect(r.code).toBe(0);
-      expect(q.installedVersion()).toBe(JSON.parse(qwenSource("qwen-extension.json")).version);
-      expect(q.policies()).toEqual(before);
-      expect(r.out).toContain("Qwen Code extension: updated (restart Qwen Code to load it).\nIt stays turned off where you turned it off in Qwen Code.\n");
-      expect(r.out).toContain("The plannotator extension is turned off in Qwen Code");
-      expect(r.out).not.toContain("the plan opens in your");
-    });
-  }
-
-  test("a turned-off rule in Qwen's older enablement file is read too; an enabled extension says nothing", () => {
-    const q = qwenSandbox();
-    expect(q.run().code).toBe(0);
-    q.makeOlder();
-    expect(q.run().out).not.toContain("It stays turned off");
-    q.makeOlder();
-    writeFileSync(join(q.qwenDir, "extensions", "extension-enablement.json"), JSON.stringify({ plannotator: { overrides: ["!/*"] } }));
-    expect(q.run().out).toContain("It stays turned off where you turned it off in Qwen Code.");
-  });
-
-  test("an update qwen did not make (it exits 0) is reported, and the installed one kept", () => {
-    const q = qwenSandbox();
-    expect(q.run().code).toBe(0);
-    q.makeOlder();
-    const r = q.run([], { FAKE_QWEN_UPDATE_FAIL: "1" });
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Qwen Code extension: could not update it (Update failed: disk full). The installed one was left as it was.");
-    expect(r.out).toContain("To try again by hand: qwen extensions update plannotator");
-    expect(r.out).toContain("The plan-review extension could not be installed");
-    expect(q.installedVersion()).toBe("0.0.1");
-    expect(r.out).toContain("YOU'RE ALL SET!");
-  });
-
-  test("a linked extension (qwen extensions link) is left alone, quietly", () => {
-    const q = qwenSandbox();
-    q.seedLink();
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(q.extensionCalls()).toEqual([]);
-    expect(r.out).toContain("Qwen Code extension: linked from a local folder (qwen extensions link), left as it is.");
-    expect(r.out).not.toContain("could not");
-    expect(r.out).not.toContain("the plan opens in your");
-    expect(q.record().type).toBe("link");
-  });
-
-  test("an extension installed from another source is left alone, and says from where", () => {
+  test("installs asis-* Qwen skills while preserving upstream Plannotator Qwen extension", () => {
     const q = qwenSandbox();
     q.seedForeign();
     const r = q.run();
     expect(r.code).toBe(0);
     expect(q.extensionCalls()).toEqual([]);
-    expect(r.out).toContain("Qwen Code extension: installed from /elsewhere/plannotator, not by this installer, so it was left as it is.");
+    for (const skill of ["asis-review", "asis-annotate", "asis-last"]) {
+      expect(existsSync(join(q.qwenDir, "skills", skill, "SKILL.md"))).toBe(true);
+      expect(readFileSync(join(q.qwenDir, "skills", skill, "SKILL.md"), "utf8")).toContain(skill);
+    }
     expect(readFileSync(join(q.extension, "hooks", "hooks.json"), "utf8")).toBe('{"hooks":{}}\n');
+    expect(r.out).toContain("  QWEN CODE USERS");
+    expect(r.out).toContain(`Skills are installed to ${q.qwenDir}/skills/:`);
+    expect(r.out).toContain("/asis-review, /asis-annotate, /asis-last");
   });
-
-  test("a failed first install is reported with the command to run, and never fails the install", () => {
-    const q = qwenSandbox();
-    const r = q.run([], { FAKE_QWEN_INSTALL_FAIL: "1" });
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Qwen Code extension: could not install it (qwen exited 1: Install failed: disk full).");
-    expect(r.out).toContain(`To try again by hand: qwen extensions install "${q.stable}"`);
-    expect(r.out).toContain("The plan-review extension could not be installed");
-    expect(existsSync(q.extension)).toBe(false);
-    // The skills still install.
-    expect(existsSync(join(q.qwenDir, "skills", "plannotator-review", "SKILL.md"))).toBe(true);
-  });
-
-  test("a qwen that hangs is stopped at the time limit and the install goes on", () => {
-    const q = qwenSandbox();
-    const started = Date.now();
-    const r = q.run([], { FAKE_QWEN_HANG: "1", PLANNOTATOR_QWEN_EXTENSION_TIMEOUT: "1" });
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("Qwen Code extension: could not install it (timed out after 1s).");
-    expect(Date.now() - started).toBeLessThan(40_000);
-  }, 45_000);
 
   for (const version of ["0.12.9", "0.6.0"]) {
     test(`Qwen Code ${version} (before extension hooks): nothing installed, and it says to update`, () => {
@@ -5870,27 +4928,8 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
       const r = q.run([], { FAKE_QWEN_VERSION: version });
       expect(r.code).toBe(0);
       expect(q.calls()).toEqual(["--version"]);
-      expect(r.out).toContain(`Qwen Code ${version} is older than 0.13.0, so nothing was installed for it. Update Qwen Code to use plan review.`);
+      expect(r.out).toContain(`Qwen Code ${version} is older than 0.13.0`);
       expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-      expect(existsSync(q.extension)).toBe(false);
-      expect(r.out).not.toContain("Skills are installed to");
-      expect(r.out).not.toContain("the plan opens in your");
-    });
-  }
-
-  test("a release from before the Qwen Code integration: no extension, and no claim that skills were installed", () => {
-    const q = qwenSandbox();
-    const r = q.run([], { GIT_SHIM_NO_QWEN: "1" });
-    expect(r.code).toBe(0);
-    expect(r.out).toContain("This release has no Qwen Code extension.");
-    expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-    expect(r.out).not.toContain("Skills are installed to");
-  });
-
-  for (const version of ["0.13.0", "0.26.2-nightly.20261020", "not a version"]) {
-    test(`Qwen Code reporting "${version}" gets the extension`, () => {
-      const q = qwenSandbox();
-      expect(q.run([], { FAKE_QWEN_VERSION: version }).out).toContain("Qwen Code extension: installed");
     });
   }
 
@@ -5905,73 +4944,16 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
       const r = q.run([...args], env);
       expect(r.code).toBe(0);
       expect(r.out).toContain(`Qwen Code: detected, skipped (${sourceName}).`);
-      expect(r.out).toContain("The installed Qwen Code extension was left untouched.");
       expect(q.calls()).toEqual([]);
       expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-      expect(existsSync(q.stable)).toBe(false);
-      expect(readFileSync(join(q.extension, "hooks", "hooks.json"), "utf8")).toBe('{"hooks":{}}\n');
     });
   }
 
   test("--skip-qwen is remembered for auto-update", () => {
     const q = qwenSandbox();
     expect(q.run(["--skip-qwen"]).code).toBe(0);
-    const flags = JSON.parse(readFileSync(join(q.data, "install-flags.json"), "utf8"));
+    const flags = JSON.parse(readFileSync(join(q.stateDir, "install-flags.json"), "utf8"));
     expect(flags.flags).toContain("skip-qwen");
-  });
-
-  test("no Qwen folder: nothing Qwen-related runs or prints, even with qwen on PATH", () => {
-    const q = qwenSandbox({ qwenDir: false });
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(q.calls()).toEqual([]);
-    expect(existsSync(q.qwenDir)).toBe(false);
-    expect(r.out).not.toContain("Qwen Code");
-    expect(r.out).not.toContain("QWEN CODE USERS");
-  });
-
-  test("a ~/.qwen the skills CLI made (skills/ only, no qwen command) is not Qwen Code: nothing written or printed", () => {
-    const q = qwenSandbox({ marker: null, qwenCli: false });
-    mkdirSync(join(q.home, ".agents", "skills", "other-skill"), { recursive: true });
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    symlinkSync(join(q.home, ".agents", "skills", "other-skill"), join(q.qwenDir, "skills", "other-skill"));
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(readdirSync(join(q.qwenDir, "skills"))).toEqual(["other-skill"]);
-    expect(readdirSync(q.qwenDir)).toEqual(["skills"]);
-    expect(r.out).not.toContain("Qwen Code");
-    expect(r.out).not.toContain("QWEN CODE USERS");
-  });
-
-  test("a ~/.qwen with only skills/ counts once the qwen command is on PATH", () => {
-    const q = qwenSandbox({ marker: null });
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    expect(q.run().out).toContain("Qwen Code extension: installed");
-  });
-
-  for (const marker of ["settings.json", "installation_id", "projects", "extensions"]) {
-    test(`Qwen Code's ${marker} counts as Qwen Code without the qwen command: skills installed, the extension reported`, () => {
-      const q = qwenSandbox({ marker: null, qwenCli: false });
-      if (marker.includes(".") || marker === "installation_id") writeFileSync(join(q.qwenDir, marker), "x\n");
-      else mkdirSync(join(q.qwenDir, marker), { recursive: true });
-      const r = q.run();
-      expect(r.code).toBe(0);
-      expect(r.out).toContain("Qwen Code extension: not installed (the qwen command is not on PATH).");
-      expect(existsSync(join(q.qwenDir, "skills", "plannotator-last", "SKILL.md"))).toBe(true);
-      expect(existsSync(join(q.extension, "qwen-extension.json"))).toBe(false);
-    });
-  }
-
-  test("a Qwen skill the skills CLI linked is replaced, and what it pointed to is kept", () => {
-    const q = qwenSandbox();
-    const shared = join(q.home, "elsewhere", "plannotator-review");
-    mkdirSync(shared, { recursive: true });
-    writeFileSync(join(shared, "SKILL.md"), "shared copy\n");
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    symlinkSync(shared, join(q.qwenDir, "skills", "plannotator-review"));
-    expect(q.run().code).toBe(0);
-    expect(readFileSync(join(shared, "SKILL.md"), "utf8")).toBe("shared copy\n");
-    expect(readFileSync(join(q.qwenDir, "skills", "plannotator-review", "SKILL.md"), "utf8")).toContain("is_background: true");
   });
 
   test("QWEN_HOME with a leading ~ is the Qwen folder itself", () => {
@@ -5979,28 +4961,18 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
     mkdirSync(join(q.home, "qwen-home"), { recursive: true });
     const r = q.run([], { QWEN_HOME: "~/qwen-home" });
     expect(r.code).toBe(0);
-    expect(existsSync(join(q.home, "qwen-home", "skills", "plannotator-review", "SKILL.md"))).toBe(true);
-    expect(existsSync(join(q.home, "qwen-home", "extensions", "plannotator", "qwen-extension.json"))).toBe(true);
+    expect(existsSync(join(q.home, "qwen-home", "skills", "asis-review", "SKILL.md"))).toBe(true);
     expect(existsSync(q.qwenDir)).toBe(false);
-  });
-
-  test("--skip-skills: no extension and no Qwen skills, said plainly", () => {
-    const q = qwenSandbox();
-    const r = q.run(["--skip-skills"]);
-    expect(r.code).toBe(0);
-    expect(q.calls()).toEqual([]);
-    expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-    expect(r.out).toContain("so neither was\ninstalled or changed");
   });
 
   test("--model-invocable unlocks the Qwen copy of a chosen skill too", () => {
     const q = qwenSandbox();
-    const r = q.run(["--model-invocable", "plannotator-review"]);
+    const r = q.run(["--model-invocable", "asis-review"]);
     expect(r.code).toBe(0);
-    expect(readFileSync(join(q.qwenDir, "skills", "plannotator-review", "SKILL.md"), "utf8")).not.toContain(
+    expect(readFileSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"), "utf8")).not.toContain(
       "disable-model-invocation: true",
     );
-    expect(readFileSync(join(q.qwenDir, "skills", "plannotator-last", "SKILL.md"), "utf8")).toContain(
+    expect(readFileSync(join(q.qwenDir, "skills", "asis-last", "SKILL.md"), "utf8")).toContain(
       "disable-model-invocation: true",
     );
   });
@@ -6456,3 +5428,225 @@ describe.skipIf(PS_SHELLS.length === 0)("install.ps1 always leaves a plannotator
     }, QWEN_PS_TIMEOUT_MS);
   }
 });
+
+describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
+  "install.sh coexistence, ownership manifest, and journal recovery (R1)",
+  () => {
+    function setupCoexistenceArtifacts(sandbox: ReturnType<typeof setupInstallSandbox>, version = "0.1.0-asis") {
+      const artifactsDir = join(sandbox.home, "artifacts");
+      const skillsSourceDir = join(sandbox.home, "skills-source");
+      mkdirSync(artifactsDir, { recursive: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-review"), { recursive: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-annotate"), { recursive: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-last"), { recursive: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-inbox"), { recursive: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "core", "plannotator"), { recursive: true });
+
+      const os = process.platform === "darwin" ? "darwin" : "linux";
+      const arch = process.arch === "arm64" ? "arm64" : "x64";
+      const binaryName = `asis-${os}-${arch}`;
+      const binContent = `#!/bin/sh\necho "asis ${version}"\n`;
+      writeFileSync(join(artifactsDir, binaryName), binContent, { mode: 0o755 });
+      const binSha = createHash("sha256").update(binContent).digest("hex");
+      writeFileSync(join(artifactsDir, `${binaryName}.sha256`), `${binSha}  ${binaryName}\n`);
+
+      for (const skill of ["plannotator-review", "plannotator-annotate", "plannotator-last", "plannotator-inbox"]) {
+        writeFileSync(
+          join(skillsSourceDir, "apps", "skills", "claude", skill, "SKILL.md"),
+          `---\nname: ${skill}\ndescription: Use plannotator via ~/.local/bin/plannotator\n---\nRun plannotator.\n`,
+        );
+      }
+      writeFileSync(
+        join(skillsSourceDir, "apps", "skills", "core", "plannotator", "SKILL.md"),
+        `---\nname: plannotator\ndescription: Plannotator skill\n---\nRun plannotator.\n`,
+      );
+
+      return { artifactsDir, skillsSourceDir, binContent, binSha };
+    }
+
+    test("installs ~/.local/bin/asis alongside upstream plannotator, derives asis* skills, preserves upstream Codex Stop by default, and writes manifest", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir, binContent, binSha } = setupCoexistenceArtifacts(sandbox);
+      const upstreamBin = join(sandbox.home, ".local", "bin", "plannotator");
+      mkdirSync(join(sandbox.home, ".local", "bin"), { recursive: true });
+      writeFileSync(upstreamBin, "#!/bin/sh\necho upstream-plannotator\n", { mode: 0o755 });
+
+      mkdirSync(join(sandbox.home, ".claude", "skills", "plannotator"), { recursive: true });
+      writeFileSync(join(sandbox.home, ".claude", "skills", "plannotator", "SKILL.md"), "# upstream plannotator\n");
+
+      mkdirSync(join(sandbox.home, ".codex"), { recursive: true });
+      const codexHooksPath = join(sandbox.home, ".codex", "hooks.json");
+      const codexConfigPath = join(sandbox.home, ".codex", "config.toml");
+      writeFileSync(
+        codexHooksPath,
+        JSON.stringify(
+          {
+            hooks: {
+              Stop: [
+                {
+                  hooks: [
+                    {
+                      type: "command",
+                      command: "plannotator",
+                      statusMessage: "Upstream Stop",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(codexConfigPath, "# existing user config\n[features]\ncodex_hooks = true\n");
+
+      const { code, out } = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+
+      expect(code, out).toBe(0);
+      expect(readFileSync(upstreamBin, "utf8")).toBe("#!/bin/sh\necho upstream-plannotator\n");
+      expect(readFileSync(join(sandbox.home, ".local", "bin", "asis"), "utf8")).toBe(binContent);
+      expect(readFileSync(join(sandbox.home, ".claude", "skills", "plannotator", "SKILL.md"), "utf8")).toBe(
+        "# upstream plannotator\n",
+      );
+
+      const asisSkill = readFileSync(join(sandbox.home, ".claude", "skills", "asis", "SKILL.md"), "utf8");
+      expect(asisSkill).toContain("name: asis");
+      expect(asisSkill).toContain("asis");
+      expect(existsSync(join(sandbox.home, ".claude", "skills", "asis-review", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".claude", "skills", "asis-inbox", "SKILL.md"))).toBe(true);
+
+      // Default run preserves upstream Codex Stop hook without adding asis alongside it.
+      const parsedHooks = JSON.parse(readFileSync(codexHooksPath, "utf8"));
+      expect(parsedHooks.hooks.Stop).toHaveLength(1);
+      expect(parsedHooks.hooks.Stop[0].hooks[0].command).toBe("plannotator");
+      expect(readFileSync(codexConfigPath, "utf8")).toBe("# existing user config\n[features]\ncodex_hooks = true\n");
+
+      const manifestPath = join(sandbox.home, ".local", "state", "asis", "install-manifest.json");
+      expect(existsSync(manifestPath)).toBe(true);
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const entries = Object.values(manifest.entries) as Array<{
+        path: string;
+        sha256: string;
+        origin: string;
+        kind: string;
+      }>;
+      const binEntry = entries.find((e) => e.path.endsWith("/.local/bin/asis"));
+      expect(binEntry?.sha256).toBe(binSha);
+      expect(binEntry?.origin).toBe("created");
+    });
+
+    test("--codex-hook registers asis alongside upstream Stop without overwriting it, adds # Managed by asis, and preserves idempotency", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      mkdirSync(join(sandbox.home, ".codex"), { recursive: true });
+      const codexHooksPath = join(sandbox.home, ".codex", "hooks.json");
+      const codexConfigPath = join(sandbox.home, ".codex", "config.toml");
+      const upstreamCmdWithAsisDir = join(sandbox.home, "asis-dirname-test", ".local", "bin", "plannotator");
+      writeFileSync(
+        codexHooksPath,
+        JSON.stringify(
+          {
+            hooks: {
+              Stop: [{ hooks: [{ type: "command", command: upstreamCmdWithAsisDir }] }],
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(codexConfigPath, "# existing user config\n[features]\ncodex_hooks = true\n");
+
+      const env = {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      };
+      expect(runInstallSh(sandbox, ["--codex-hook", "--non-interactive", "--no-extras", "--skip-skills"], env).code).toBe(0);
+      expect(runInstallSh(sandbox, ["--codex-hook", "--non-interactive", "--no-extras", "--skip-skills"], env).code).toBe(0);
+
+      const parsedHooks = JSON.parse(readFileSync(codexHooksPath, "utf8"));
+      const cmds = parsedHooks.hooks.Stop.map((entry: { hooks: Array<{ command: string }> }) => entry.hooks[0].command);
+      expect(cmds).toEqual([upstreamCmdWithAsisDir, join(sandbox.home, ".local", "bin", "asis")]);
+      expect(readFileSync(codexConfigPath, "utf8")).toContain("# Managed by asis");
+    });
+
+    test("preserves pre-existing unrecorded ~/.local/bin/asis and unexpected symlinks unless ownership matches", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      const binDir = join(sandbox.home, ".local", "bin");
+      mkdirSync(binDir, { recursive: true });
+      const realTarget = join(sandbox.home, "user-owned-asis");
+      writeFileSync(realTarget, "#!/bin/sh\necho user-custom\n", { mode: 0o755 });
+      symlinkSync(realTarget, join(binDir, "asis"));
+
+      const { code, out } = runInstallSh(
+        sandbox,
+        ["--non-interactive", "--no-extras", "--skip-skills"],
+        {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        },
+      );
+      expect(code).not.toBe(0);
+      expect(out).toMatch(/symlink|manifest|refus/i);
+      expect(readFileSync(realTarget, "utf8")).toBe("#!/bin/sh\necho user-custom\n");
+    });
+
+    test("recovers cleanly when an interrupted install leaves a staged pending journal in state dir", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir, binContent, binSha } = setupCoexistenceArtifacts(sandbox);
+      const stateDir = join(sandbox.home, ".local", "state", "asis");
+      const binPath = join(sandbox.home, ".local", "bin", "asis");
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(join(sandbox.home, ".local", "bin"), { recursive: true });
+      // Simulate interrupted previous write: binary written on disk, staged in journal, manifest not yet committed.
+      writeFileSync(binPath, binContent, { mode: 0o755 });
+      const now = new Date().toISOString();
+      writeFileSync(
+        join(stateDir, "install-journal.json"),
+        JSON.stringify({
+          version: 1,
+          id: "op-interrupted-1",
+          op: "install",
+          entryKey: `binary:${binPath}`,
+          targetPath: binPath,
+          canonicalPath: binPath,
+          kind: "binary",
+          origin: "created",
+          preState: { existed: false },
+          plannedEntry: {
+            key: `binary:${binPath}`,
+            product: "asis",
+            kind: "binary",
+            path: binPath,
+            canonicalPath: binPath,
+            origin: "created",
+            sha256: binSha,
+            mode: 0o755,
+            installedAt: now,
+            updatedAt: now,
+            previousState: { existed: false },
+          },
+          createdAt: now,
+        }),
+      );
+
+      const { code, out } = runInstallSh(
+        sandbox,
+        ["--non-interactive", "--no-extras", "--skip-skills"],
+        {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        },
+      );
+      expect(code, out).toBe(0);
+      expect(readFileSync(binPath, "utf8")).toBe(binContent);
+      expect(existsSync(join(stateDir, "install-journal.json"))).toBe(false);
+      const manifest = JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8"));
+      expect(Object.keys(manifest.entries).length).toBeGreaterThanOrEqual(1);
+    });
+  },
+);
