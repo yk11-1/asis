@@ -32,7 +32,7 @@ const CONTENT_TYPES: Record<string, string> = {
  * falls back to the system's light or dark scheme.
  */
 export const UPDATED_WHILE_OPEN_MESSAGE =
-  'Plannotator was updated while this session was open. Run /reload in Pi (or /restart in Oh My Pi), or restart your agent, to finish.';
+  'asis was updated while this session was open. Run /reload in Pi (or /restart in Oh My Pi), or restart your agent, to finish.';
 
 const UPDATED_WHILE_OPEN_SCRIPT = `<script>(function(){
 var shown=false;
@@ -44,7 +44,7 @@ addEventListener("vite:preloadError",function(){check(false)});
 })()</script>`;
 
 /** Said when the page's stylesheet or entry script still fails after one retry. */
-export const LOAD_FAILED_MESSAGE = "Plannotator couldn't finish loading.";
+export const LOAD_FAILED_MESSAGE = "asis couldn't finish loading.";
 
 /**
  * The fonts every page draws its first text in. Preloaded from the head so
@@ -56,7 +56,7 @@ const PRELOADED_FONTS = [/^assets\/inter-latin-wght-normal-[^/]+\.woff2$/, /^ass
 /**
  * First in the head, before anything can paint:
  *  - The color scheme of the user's saved theme (the `plannotator-theme`
- *    cookie; dark when there is none, `system` follows the OS). The page's
+ *    cookie; light when there is none for Papel Puro, `system` follows the OS). The page's
  *    stylesheet lands before its entry script has run, and with the browser's
  *    default scheme the empty page would paint white for that long under a
  *    dark theme. ThemeProvider takes the value over when it mounts
@@ -76,7 +76,7 @@ const PRELOADED_FONTS = [/^assets\/inter-latin-wght-normal-[^/]+\.woff2$/, /^ass
 function headScript(core: string[]): string {
   return `<script>(function(){
 var d=document,h=d.documentElement;
-try{var m=(d.cookie.match(/(?:^|; )plannotator-theme=([^;]*)/)||[])[1];m=m?decodeURIComponent(m):"dark";if(m==="system")m=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";h.style.colorScheme=m==="light"?"light":"dark"}catch(e){}
+try{var m=(d.cookie.match(/(?:^|; )plannotator-theme=([^;]*)/)||[])[1];m=m?decodeURIComponent(m):"light";if(m==="system")m=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";h.style.colorScheme=m==="light"?"light":"dark"}catch(e){}
 var core=${JSON.stringify(core)},failed=false;
 function show(){if(d.getElementById("plannotator-load-failed"))return;var p=d.createElement("p");p.id="plannotator-load-failed";p.setAttribute("role","alert");p.style.cssText="position:fixed;top:0;left:0;right:0;margin:0;padding:12px 16px;font:14px/1.5 system-ui,sans-serif;background:Canvas;color:CanvasText;z-index:2147483646";p.appendChild(d.createTextNode(${JSON.stringify(LOAD_FAILED_MESSAGE + ' ')}));var b=d.createElement("button");b.type="button";b.textContent="Reload";b.style.cssText="font:inherit;color:inherit;background:none;border:0;margin:-4px -6px;padding:4px 6px;min-height:28px;text-decoration:underline;cursor:pointer";b.onclick=function(){location.reload()};p.appendChild(b);var st=d.createElement("style");st.textContent="#root{display:none!important}@media (pointer:coarse){#plannotator-load-failed button{min-height:44px;margin-block:-12px}}";p.appendChild(st);(d.body||h).prepend(p)}
 function fail(){if(failed)return;failed=true;var s=d.querySelector('script[type="module"][src^="/assets/"]');if(!s)return show();fetch(s.src,{method:"HEAD",cache:"no-store",redirect:"manual"}).then(function(r){if(!(r.ok&&/^text\\/html/i.test(r.headers.get("content-type")||"")))show()},show)}

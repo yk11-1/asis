@@ -7,7 +7,8 @@
 /**
  * The favicon a person picks. The ids are what cookies (`plannotator-favicon`)
  * and config.json (`favicon`) store:
- * - 'glass': the Glass icon, the default for anyone with nothing stored.
+ * - 'glass': the default monochrome asis mark (stored under the legacy 'glass'
+ *   id for compatibility with existing config/manifest consumers).
  * - 'yellow': the Yellow icon, the glass icon with a yellow glass.
  * - 'totman': the Face icon. The id is older than the name: it is what people
  *   picked when this icon was the default, so it keeps meaning this icon.
@@ -21,7 +22,7 @@ export const DEFAULT_FAVICON_STYLE: FaviconStyle = 'glass';
 
 /** The choices, in the order they are shown, with the names people see. */
 export const FAVICON_STYLE_CHOICES: readonly { id: FaviconStyle; label: string }[] = [
-  { id: 'glass', label: 'Glass' },
+  { id: 'glass', label: 'asis' },
   { id: 'yellow', label: 'Yellow' },
   { id: 'totman', label: 'Face' },
 ];

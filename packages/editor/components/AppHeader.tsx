@@ -63,7 +63,7 @@ interface AppHeaderProps {
    *  the logo. Desktop only; the compact shell names the position in its
    *  title and offers previous/next in its Options menu. */
   bundleSwitcher?: BundleSwitcherProps;
-  /** The open document's name beside the logo ("Plannotator / notes.md"),
+  /** The open document's name beside the logo ("asis / notes.md"),
    *  its full path or URL in a tooltip. Desktop only, and not drawn beside
    *  a `bundleSwitcher`, which already names the open file. */
   documentName?: { name: string; title?: string; cutsFromStart?: boolean };
@@ -447,7 +447,7 @@ export const AppHeader = React.memo<AppHeaderProps>(({
           <span
             data-webmcp-indicator="true"
             className="hidden md:inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
-            title="A browser agent has used Plannotator's tools in this session. Its comments are marked browser-agent. Turn the tools off in Settings."
+            title="A browser agent has used asis's tools in this session. Its comments are marked browser-agent. Turn the tools off in Settings."
           >
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
             Agent
@@ -619,15 +619,27 @@ const HeaderDocumentName: React.FC<{ name: string; title?: string; cutsFromStart
   );
 };
 
+export const AsisBrandMark: React.FC<{ className?: string }> = ({ className = 'w-4 h-4 shrink-0' }) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.85}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M12 2.5 20.2 7.25v9.5L12 21.5l-8.2-4.75v-9.5Z" />
+    <path d="M15.1 8.6H10.3L8.9 11.9h6.2l-1.4 3.5H8.9" />
+  </svg>
+);
+
 const AppHeaderLogo = () => (
   <div className="flex items-center gap-2 md:gap-3">
-    <a
-      href="https://plannotator.ai"
-      target="_blank"
-      rel="noopener noreferrer"
-      className="flex items-center gap-1.5 md:gap-2 hover:opacity-80 transition-opacity"
-    >
-      <span className="text-sm font-semibold tracking-tight">Plannotator</span>
-    </a>
+    <span className="flex items-center gap-1.5 md:gap-2 select-none text-foreground">
+      <AsisBrandMark />
+      <span className="text-sm font-semibold tracking-tight">asis</span>
+    </span>
   </div>
 );

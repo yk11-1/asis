@@ -25,10 +25,9 @@ import {
 } from "./favicon";
 
 describe("production favicon", () => {
-  test("the tab icon is the studio's web/favicon.ico exactly: 16, 32 and 48 frames", () => {
-    // The same file plannotator.ai serves (apps/marketing/public/favicon.ico).
+  test("the tab icon is the monochrome asis favicon.ico: 16, 32 and 48 frames", () => {
     expect(createHash("sha256").update(FAVICON_ICO_BYTES).digest("hex")).toBe(
-      "7402e8509ac4ab49194fa387ab0722766cfab5ab94230c798facfd0e97771c59",
+      "c4be7887c82deeb31e0eacb52b98589ccfc9031cae38580ec465caa144897809",
     );
     const view = new DataView(FAVICON_ICO_BYTES.buffer, FAVICON_ICO_BYTES.byteOffset, FAVICON_ICO_BYTES.byteLength);
     expect(view.getUint16(0, true)).toBe(0);
@@ -39,9 +38,9 @@ describe("production favicon", () => {
     expect(FAVICON_ICO_DATA_URL).toStartWith("data:image/x-icon;base64,");
   });
 
-  test("the one-PNG build is the studio's pixel/fav-32.png exactly", () => {
+  test("the one-PNG build is the monochrome asis 32px PNG", () => {
     expect(createHash("sha256").update(FAVICON_PNG_BYTES).digest("hex")).toBe(
-      "02dd9afe0ab91344168142cc4aa7cdac952e2f88e1cd55c089798b7f79520d2b",
+      "65737eedc067032a18a2d7b83d5e1ea39e4d7dab5386be0f931ff3ab30a33494",
     );
     expect(Array.from(FAVICON_PNG_BYTES.subarray(0, 8))).toEqual([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -134,8 +133,8 @@ describe("favicon style switcher", () => {
     expect(faviconLinkType("yellow")).toEqual({ type: "image/x-icon", sizes: "16x16 32x32 48x48" });
   });
 
-  test("the picker offers Glass, Yellow and Face, in that order; P is gone", () => {
-    expect(FAVICON_STYLE_CHOICES.map(({ id, label }) => `${id}:${label}`)).toEqual(["glass:Glass", "yellow:Yellow", "totman:Face"]);
+  test("the picker offers asis, Yellow and Face, in that order; P is gone", () => {
+    expect(FAVICON_STYLE_CHOICES.map(({ id, label }) => `${id}:${label}`)).toEqual(["glass:asis", "yellow:Yellow", "totman:Face"]);
     expect(FAVICON_STYLE_CHOICES.map(({ label }) => label).join(" ")).not.toContain("Totman");
   });
 

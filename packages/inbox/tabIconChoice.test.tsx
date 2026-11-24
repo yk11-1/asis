@@ -219,7 +219,7 @@ describe.skipIf(!hasDom)('the tab icon dialog', () => {
     expect(d.querySelectorAll('[data-tab-icon-choice] .ib-lvc-inuse')).toHaveLength(1);
     expect(d.querySelectorAll('button')).toHaveLength(1);
     // The owner's labels, pinned on purpose.
-    expect(primary().textContent).toBe('Keep Glass');
+    expect(primary().textContent).toBe('Keep asis');
     expect(tabIcon()).toBe(LOADED);
 
     // Three choices in Settings' order; P is gone.
@@ -232,7 +232,7 @@ describe.skipIf(!hasDom)('the tab icon dialog', () => {
     expect(tabIcon()).toBe(core.faviconDataUrl('totman'));
     // Back to the one in use: the tab shows the icon it loaded with.
     choose('glass');
-    expect(primary().textContent).toBe('Keep Glass');
+    expect(primary().textContent).toBe('Keep asis');
     expect(tabIcon()).toBe(LOADED);
     expect(saves()).toHaveLength(0);
 

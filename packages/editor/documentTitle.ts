@@ -135,16 +135,16 @@ export function planHeadingText(heading: string): string {
   return chars.length > HEADING_MAX ? `${chars.slice(0, HEADING_MAX - 1).join('').trimEnd()}…` : text;
 }
 
-/** What the name sits beside in the tab: the repository, or "Plannotator" outside one. */
+/** What the name sits beside in the tab: the repository, or "asis" outside one. */
 function repoSuffix(repo: DocumentTitleRepo | null | undefined): string {
   // A directory name with no branch and no remote is the server's last
   // fallback: not a git repository.
-  return repo && (repo.branch || repo.host) ? repo.display : 'Plannotator';
+  return repo && (repo.branch || repo.host) ? repo.display : 'asis';
 }
 
 /** Today's title, kept for code paths the change leaves alone. */
 function defaultTabTitle(repo: DocumentTitleRepo | null | undefined): string {
-  return repo ? `${repo.display} · Plannotator` : 'Plannotator';
+  return repo ? `${repo.display} · asis` : 'asis';
 }
 
 /** The name the document is known by, with the place it came from. */
@@ -169,7 +169,7 @@ function documentName(input: DocumentTitleInput): { name: string; title?: string
 
 /**
  * The browser tab's title, name first: `rollout-plan.md · acme/payments`,
- * `docs.stripe.com/refunds · Plannotator`, `Add partial refunds (plan) · …`.
+ * `docs.stripe.com/refunds · asis`, `Add partial refunds (plan) · …`.
  * Archive, goal setup, share links and an unnamed plan keep today's title.
  * A session launched with `--title` shows that text alone, whichever document
  * is open (#2289).
@@ -178,7 +178,7 @@ export function documentTabTitle(input: DocumentTitleInput): string {
   if (!input.apiMode || input.archiveMode || input.goalSetupMode) return defaultTabTitle(input.repo);
   if (input.sessionTitle) return input.sessionTitle;
   const named = documentName(input);
-  if (named) return `${named.name} · ${named.web ? 'Plannotator' : repoSuffix(input.repo)}`;
+  if (named) return `${named.name} · ${named.web ? 'asis' : repoSuffix(input.repo)}`;
   if (!input.annotateMode && input.planHeading) {
     const heading = planHeadingText(input.planHeading);
     if (heading) return `${heading} (plan) · ${repoSuffix(input.repo)}`;

@@ -167,23 +167,19 @@ describe("favicon surfaces", () => {
     expect(portalConfig).toContain("source: FAVICON_PNG_BYTES");
   });
 
-  test("the apps' tab icon is the same .ico plannotator.ai serves, byte for byte", async () => {
-    // The bug this pins: the apps used the 192px PWA icon, a full square the
-    // browser shrank, while plannotator.ai showed the hand-pixelled 16 and 32.
-    const marketing = await readRepoFile("apps/marketing/public/favicon.ico");
-    expect(Buffer.from(FAVICON_ICO_BYTES).equals(marketing)).toBe(true);
+  test("the apps' tab icon is the monochrome asis .ico: 16, 32 and 48 frames", () => {
     expect(createHash("sha256").update(FAVICON_ICO_BYTES).digest("hex")).toBe(
-      "7402e8509ac4ab49194fa387ab0722766cfab5ab94230c798facfd0e97771c59",
+      "c4be7887c82deeb31e0eacb52b98589ccfc9031cae38580ec465caa144897809",
     );
   });
 
-  test("/favicon.png is the studio's hand-pixelled 32 build", () => {
+  test("/favicon.png is the monochrome asis 32 build", () => {
     expect(createHash("sha256").update(FAVICON_PNG_BYTES).digest("hex")).toBe(
-      "02dd9afe0ab91344168142cc4aa7cdac952e2f88e1cd55c089798b7f79520d2b",
+      "65737eedc067032a18a2d7b83d5e1ea39e4d7dab5386be0f931ff3ab30a33494",
     );
     const stats = inspectPng(FAVICON_PNG_BYTES);
     expect(stats).toMatchObject({ width: 32, height: 32 });
-    // The studio's slightly rounded tile: its corners are transparent.
+    // The rounded dark tile: its corners are transparent.
     expect(stats.transparentPixels).toBeGreaterThan(0);
     expect(stats.opaquePixels).toBeGreaterThan((32 * 32) / 2);
   });

@@ -129,7 +129,7 @@ describe('last message', () => {
 describe('URL and live app', () => {
   test('a URL names its host and path, never the repository', () => {
     const input = annotate({ sourceFilePath: 'https://docs.stripe.com/refunds/?token=secret#top' });
-    expect(documentTabTitle(input)).toBe('docs.stripe.com/refunds · Plannotator');
+    expect(documentTabTitle(input)).toBe('docs.stripe.com/refunds · asis');
     expect(documentHeaderName(input)).toEqual({ name: 'docs.stripe.com/refunds', title: 'docs.stripe.com/refunds?…' });
   });
   test('the tooltip never shows a query, a fragment or credentials', () => {
@@ -143,7 +143,7 @@ describe('URL and live app', () => {
   });
   test('a live app names its host and port', () => {
     const input = annotate({ liveAppUrl: 'http://localhost:5173/admin?token=abc' });
-    expect(documentTabTitle(input)).toBe('localhost:5173 · Plannotator');
+    expect(documentTabTitle(input)).toBe('localhost:5173 · asis');
     expect(documentHeaderName(input)).toEqual({ name: 'localhost:5173', title: 'localhost:5173/admin?…' });
   });
 });
@@ -157,8 +157,8 @@ describe('plan review', () => {
       .toBe('Add partial and full refunds (plan) · acme/payments');
   });
   test('no heading keeps today\'s title', () => {
-    expect(documentTabTitle({ ...base, planHeading: null })).toBe('acme/payments · Plannotator');
-    expect(documentTabTitle({ ...base, planHeading: null, repo: null })).toBe('Plannotator');
+    expect(documentTabTitle({ ...base, planHeading: null })).toBe('acme/payments · asis');
+    expect(documentTabTitle({ ...base, planHeading: null, repo: null })).toBe('asis');
   });
   test('the header shows nothing extra', () => {
     expect(documentHeaderName({ ...base, planHeading: 'Add partial refunds' })).toBeNull();
@@ -169,10 +169,10 @@ describe('plan review', () => {
 });
 
 describe('outside a git repository', () => {
-  test('the name sits beside Plannotator, not the folder name', () => {
+  test('the name sits beside asis, not the folder name', () => {
     const input = annotate({ sourceFilePath: '/tmp/scratch/notes.md', repo: { display: 'scratch' } });
-    expect(documentTabTitle(input)).toBe('notes.md · Plannotator');
-    expect(documentTabTitle({ ...base, planHeading: 'Fix it', repo: { display: 'scratch' } })).toBe('Fix it (plan) · Plannotator');
+    expect(documentTabTitle(input)).toBe('notes.md · asis');
+    expect(documentTabTitle({ ...base, planHeading: 'Fix it', repo: { display: 'scratch' } })).toBe('Fix it (plan) · asis');
   });
   test('a repository with no remote still counts (it has a branch)', () => {
     const input = annotate({ sourceFilePath: '/r/a.md', repo: { display: 'local-repo', branch: 'main' } });
@@ -182,9 +182,9 @@ describe('outside a git repository', () => {
 
 describe('sessions that keep today\'s title', () => {
   test('archive, goal setup and share links', () => {
-    expect(documentTabTitle({ ...base, archiveMode: true, planHeading: 'X' })).toBe('acme/payments · Plannotator');
-    expect(documentTabTitle({ ...base, goalSetupMode: true, planHeading: 'X' })).toBe('acme/payments · Plannotator');
-    expect(documentTabTitle({ ...base, apiMode: false, planHeading: 'X', repo: null })).toBe('Plannotator');
+    expect(documentTabTitle({ ...base, archiveMode: true, planHeading: 'X' })).toBe('acme/payments · asis');
+    expect(documentTabTitle({ ...base, goalSetupMode: true, planHeading: 'X' })).toBe('acme/payments · asis');
+    expect(documentTabTitle({ ...base, apiMode: false, planHeading: 'X', repo: null })).toBe('asis');
     expect(documentHeaderName({ ...annotate({ sourceFilePath: '/r/a.md' }), apiMode: false })).toBeNull();
   });
   test('archive keeps its compact title', () => {
@@ -231,9 +231,9 @@ describe('a caller-chosen title (--title, #2289)', () => {
   });
   // Fails if the title is used outside the live session it was launched for.
   test('archive, goal setup and share links ignore it', () => {
-    expect(documentTabTitle({ ...base, archiveMode: true, sessionTitle: title })).toBe('acme/payments · Plannotator');
-    expect(documentTabTitle({ ...base, goalSetupMode: true, sessionTitle: title })).toBe('acme/payments · Plannotator');
-    expect(documentTabTitle({ ...base, apiMode: false, repo: null, sessionTitle: title })).toBe('Plannotator');
+    expect(documentTabTitle({ ...base, archiveMode: true, sessionTitle: title })).toBe('acme/payments · asis');
+    expect(documentTabTitle({ ...base, goalSetupMode: true, sessionTitle: title })).toBe('acme/payments · asis');
+    expect(documentTabTitle({ ...base, apiMode: false, repo: null, sessionTitle: title })).toBe('asis');
   });
   // Fails if an empty title blanks the tab instead of leaving today's title.
   test('no title, or an empty one, changes nothing', () => {
