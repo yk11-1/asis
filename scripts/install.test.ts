@@ -357,7 +357,6 @@ describe("install.sh", () => {
     expect(subshellIdx).toBeGreaterThan(0);
     expect(skipExit).toBeGreaterThan(subshellIdx);
     expect(cloneIdx).toBeGreaterThan(skipExit);
-    expect(script).toContain('if [ "${checkout_failed:-0}" -eq 1 ]; then');
     expect(script).toContain(
       "Error: unable to fetch ${REPO} at ${latest_tag} (network or git error).",
     );
@@ -2832,6 +2831,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(out).toContain("falling back to a plain shallow clone");
       expect(out).toContain("Installed Claude Code skills to");
       expect(out).toContain("Installed shared agent skills to");
+      expect(out).toContain("legacy copies without provenance");
       expect(out).not.toContain("network or git error");
       expect(code).toBe(0);
       for (const skill of CORE_SKILLS) {
@@ -2841,6 +2841,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       }
       expect(existsSync(join(sandbox.home, ".claude", "skills", "asis", "SKILL.md"))).toBe(true);
       expect(existsSync(join(sandbox.home, ".agents", "skills", "asis", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(sandbox.home, ".agents", "skills", "asis", ".asis-skill-provenance.json"))).toBe(false);
       expect(existsSync(join(sandbox.home, ".claude", "skills", "plannotator-review"))).toBe(false);
     });
 
@@ -5518,6 +5519,101 @@ describe.skipIf(PS_SHELLS.length === 0)("install.ps1 always leaves a plannotator
     }, QWEN_PS_TIMEOUT_MS);
   }
 });
+
+test.skipIf(process.platform === "win32" || !Bun.which("node"))(
+  "install.sh validates generated Claude and shared-agent skills from release sources",
+  async () => {
+    const { ASIS_PROVENANCE_FILENAME, ASIS_SKILL_NAMES, validateAsisSkillDir } =
+      await import("../packages/shared/asis-skills");
+    const { snapshotSkillDirectory } = await import("../packages/server/install-ownership");
+    const sandbox = setupInstallSandbox();
+    const checkout = join(sandbox.home, "release source");
+    const artifacts = join(sandbox.home, "artifacts");
+    mkdirSync(artifacts);
+    cpSync(join(scriptsDir, "..", "apps", "skills"), join(checkout, "apps", "skills"), { recursive: true });
+    const helper = "scripts/extract_exit_plan_mode_outcomes.py";
+    chmodSync(join(checkout, "apps", "skills", "extra", "plannotator-compound", helper), 0o755);
+
+    // Compile the same generator CLI the release binary dispatches to. Only
+    // the release binary's unrelated commands are stubbed, and PATH omits Bun.
+    const generator = join(artifacts, "generator");
+    const build = Bun.spawnSync([
+      process.execPath, "build", join(scriptsDir, "generate-asis-skills.ts"),
+      "--compile", "--no-compile-autoload-bunfig", "--outfile", generator,
+    ], { windowsHide: true });
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    const filename = `asis-${process.platform}-${process.arch}`;
+    const binary = `#!/bin/sh
+if [ "$1" = "generate-asis-skills" ]; then
+  shift
+  exec '${generator}' "$@"
+fi
+echo "asis fixture"
+`;
+    writeFileSync(join(artifacts, filename), binary, { mode: 0o755 });
+    writeFileSync(
+      join(artifacts, `${filename}.sha256`),
+      `${createHash("sha256").update(binary).digest("hex")}  ${filename}\n`,
+    );
+    const env = { ASIS_RELEASE_ARTIFACTS_DIR: artifacts, ASIS_SKILLS_SOURCE_DIR: checkout };
+    const result = runInstallSh(sandbox, [
+      "--non-interactive", "--extras", "--model-invocable", "asis-review,asis-visual-explainer",
+    ], env);
+    expect(result.code, result.out).toBe(0);
+    expect(result.out).not.toContain("legacy copies");
+
+    const state = join(sandbox.home, ".local", "state", "asis");
+    const manifest = JSON.parse(readFileSync(join(state, "install-manifest.json"), "utf8"));
+    for (const client of [".claude", ".agents"]) {
+      const root = join(sandbox.home, client, "skills");
+      const validated = Bun.spawnSync([generator, "--validate", root, "--json"], { windowsHide: true });
+      expect(validated.exitCode, validated.stdout.toString()).toBe(0);
+      expect(JSON.parse(validated.stdout.toString()).count).toBe(ASIS_SKILL_NAMES.length);
+      expect(readdirSync(root).sort()).toEqual([...ASIS_SKILL_NAMES].sort());
+      for (const name of ASIS_SKILL_NAMES) {
+        const dir = join(root, name);
+        const { provenance } = validateAsisSkillDir(dir);
+        const unlocked = ["asis", "asis-review", "asis-visual-explainer"].includes(name);
+        expect(provenance?.modelInvocable).toBe(unlocked);
+        const snapshot = snapshotSkillDirectory(dir);
+        const owner = manifest.entries[`skill:${dir}`];
+        expect(owner.sha256).toBe(snapshot.sha256);
+        expect(owner.dirEntries).toEqual(snapshot.dirEntries);
+        expect(owner.dirEntries[ASIS_PROVENANCE_FILENAME]).toBeDefined();
+      }
+
+      const reference = readFileSync(join(root, "asis", "SKILL.md"), "utf8");
+      expect(reference).toContain("only when the host configuration confirms that it routes to Asis");
+      expect(reference).toContain("If the route is unknown, use the `asis` CLI");
+      expect(reference).not.toContain("mcp__plannotator__plannotator");
+      const annotate = readFileSync(join(root, "asis-annotate", "SKILL.md"), "utf8");
+      if (client === ".claude") {
+        expect(annotate).toContain("allowed-tools: Bash(asis:*)");
+        expect(annotate).toContain("!`asis annotate $ARGUMENTS`");
+      } else {
+        expect(annotate).not.toContain("!`asis annotate $ARGUMENTS`");
+        const openai = readFileSync(join(root, "asis-review", "agents", "openai.yaml"), "utf8");
+        expect(openai).toContain("allow_implicit_invocation: true");
+      }
+      expect(statSync(join(root, "asis-compound", helper)).mode & 0o777).toBe(0o755);
+    }
+
+    // A capable artifact paired with an invalid source must fail before
+    // publishing any replacement skill or falling back to legacy sed copies.
+    writeFileSync(join(checkout, "apps", "skills", "core", "plannotator-review", "SKILL.md"), "Invalid skill\n");
+    const retry = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], env);
+    expect(retry.code, retry.out).toBe(1);
+    expect(retry.out).toContain("unable to prepare validated Asis skills");
+    expect(retry.out).not.toContain("legacy copies");
+    const afterRetry = JSON.parse(readFileSync(join(state, "install-manifest.json"), "utf8"));
+    for (const [key, entry] of Object.entries(manifest.entries)) {
+      if (!key.startsWith("skill:")) continue;
+      expect(afterRetry.entries[key]).toEqual(entry);
+      expect(snapshotSkillDirectory(key.slice("skill:".length)).sha256).toBe(afterRetry.entries[key].sha256);
+    }
+  },
+  30_000,
+);
 
 describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
   "install.sh coexistence, ownership manifest, and journal recovery (R1)",

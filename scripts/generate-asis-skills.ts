@@ -21,6 +21,7 @@ import {
 } from "../packages/shared/asis-skills";
 
 interface CliOptions {
+  repoRoot?: string;
   outDir?: string;
   validateDir?: string;
   scopes?: AsisSkillScope[];
@@ -31,7 +32,7 @@ interface CliOptions {
   json: boolean;
 }
 
-function parseCliArgs(argv: readonly string[]): CliOptions {
+function parseCliArgs(argv: readonly string[]): CliOptions | null {
   const opts: CliOptions = {
     binaryCommand: "asis",
     json: false,
@@ -39,7 +40,11 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--out" && argv[i + 1]) {
+    if (arg === "--source" && argv[i + 1]) {
+      opts.repoRoot = resolve(argv[++i]!);
+    } else if (arg.startsWith("--source=")) {
+      opts.repoRoot = resolve(arg.slice("--source=".length));
+    } else if (arg === "--out" && argv[i + 1]) {
       opts.outDir = resolve(argv[++i]!);
     } else if (arg.startsWith("--out=")) {
       opts.outDir = resolve(arg.slice("--out=".length));
@@ -71,7 +76,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       opts.json = true;
     } else if (arg === "-h" || arg === "--help") {
       printUsage();
-      process.exit(0);
+      return null;
     } else {
       throw new Error(`Unknown or incomplete option: ${arg}`);
     }
@@ -108,7 +113,7 @@ function printUsage(): void {
   process.stdout.write(
     [
       "Usage:",
-      "  bun scripts/generate-asis-skills.ts --out <dir> [--scope all|core|claude|extra] [--layout scoped|flat] [--profile claude|agents|extra] [--model-invocable <list|none>] [--binary <cmd>] [--json]",
+      "  bun scripts/generate-asis-skills.ts --out <dir> [--source <checkout>] [--scope all|core,claude,extra] [--layout scoped|flat] [--profile claude|agents|extra] [--model-invocable <list|none>] [--binary <cmd>] [--json]",
       "  bun scripts/generate-asis-skills.ts --validate <dir> [--binary <cmd>] [--json]",
       "",
     ].join("\n"),
@@ -129,9 +134,10 @@ function findSkillDirs(root: string): string[] {
   return found;
 }
 
-if (import.meta.main) {
+export function runGenerateAsisSkills(argv: readonly string[]): number {
   try {
-    const opts = parseCliArgs(process.argv.slice(2));
+    const opts = parseCliArgs(argv);
+    if (!opts) return 0;
     if (opts.validateDir) {
       const dirs = findSkillDirs(opts.validateDir);
       const results: AsisSkillValidationResult[] = dirs.map((dir) =>
@@ -146,15 +152,16 @@ if (import.meta.main) {
           for (const err of r.errors) process.stdout.write(`  - ${err}\n`);
         }
       }
-      process.exit(valid ? 0 : 1);
+      return valid ? 0 : 1;
     }
 
     if (!opts.outDir) {
       printUsage();
-      process.exit(2);
+      return 2;
     }
 
     const generated = generateAsisSkills({
+      repoRoot: opts.repoRoot,
       outDir: opts.outDir,
       scopes: opts.scopes,
       profile: opts.profile,
@@ -186,8 +193,11 @@ if (import.meta.main) {
         process.stdout.write(`Generated ${g.entry.scope}/${g.entry.asisName} -> ${g.destDir}\n`);
       }
     }
+    return 0;
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
+    return 1;
   }
 }
+
+if (import.meta.main) process.exit(runGenerateAsisSkills(process.argv.slice(2)));

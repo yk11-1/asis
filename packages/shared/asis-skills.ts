@@ -366,7 +366,7 @@ function rewriteFrontmatter(
       i++;
       while (i < lines.length && /^[ \t]+/.test(lines[i]!)) i++;
       out.push(
-        `description: "Reference for using Asis (the \`${bin}\` CLI, or its \`plannotator\` host tool when present): plan review, code review, reviewing and annotating HTML files, markdown, config files, URLs, folders, and running local apps, annotating the last assistant message, browsing archived plan decisions, exporting or sharing Guided Reviews, and the Asis Inbox (messages and questions the person answers later, without blocking you). Invoke when asked to use Asis (for example, to review or annotate an HTML file, plan, or diff with Asis) for anything not covered by a more specific ${bin}-* skill, and before you leave the person a decision, a question or finished work in the Asis Inbox (if another agent started you, report to it instead)."`,
+        `description: "Reference for using Asis (the \`${bin}\` CLI or a verified Asis-backed host tool): plan review, code review, reviewing and annotating HTML files, markdown, config files, URLs, folders, and running local apps, annotating the last assistant message, browsing archived plan decisions, exporting or sharing Guided Reviews, and the Asis Inbox (messages and questions the person answers later, without blocking you). Invoke when asked to use Asis (for example, to review or annotate an HTML file, plan, or diff with Asis) for anything not covered by a more specific ${bin}-* skill, and before you leave the person a decision, a question or finished work in the Asis Inbox (if another agent started you, report to it instead)."`,
       );
       continue;
     }
@@ -449,10 +449,23 @@ export function rewriteProseAndCommands(text: string, bin: string = "asis"): str
   out = out.replace(/\bPlannotator's\b/g, "Asis's");
   out = out.replace(/\bPlannotator\b/g, "Asis");
 
-  // 9. Keep explicit MCP tool sentence accurate if `its \`plannotator\` tool` appeared
+  // 9. MCP wire names are shared with upstream. A name or prefix alone cannot
+  // identify the backing installation.
   out = out.replace(
-    /\(its `plannotator` tool when you have one, otherwise the CLI\)/g,
-    `(its \`plannotator\` host tool when you have one, otherwise the \`${bin}\` CLI)`,
+    /Check your tools before you run any command below\. If you have a tool named `plannotator` \([^\n]+\), always call it/g,
+    `Use a hosted tool only when the host configuration confirms that it routes to Asis. A tool name or MCP prefix alone is insufficient. If the route is unknown, use the \`${bin}\` CLI. For a verified Asis-backed \`plannotator\` tool, call it`,
+  );
+  out = out.replace(
+    /(?<!Asis-backed )`(plannotator|plannotator_inbox)` (host )?tool\b/g,
+    "Asis-backed `$1` $2tool",
+  );
+  out = out.replace(
+    "Nothing. Plan review opens automatically on plan exit via hooks.",
+    `If the host's plan-exit hook is configured for Asis, let it open the review. Otherwise use \`${bin} annotate <saved-plan> --gate --json\`.`,
+  );
+  out = out.replace(
+    "If the plan is being handed off through the host agent's native plan flow, do not launch `annotate`; let the plan-exit hook open the approval UI automatically.",
+    "For a native plan handoff, let the hook open the approval UI if it is configured for Asis.",
   );
 
   return out;
@@ -471,7 +484,10 @@ export function transformSkillMarkdown(
     frontmatterLines.length > 0
       ? rewriteFrontmatter(frontmatterLines, entry, modelInvocable, bin)
       : "";
-  const rewrittenBody = rewriteProseAndCommands(body, bin);
+  let rewrittenBody = rewriteProseAndCommands(body, bin);
+  if (rewrittenBody.includes("`plannotator_inbox`")) {
+    rewrittenBody = `\nUse a hosted Inbox tool only when its configuration confirms that it connects to Asis. If the route is unknown, use \`${bin} inbox mcp\`.\n` + rewrittenBody;
+  }
   return `${rewrittenFrontmatter}${rewrittenBody}`;
 }
 

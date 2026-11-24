@@ -3571,21 +3571,56 @@ install_asis_skill() {
         return 0
     fi
 
+    local derived_dir=""
+    if [ -n "${generated_skills:-}" ] &&
+        { [ "$target_dir" = "$CLAUDE_SKILLS_DIR" ] || [ "$target_dir" = "$AGENTS_SKILLS_DIR" ]; }; then
+        local scope="${source_dir%/*}"
+        derived_dir="$generated_skills/${scope##*/}/$asis_name"
+        [ -d "$derived_dir" ] || return 1
+    elif [ -f "$dest/.asis-skill-provenance.json" ]; then
+        # An older binary must not downgrade an already-generated skill.
+        return 0
+    fi
+
     local stage_dir="${skills_tmp}/stage-skill-${RANDOM:-0}-$$"
     rm -rf "$stage_dir"
     mkdir -p "$stage_dir"
-    cp -pR "${source_dir}/." "$stage_dir/"
+    if [ -n "$derived_dir" ]; then
+        cp -pR "$derived_dir/." "$stage_dir/" || return 1
+    else
+        cp -pR "${source_dir}/." "$stage_dir/" || return 1
+        local _sf _rel
+        while IFS= read -r -d '' _sf; do
+            _rel="${_sf#${source_dir}/}"
+            case "$_rel" in
+                .asis-skill-provenance.json) ;;
+                *.md|*.yaml|*.yml|*.json|*.toml|*.txt)
+                    transform_asis_file "$_sf" "${stage_dir}/${_rel}"
+                    chmod 644 "${stage_dir}/${_rel}"
+                    ;;
+            esac
+        done < <(find "$source_dir" -type f -print0)
+        rm -f "$stage_dir/.asis-skill-provenance.json"
 
-    local _sf _rel
-    while IFS= read -r -d '' _sf; do
-        _rel="${_sf#${source_dir}/}"
-        case "$_rel" in
-            *.md|*.yaml|*.yml|*.json|*.toml|*.txt)
-                transform_asis_file "$_sf" "${stage_dir}/${_rel}"
-                chmod 644 "${stage_dir}/${_rel}"
-                ;;
-        esac
-    done < <(find "$source_dir" -type f -print0)
+        # Legacy sources may advertise the upstream MCP route. Qualify those
+        # instructions without changing the shared tool protocol.
+        if grep -Eq 'plannotator_inbox|mcp__plannotator|tool named' "$stage_dir/SKILL.md" 2>/dev/null; then
+            awk '
+                {
+                    sub(/tool named `asis` \([^)]+\)/, "verified Asis-backed host tool")
+                    gsub(/`asis` tool/, "Asis-backed host tool")
+                    gsub(/`plannotator_inbox` tool/, "Asis-backed `plannotator_inbox` tool")
+                    print
+                }
+                /^---$/ && ++markers == 2 {
+                    print ""
+                    print "Use a hosted tool only when its configuration confirms it routes to Asis. A tool name or MCP prefix alone is insufficient. Otherwise use the `asis` CLI, including `asis inbox mcp` for Inbox."
+                }
+            ' "$stage_dir/SKILL.md" > "$stage_dir/SKILL.md.tmp" &&
+                cat "$stage_dir/SKILL.md.tmp" > "$stage_dir/SKILL.md"
+            rm -f "$stage_dir/SKILL.md.tmp"
+        fi
+    fi
     find "$stage_dir" -type d -exec chmod 755 {} +
 
     mkdir -p "$target_dir"
@@ -3758,39 +3793,64 @@ checkout_failed=0
         fi
     fi
 
+    # Generate and validate the entire selected set in scratch before any
+    # Claude or shared-agent directory is published through the R1 journal.
+    generated_skills=""
+    skill_provenance_note=""
+    if "$asis_bin_target" generate-asis-skills --help </dev/null 2>/dev/null | grep -qF -- '--source <checkout>'; then
+        scopes=""
+        for scope in core claude extra; do
+            [ "$scope" != "extra" ] || [ "$extras_choice" = "yes" ] || continue
+            [ -d "apps/skills/$scope" ] && [ -n "$(ls -A "apps/skills/$scope" 2>/dev/null)" ] || continue
+            scopes="${scopes:+$scopes,}$scope"
+        done
+        if [ -n "$scopes" ]; then
+            generated_skills="$skills_tmp/generated"
+            if ! "$asis_bin_target" generate-asis-skills --source "$PWD" --out "$generated_skills" \
+                    --scope "$scopes" --model-invocable "$invocable_choice" >/dev/null ||
+                ! "$asis_bin_target" generate-asis-skills --validate "$generated_skills" > "$skills_tmp/validation"; then
+                if [ -f "$skills_tmp/validation" ]; then cat "$skills_tmp/validation" >&2; fi
+                exit 2
+            fi
+        fi
+    else
+        echo "The Asis artifact has no skill generator. Using legacy skill copies without provenance." >&2
+        skill_provenance_note=" (legacy copies without provenance)"
+    fi
+
     # Core skills -> Claude Code (also serve as /asis-* slash commands)
     # and the official OpenAI shared-agent path (~/.agents/skills).
     # Derived cleanly into asis* directories with ownership tracking; upstream
     # plannotator* skills are never modified or removed.
     if [ -d "apps/skills/claude" ] && [ -n "$(ls -A apps/skills/claude 2>/dev/null)" ]; then
         mkdir -p "$CLAUDE_SKILLS_DIR"
-        install_asis_skill apps/skills/claude/plannotator-review "$CLAUDE_SKILLS_DIR" asis-review
-        install_asis_skill apps/skills/claude/plannotator-annotate "$CLAUDE_SKILLS_DIR" asis-annotate
-        install_asis_skill apps/skills/claude/plannotator-last "$CLAUDE_SKILLS_DIR" asis-last
-        install_asis_skill apps/skills/claude/plannotator-inbox "$CLAUDE_SKILLS_DIR" asis-inbox
-        install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis
+        install_asis_skill apps/skills/claude/plannotator-review "$CLAUDE_SKILLS_DIR" asis-review || exit 2
+        install_asis_skill apps/skills/claude/plannotator-annotate "$CLAUDE_SKILLS_DIR" asis-annotate || exit 2
+        install_asis_skill apps/skills/claude/plannotator-last "$CLAUDE_SKILLS_DIR" asis-last || exit 2
+        install_asis_skill apps/skills/claude/plannotator-inbox "$CLAUDE_SKILLS_DIR" asis-inbox || exit 2
+        install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis || exit 2
         if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
-            install_asis_skill apps/skills/extra/plannotator-compound "$CLAUDE_SKILLS_DIR" asis-compound
-            install_asis_skill apps/skills/extra/plannotator-setup-goal "$CLAUDE_SKILLS_DIR" asis-setup-goal
-            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$CLAUDE_SKILLS_DIR" asis-visual-explainer
+            install_asis_skill apps/skills/extra/plannotator-compound "$CLAUDE_SKILLS_DIR" asis-compound || exit 2
+            install_asis_skill apps/skills/extra/plannotator-setup-goal "$CLAUDE_SKILLS_DIR" asis-setup-goal || exit 2
+            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$CLAUDE_SKILLS_DIR" asis-visual-explainer || exit 2
         fi
-        echo "Installed Claude Code skills to ${CLAUDE_SKILLS_DIR}/"
+        echo "Installed Claude Code skills to ${CLAUDE_SKILLS_DIR}/${skill_provenance_note}"
     else
         echo "Tag ${latest_tag} predates the per-agent skill layout — skipping Claude Code skill install"
     fi
     if [ -d "apps/skills/core" ] && [ -n "$(ls -A apps/skills/core 2>/dev/null)" ]; then
         mkdir -p "$AGENTS_SKILLS_DIR"
-        install_asis_skill apps/skills/core/plannotator-review "$AGENTS_SKILLS_DIR" asis-review
-        install_asis_skill apps/skills/core/plannotator-annotate "$AGENTS_SKILLS_DIR" asis-annotate
-        install_asis_skill apps/skills/core/plannotator-last "$AGENTS_SKILLS_DIR" asis-last
-        install_asis_skill apps/skills/core/plannotator-inbox "$AGENTS_SKILLS_DIR" asis-inbox
-        install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis
+        install_asis_skill apps/skills/core/plannotator-review "$AGENTS_SKILLS_DIR" asis-review || exit 2
+        install_asis_skill apps/skills/core/plannotator-annotate "$AGENTS_SKILLS_DIR" asis-annotate || exit 2
+        install_asis_skill apps/skills/core/plannotator-last "$AGENTS_SKILLS_DIR" asis-last || exit 2
+        install_asis_skill apps/skills/core/plannotator-inbox "$AGENTS_SKILLS_DIR" asis-inbox || exit 2
+        install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis || exit 2
         if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
-            install_asis_skill apps/skills/extra/plannotator-compound "$AGENTS_SKILLS_DIR" asis-compound
-            install_asis_skill apps/skills/extra/plannotator-setup-goal "$AGENTS_SKILLS_DIR" asis-setup-goal
-            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$AGENTS_SKILLS_DIR" asis-visual-explainer
+            install_asis_skill apps/skills/extra/plannotator-compound "$AGENTS_SKILLS_DIR" asis-compound || exit 2
+            install_asis_skill apps/skills/extra/plannotator-setup-goal "$AGENTS_SKILLS_DIR" asis-setup-goal || exit 2
+            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$AGENTS_SKILLS_DIR" asis-visual-explainer || exit 2
         fi
-        echo "Installed shared agent skills to ${AGENTS_SKILLS_DIR}/"
+        echo "Installed shared agent skills to ${AGENTS_SKILLS_DIR}/${skill_provenance_note}"
     else
         echo "Tag ${latest_tag} predates the core/extra skill layout — skipping shared agent skill install"
     fi
@@ -3855,7 +3915,7 @@ checkout_failed=0
         install_asis_skill apps/skills/core/plannotator "$VIBE_SKILLS_DIR" asis
         echo "Installed Vibe skills to ${VIBE_SKILLS_DIR}/"
     fi
-) || checkout_failed=1
+) || checkout_failed=$?
 
 qwen_extension_state="skipped"
 qwen_extension_off=0
@@ -3865,7 +3925,13 @@ if [ -f "$skills_tmp/qwen-skills-installed" ]; then
     qwen_skills_installed=1
 fi
 
-if [ "${checkout_failed:-0}" -eq 1 ]; then
+if [ "$checkout_failed" -eq 2 ]; then
+    rm -rf "$skills_tmp"
+    echo "Error: unable to prepare validated Asis skills for ${latest_tag}." >&2
+    exit 1
+fi
+
+if [ "$checkout_failed" -ne 0 ]; then
     rm -rf "$skills_tmp"
     echo "Error: unable to fetch ${REPO} at ${latest_tag} (network or git error)." >&2
     echo "Something went wrong — run the installer again." >&2
@@ -3876,8 +3942,8 @@ fi
 # skills, ~/.claude/commands/plannotator-*.md, Qwen extensions/plannotator) are never
 # removed or altered by Asis's installer.
 
-# Apply the saved model-invocation choices to Asis-owned skill copies only,
-# re-staging each modified directory and committing its updated hash in the manifest.
+# Generated skills already contain their invocation policy and provenance.
+# Apply the saved choice only to legacy and Qwen copies.
 if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choice" != "none" ]; then
     for skill in $(echo "$invocable_choice" | tr ',' ' '); do
         case "$skill" in
@@ -3890,6 +3956,7 @@ if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choic
             fi
             _skill_dir="$scope/$skill"
             [ -d "$_skill_dir" ] || continue
+            [ ! -f "$_skill_dir/.asis-skill-provenance.json" ] || continue
             if ! asis_ownership_run can-write "skill:${_skill_dir}" "skill" "$_skill_dir"; then
                 continue
             fi

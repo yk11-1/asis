@@ -361,6 +361,12 @@ const hostReviewId = takeHostReviewId();
 const modPlanReviewSwitch = scrubModSessionEnv();
 
 const rawArgs = process.argv.slice(2);
+// The Unix installer stages skills with the checksum-verified binary and a
+// source checkout. Handle this before any review or hook setup.
+if (rawArgs[0] === "generate-asis-skills") {
+  const { runGenerateAsisSkills } = await import("../../../scripts/generate-asis-skills");
+  process.exit(runGenerateAsisSkills(rawArgs.slice(1)));
+}
 // The Board's cards from a shell (unreleased, HIDDEN_SUBCOMMANDS): a thin
 // client over the Inbox's `card` tool, starting a stopped Inbox like the shim.
 // Before the strict-annotate parse, which takes `--json` and other flags for itself.
