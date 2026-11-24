@@ -26,6 +26,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, posix, resolve, win32 } from "node:path";
+import { parseT3HookCommand, t3HookProduct } from "@plannotator/shared/t3-hook-command";
 
 export const ASIS_MANIFEST_VERSION = 1 as const;
 export const ASIS_MANIFEST_FILENAME = "install-manifest.json";
@@ -98,6 +99,7 @@ export type ManifestReadResult =
 export type JournalRecoveryStatus =
   | "none"
   | "commit-planned"
+  | "already-committed"
   | "discard-unwritten"
   | "preserve-ambiguous"
   | "corrupt-journal";
@@ -491,6 +493,27 @@ function targetMatchesState(
   }
 }
 
+function hasPlannedT3Hook(content: string, planned: OwnershipEntry): boolean {
+  const { command, matcher } = planned;
+  if (matcher !== "Bash" || !command) return false;
+  const parsed = parseT3HookCommand(command);
+  if (!parsed || t3HookProduct(parsed.executable) !== "asis") return false;
+
+  try {
+    const settings = asRecord(JSON.parse(content));
+    const entries = asRecord(settings?.hooks)?.PreToolUse;
+    return Array.isArray(entries) && entries.some((value) => {
+      const entry = asRecord(value);
+      return entry?.matcher === matcher && Array.isArray(entry.hooks) && entry.hooks.some((value) => {
+        const hook = asRecord(value);
+        return hook?.type === "command" && hook.command === command;
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compute journal recovery without mutating disk (so --dry-run and real
  * execution observe the exact same ownership projection).
@@ -614,16 +637,21 @@ export function inspectJournalRecovery(
   }
 
   if (journal.op === "revert") {
+    // The manifest is committed before unlinking the journal. Once the entry
+    // is gone, recovery has no remaining work on the target or manifest.
+    if (manifestState.status === "valid" && !Object.hasOwn(baseManifest.entries, journal.entryKey)) {
+      return { status: "already-committed", journalPath, manifestState };
+    }
     const previousEntry = baseManifest.entries[journal.entryKey];
     const targetPrev = previousEntry?.previousState;
     let reverted = false;
-    if (!targetPrev || !targetPrev.existed) {
+    if (previousEntry && (!targetPrev || !targetPrev.existed)) {
       try {
         reverted = lstatOrNull(journal.targetPath) === null;
       } catch {
         reverted = false;
       }
-    } else if (!targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
+    } else if (targetPrev && !targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
       reverted = targetMatchesState(
         journal.targetPath,
         journal.kind,
@@ -684,37 +712,33 @@ export function inspectJournalRecovery(
       planned.command,
       platform,
     );
-  } else if (journal.kind === "shared-config" && planned.command) {
-    let stat: ReturnType<typeof lstatSync> | null = null;
+  } else if (journal.kind === "shared-config" && journal.entryKey.startsWith("claude-settings:")) {
     try {
-      stat = lstatOrNull(journal.targetPath);
-    } catch {
-      stat = null;
-    }
-    if (stat && !stat.isSymbolicLink() && stat.isFile() && !hasModeDrift(stat, planned.mode, platform)) {
-      const diskSha = sha256File(journal.targetPath);
-      const changedFromPre =
-        !journal.preState.existed ||
-        (isValidSha256(journal.preState.sha256) && diskSha !== journal.preState.sha256);
-      if (changedFromPre && readFileSync(journal.targetPath, "utf8").includes(planned.command)) {
-        completed = true;
-        const rebuilt = buildEntryFromDisk({
-          key: planned.key,
-          kind: planned.kind,
-          path: journal.targetPath,
-          origin: planned.origin,
-          matcher: planned.matcher,
-          command: planned.command,
-          previousState: planned.previousState ?? journal.preState,
-          now: planned.updatedAt,
-          platform,
-        });
-        entryToCommit = {
-          ...rebuilt,
-          installedAt: planned.installedAt,
-          updatedAt: planned.updatedAt,
-        };
+      const stat = lstatOrNull(journal.targetPath);
+      if (stat?.isFile() && !hasModeDrift(stat, planned.mode, platform)) {
+        const bytes = readFileSync(journal.targetPath);
+        const diskSha = sha256Buffer(bytes);
+        const changedFromPre =
+          !journal.preState.existed ||
+          (isValidSha256(journal.preState.sha256) && diskSha !== journal.preState.sha256);
+        if (changedFromPre && hasPlannedT3Hook(bytes.toString("utf8"), planned)) {
+          const rebuilt = buildEntryFromDisk({
+            key: journal.entryKey,
+            kind: journal.kind,
+            path: journal.targetPath,
+            origin: journal.origin,
+            matcher: planned.matcher,
+            command: planned.command,
+            previousState: planned.previousState ?? journal.preState,
+            now: planned.updatedAt,
+            platform,
+          });
+          completed = rebuilt.sha256 === diskSha && rebuilt.canonicalPath === journal.canonicalPath;
+          entryToCommit = { ...rebuilt, installedAt: planned.installedAt };
+        }
       }
+    } catch {
+      // Recovery cannot claim a settings file it could not verify.
     }
   }
   if (completed) {
@@ -765,7 +789,7 @@ function recoverOwnershipJournalUnlocked(
   if (plan.status === "commit-planned" && plan.manifestState.status === "valid") {
     writeManifestAtomic(ownershipDir, plan.manifestState.manifest);
     rmSync(plan.journalPath, { force: true });
-  } else if (plan.status === "discard-unwritten") {
+  } else if (plan.status === "discard-unwritten" || plan.status === "already-committed") {
     rmSync(plan.journalPath, { force: true });
   }
   return plan;

@@ -26,7 +26,7 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { quoteHookWord } from "../packages/shared/t3-hook-command";
+import { quoteHookWord, t3HookCommand } from "../packages/shared/t3-hook-command";
 
 const scriptsDir = import.meta.dir;
 
@@ -6203,6 +6203,83 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
         expect(JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8")).entries[key]).toBeUndefined();
       }
     });
+
+    test.each(["Node", ...(Bun.which("python3") ? ["Python"] : [])])(
+      "B3-b/c: %s verifies exact T3 hook metadata and clears a committed revert journal",
+      (runtime) => {
+        const sandbox = setupInstallSandbox();
+        const toolPath = runtime === "Python"
+          ? createCleanToolPath(sandbox, { includePython: true })
+          : `${sandbox.stub}:${dirname(Bun.which("node")!)}:/usr/bin:/bin`;
+        const settings = join(sandbox.home, "settings.json");
+        const journal = join(sandbox.home, "install-journal.json");
+        const manifest = join(sandbox.home, "install-manifest.json");
+        const executable = join(sandbox.home, "custom bin", "asis");
+        const dataDir = join(sandbox.home, "Asis's data");
+        const key = `claude-settings:${settings}`;
+        const ownership = extractRegion(readScript("install.sh"), "asis_ownership_run() {", "\nasis_ownership_acquire_lock()", "the ownership helper");
+        const run = (...args: string[]) => {
+          const result = Bun.spawnSync([
+            "/bin/bash", "-c",
+            `${ownership}\n_asis_manifest_file="$1"\n_asis_journal_file="$2"\n_asis_lock_file="$3"\nshift 3\nasis_ownership_run "$@"`,
+            "ownership-test", manifest, journal, join(sandbox.home, "install.lock"), ...args,
+          ], { env: { HOME: sandbox.home, PATH: toolPath, ASIS_INSTALL_LOCK_HELD: "1" } });
+          return { code: result.exitCode, out: result.stderr.toString() };
+        };
+        const original = '{"user":true}\n';
+        writeFileSync(settings, original);
+        const begin = run("begin", "update", key, "shared-config", "shared", settings, "", "", executable, dataDir);
+        expect(begin.code, begin.out).toBe(0);
+        const pending = JSON.parse(readFileSync(journal, "utf8"));
+        const command = t3HookCommand(executable, dataDir);
+        expect(pending.plannedEntry).toMatchObject({ matcher: "Bash", command });
+        expect(pending.plannedEntry.sha256).toBeUndefined();
+
+        const bashEntry = { matcher: "Bash", hooks: [{ type: "command", command }] };
+        for (const config of [
+          { description: command },
+          { hooks: { PostToolUse: [bashEntry] } },
+          { hooks: { PreToolUse: [{ ...bashEntry, matcher: "Read" }] } },
+          { hooks: { PreToolUse: [{ ...bashEntry, hooks: [{ type: "command", command: command.replace("custom bin", "other bin") }] }] } },
+        ]) {
+          const content = JSON.stringify(config);
+          writeFileSync(settings, content);
+          const rejected = run("recover");
+          expect(rejected.code, rejected.out).toBe(2);
+          expect(existsSync(manifest)).toBe(false);
+          expect(existsSync(journal)).toBe(true);
+          expect(readFileSync(settings, "utf8")).toBe(content);
+        }
+
+        const installed = JSON.stringify({ user: true, hooks: { PreToolUse: [bashEntry] } });
+        writeFileSync(settings, installed);
+        const recovered = run("recover");
+        expect(recovered.code, recovered.out).toBe(0);
+        expect(existsSync(journal)).toBe(false);
+        const committed = JSON.parse(readFileSync(manifest, "utf8"));
+        const entry = committed.entries[key];
+        expect(entry).toMatchObject({
+          matcher: "Bash", command,
+          sha256: createHash("sha256").update(installed).digest("hex"),
+        });
+
+        delete committed.entries[key];
+        const manifestBytes = JSON.stringify(committed);
+        writeFileSync(manifest, manifestBytes);
+        for (const content of [original, '{"foreign":true}\n']) {
+          writeFileSync(settings, content);
+          writeFileSync(journal, JSON.stringify({
+            ...pending, op: "revert", plannedEntry: null,
+            preState: { existed: true, sha256: entry.sha256, mode: entry.mode },
+          }));
+          const reverted = run("recover");
+          expect(reverted.code, reverted.out).toBe(0);
+          expect(existsSync(journal)).toBe(false);
+          expect(readFileSync(manifest, "utf8")).toBe(manifestBytes);
+          expect(readFileSync(settings, "utf8")).toBe(content);
+        }
+      },
+    );
 
     test.skipIf(process.platform === "win32" || !Bun.which("python3"))("B4: Python snapshot_dir masks setgid (0o2755 -> 755) to match TS and Node byte-for-byte", async () => {
       const { snapshotSkillDirectory } = await import("../packages/server/install-ownership");

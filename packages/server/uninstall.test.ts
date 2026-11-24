@@ -2824,7 +2824,7 @@ describe("hooks that still run Asis keep the CLI", () => {
     const result = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
     expect(result.ok).toBe(false);
     expect(result.errors.join("\n")).toContain(file);
-    expect(result.errors.join("\n")).toContain("hooks.BeforeTool[0].hooks[1].command");
+    expect(result.errors.join("\n")).toContain("hooks.BeforeTool[0].hooks[0].command");
     expect(result.planned).not.toContain(binary);
     expect(snapshotTree(fixture.homeDir)).toEqual(before);
   });
@@ -2843,14 +2843,14 @@ describe("hooks that still run Asis keep the CLI", () => {
     expect(readJson(file)).toEqual(config);
   });
 
-  test("Vibe dry-run reports original index of a surviving hook beside the managed block", async () => {
+  test("Vibe dry-run reports the surviving hook's index after removal", async () => {
     const fixture = createFixture();
     const file = join(fixture.homeDir, ".vibe", "hooks.toml");
     const content = '# >>> asis-managed-vibe-hooks\n[[hooks]]\ncommand = "asis"\n# <<< asis-managed-vibe-hooks\n[[hooks]]\ncommand = "asis review"\n';
     writeText(file, content);
     const result = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
     expect(result.ok).toBe(false);
-    expect(result.errors.join("\n")).toContain("hooks[1].command");
+    expect(result.errors.join("\n")).toContain("hooks[0].command");
     expect(readFileSync(file, "utf8")).toBe(content);
   });
 
@@ -3244,6 +3244,54 @@ describe("Qwen Code", () => {
 });
 
 describe("R1 re-review regressions (B1, B2, B3-c, Codex empty Stop)", () => {
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["Gemini", "Vibe"])(
+    "B1: %s shared config has dry-run parity when read-only and after removing a hook",
+    async (owner) => {
+      const fixture = createFixture();
+      const binary = join(fixture.homeDir, ".local", "bin", "asis");
+      writeOwnedBinary(fixture, binary);
+      const gemini = owner === "Gemini";
+      const file = gemini
+        ? join(fixture.homeDir, ".gemini", "settings.json")
+        : join(fixture.homeDir, ".vibe", "hooks.toml");
+      for (const readOnly of [true, false]) {
+        const mode = readOnly ? 0o444 : 0o600;
+        if (existsSync(file)) chmodSync(file, 0o644);
+        if (gemini) {
+          const hooks = [{ type: "command", command: binary }];
+          if (!readOnly) hooks.push({ type: "command", command: "asis review" });
+          writeJson(file, { description: "keep", hooks: { BeforeTool: [{ matcher: "exit_plan_mode", hooks }] } });
+        } else {
+          const userConfig = readOnly ? '[[hooks]]\ncommand = "other"\n' : '[[hooks]]\ncommand = "asis review"\n';
+          writeText(file, `# >>> asis-managed-vibe-hooks\n[[hooks]]\ncommand = "${binary}"\n# <<< asis-managed-vibe-hooks\n${userConfig}`);
+        }
+        recordAsisEntry(fixture, file, "shared-config", gemini ? `gemini-settings:${file}` : `vibe-hooks:${file}`, {
+          origin: "shared",
+          command: binary,
+        });
+        const original = readFileSync(file, "utf8");
+        chmodSync(file, mode);
+        const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
+        expect(readFileSync(file, "utf8")).toBe(original);
+        const real = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+        expect(dry.ok).toBe(false);
+        expect(dry.ok).toBe(real.ok);
+        expect(dry.errors).toEqual(real.errors);
+        expect(dry.planned).not.toContain(binary);
+        expect(existsSync(binary)).toBe(true);
+        expect(statSync(file).mode & 0o777).toBe(mode);
+        if (readOnly) {
+          expect(dry.errors.join("\n")).toContain(`Could not update ${file}`);
+          expect(dry.planned.join("\n")).not.toContain(file);
+          expect(readFileSync(file, "utf8")).toBe(original);
+        } else {
+          expect(dry.errors.join("\n")).toContain(gemini ? "hooks.BeforeTool[0].hooks[0].command" : "hooks[0].command");
+          expect(readFileSync(file, "utf8")).not.toContain(binary);
+        }
+      }
+    },
+  );
+
   test("B1: isolated Gemini settings chmod 0o600 drift keeps exact dry-run parity and omits binary from dry.planned", async () => {
     const fixture = createFixture();
     const binary = join(fixture.homeDir, ".local", "bin", "asis");
@@ -3312,6 +3360,17 @@ describe("R1 re-review regressions (B1, B2, B3-c, Codex empty Stop)", () => {
       ],
       recordedBinaries: [],
     };
+    const stopSpec = { event: "Stop", suffix: "" } as const;
+    const hook = { type: "command", command: customSpaceBin };
+    expect(isManagedHook(hook, [], stopSpec, "linux", false, context)).toBe(false);
+    expect(isManagedHook(hook, [], { ...stopSpec, matcher: "exit_plan_mode" }, "linux", false, {
+      ...context,
+      filePath: codexHooks,
+    })).toBe(false);
+    expect(isManagedHook(hook, [], stopSpec, "linux", false, {
+      filePath: codexHooks,
+      recordedHooks: [{ path: codexHooks, command: customSpaceBin, event: "Stop", matcher: "exit_plan_mode" }],
+    })).toBe(false);
 
     expect(
       isManagedHook(
@@ -3374,7 +3433,8 @@ describe("R1 re-review regressions (B1, B2, B3-c, Codex empty Stop)", () => {
     const realCodex = join(fixture.homeDir, ".codex", "hooks.json");
     const realClaude = join(fixture.homeDir, ".claude", "settings.json");
     const realGemini = join(fixture.homeDir, ".gemini", "settings.json");
-    writeJson(realCodex, { hooks: { Stop: [{ hooks: [{ type: "command", command: customSpaceBin, timeout: 345600 }] }] } });
+    const unrelatedStop = { matcher: "custom", hooks: [hook] };
+    writeJson(realCodex, { hooks: { Stop: [{ hooks: [{ ...hook, timeout: 345600 }] }, unrelatedStop] } });
     recordAsisEntry(fixture, realCodex, "shared-config", `codex-hooks:${realCodex}`, {
       origin: "shared",
       command: customSpaceBin,
@@ -3393,7 +3453,7 @@ describe("R1 re-review regressions (B1, B2, B3-c, Codex empty Stop)", () => {
 
     const res = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
     expect(res.ok).toBe(false);
-    expect(JSON.parse(readFileSync(realCodex, "utf8")).hooks?.Stop ?? []).toEqual([]);
+    expect(readJson(realCodex)).toEqual({ hooks: { Stop: [unrelatedStop] } });
     expect(readFileSync(realClaude, "utf8")).toContain(customSpaceBin);
     expect(readFileSync(realGemini, "utf8")).toContain(customSpaceBin);
   });

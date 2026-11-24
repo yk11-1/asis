@@ -325,6 +325,7 @@ type MutableUninstallResult = {
   errors: string[];
   /** Files already named in an error (unreadable, or not rewritten), so each is said once. */
   reported: Set<string>;
+  projectedHookConfigs: Map<string, unknown>;
 };
 
 type HookCleanupSpec = ManagedHookSpec;
@@ -538,6 +539,7 @@ export async function runPlannotatorUninstall(
     warnings: [],
     errors: [],
     reported: new Set(),
+    projectedHookConfigs: new Map(),
   };
 
   if (recoveryPlan.warning) {
@@ -561,6 +563,7 @@ export async function runPlannotatorUninstall(
   if (request.purge && dataDirSafetyIssue) {
     const {
       reported: _reported,
+      projectedHookConfigs: _projectedHookConfigs,
       platform: _platform,
       ownershipDir: _ownershipDir,
       manifestState: _manifestState,
@@ -688,24 +691,25 @@ export async function runPlannotatorUninstall(
     }
   }
 
-  // A dry run checked each file as it planned it; a real run checks what the cleanup left.
-  // It only reads, and runs even after another error, so one run names every blocker.
-  if (!request.dryRun) {
-    for (const [owner, filePath, allowRelocatedBinary] of [
-      ["Claude Code", join(paths.claudeDir, "settings.json"), false],
-      ["Codex", join(paths.codexDir, "hooks.json"), false],
-      ["Gemini CLI", join(environment.homeDir, ".gemini", "settings.json"), false],
-      ["Mistral Vibe", join(paths.vibeDir, "hooks.toml"), false],
-    ] as const) {
-      const config = filePath.endsWith(".toml")
+  // Check surviving hooks even after another error, using the rewritten config
+  // (or its dry-run projection) so field indices describe the same result.
+  for (const [owner, filePath, checkedWhilePlanning] of [
+    ["Claude Code", join(paths.claudeDir, "settings.json"), true],
+    ["Codex", join(paths.codexDir, "hooks.json"), true],
+    ["Gemini CLI", join(environment.homeDir, ".gemini", "settings.json"), false],
+    ["Mistral Vibe", join(paths.vibeDir, "hooks.toml"), false],
+  ] as const) {
+    if ((request.dryRun && checkedWhilePlanning) || state.reported.has(filePath)) continue;
+    const config = state.projectedHookConfigs.has(filePath)
+      ? state.projectedHookConfigs.get(filePath)
+      : filePath.endsWith(".toml")
         ? readVibeHooks(filePath, request, state)
         : readJsonRecord(
           owner, filePath, "remaining host hooks",
           { manualCleanup: `Make ${filePath} a readable, writable strict JSON object and remove only hooks that invoke asis; preserve unrelated settings.` },
           request, state,
         );
-      reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, allowRelocatedBinary, request, state, [], new Set());
-    }
+    reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, false, request, state);
   }
 
   if (state.errors.length === 0) {
@@ -730,6 +734,7 @@ export async function runPlannotatorUninstall(
 
   const {
     reported: _reported,
+    projectedHookConfigs: _projectedHookConfigs,
     platform: _platform,
     ownershipDir: _ownershipDir,
     manifestState: _manifestState,
@@ -1124,7 +1129,7 @@ function removeHostConfigEntries(
     state,
   );
 
-  cleanupVibeHooks(join(paths.vibeDir, "hooks.toml"), paths.binaryPaths, environment.platform, request, state);
+  cleanupVibeHooks(join(paths.vibeDir, "hooks.toml"), request, state);
 
   for (const configDir of paths.configDirs) {
     for (const name of ["opencode.json", "opencode.jsonc"]) {
@@ -1575,9 +1580,11 @@ function cleanupHooksJson(
     let eventChanged = false;
     for (const value of entries) {
       const entry = asRecord(value);
+      const matcher = entry?.matcher;
       if (
         !entry ||
-        (spec.matcher !== undefined && entry.matcher !== spec.matcher)
+        (matcher !== undefined && typeof matcher !== "string") ||
+        (spec.matcher !== undefined && matcher !== spec.matcher)
       ) {
         nextEntries.push(value);
         continue;
@@ -1594,7 +1601,7 @@ function cleanupHooksJson(
           !isManagedHook(
             hook,
             binaryPaths,
-            spec,
+            { ...spec, matcher },
             platform,
             policy.allowRelocatedBinary,
             hookCtx,
@@ -1664,10 +1671,12 @@ function hasRemainingCodexHooks(
       const stopHasNonAsis = entries.some((entry) => {
         const rec = asRecord(entry);
         if (!rec || !Array.isArray(rec.hooks) || rec.hooks.length === 0) return true;
+        const matcher = rec.matcher;
+        if (matcher !== undefined && typeof matcher !== "string") return true;
         if (
           rec.hooks.some(
             (hook) =>
-              !isManagedHook(hook, binaryPaths, { event: "Stop", suffix: "" }, platform, false, hookCtx),
+              !isManagedHook(hook, binaryPaths, { event: "Stop", matcher, suffix: "" }, platform, false, hookCtx),
           )
         ) {
           return true;
@@ -1756,8 +1765,6 @@ const VIBE_MANAGED_END = "# <<< asis-managed-vibe-hooks";
  */
 function cleanupVibeHooks(
   filePath: string,
-  binaryPaths: readonly string[],
-  platform: NodeJS.Platform,
   request: UninstallRequest,
   state: MutableUninstallResult,
 ): void {
@@ -1776,14 +1783,8 @@ function cleanupVibeHooks(
   const nextLines: string[] = [];
   let skipping = false;
   let sawStart = false;
-  let hookIndex = -1;
-  const removedHookIndices = new Set<number>();
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^\[\[\s*(?:hooks|"hooks"|'hooks')\s*\]\]/.test(trimmed)) {
-      hookIndex++;
-      if (skipping) removedHookIndices.add(hookIndex);
-    }
     if (!skipping && trimmed.startsWith(VIBE_MANAGED_START)) {
       skipping = true;
       sawStart = true;
@@ -1798,14 +1799,7 @@ function cleanupVibeHooks(
     nextLines.push(line);
   }
 
-  const original = parseVibeHooks(filePath, content, request, state);
-  if (state.reported.has(filePath)) return;
-  if (!sawStart) {
-    if (request.dryRun) {
-      reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], new Set());
-    }
-    return;
-  }
+  if (!sawStart || !parseVibeHooks(filePath, content, request, state)) return;
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
   const remaining = nextLines.filter((line) => line.trim().length > 0);
@@ -1819,36 +1813,24 @@ function cleanupVibeHooks(
     );
     if (verification.decision === "missing") return;
     if (verification.decision === "preserve") {
-      if (request.dryRun) {
-        reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], new Set());
-      }
       state.preserved.push(`${filePath} (${verification.reason})`);
       return;
     }
-    if (request.dryRun) {
-      reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
-    }
     removePath(filePath, request, state, recovery, verification.entry);
+    if (request.dryRun && !state.reported.has(filePath)) state.projectedHookConfigs.set(filePath, null);
     if (!request.dryRun && verification.entry && !state.reported.has(filePath)) {
       state.removedManifestKeys.add(verification.entry.key);
     }
     return;
   }
 
-  if (request.dryRun) {
-    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
-  }
-
   const label = "Asis Vibe plan-review hook";
-  if (request.dryRun) {
-    state.planned.push(`${label} in ${filePath}`);
-    return;
-  }
-
   const lineEnding = content.includes("\r\n") ? "\r\n" : "\n";
   const nextContent = nextLines.join(lineEnding).replace(/\s+$/, lineEnding);
   writeTextUpdate(filePath, nextContent, label, recovery, request, state);
-  if (entry && !state.reported.has(filePath)) state.removedManifestKeys.add(entry.key);
+  if (request.dryRun && !state.reported.has(filePath)) {
+    state.projectedHookConfigs.set(filePath, parseVibeHooks(filePath, nextContent, request, state));
+  }
 }
 
 function cleanupGeminiSettings(
@@ -1871,7 +1853,6 @@ function cleanupGeminiSettings(
   );
   if (!parsed) return;
   const hookCtx = hookContextFor(filePath, state);
-  const originalSnapshot = request.dryRun ? structuredClone(parsed) : undefined;
   const wasInstallerTemplate = isGeminiInstallerTemplate(
     parsed,
     binaryPaths,
@@ -1881,12 +1862,7 @@ function cleanupGeminiSettings(
 
   const hooks = asRecord(parsed.hooks);
   const beforeTool = hooks?.BeforeTool;
-  if (!hooks || !Array.isArray(beforeTool)) {
-    if (request.dryRun) {
-      reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state, [], new Set());
-    }
-    return;
-  }
+  if (!hooks || !Array.isArray(beforeTool)) return;
 
   let changed = false;
   const nextEntries: unknown[] = [];
@@ -1916,12 +1892,7 @@ function cleanupGeminiSettings(
     nextEntries.push({ ...entry, hooks: nextHooks });
   }
 
-  if (!changed) {
-    if (request.dryRun) {
-      reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state, [], new Set());
-    }
-    return;
-  }
+  if (!changed) return;
   if (nextEntries.length === 0) delete hooks.BeforeTool;
   else hooks.BeforeTool = nextEntries;
   if (Object.keys(hooks).length === 0) delete parsed.hooks;
@@ -1938,27 +1909,14 @@ function cleanupGeminiSettings(
     );
     if (verification.decision === "missing") return;
     if (verification.decision === "preserve") {
-      if (request.dryRun) {
-        reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state, [], new Set());
-      }
       state.preserved.push(`${filePath} (${verification.reason})`);
       return;
     }
-    if (request.dryRun) {
-      reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state,
-        [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
-    }
     removePath(filePath, request, state, recovery, verification.entry);
+    if (request.dryRun && !state.reported.has(filePath)) state.projectedHookConfigs.set(filePath, null);
     if (!request.dryRun && verification.entry && !state.reported.has(filePath)) {
       state.removedManifestKeys.add(verification.entry.key);
     }
-    return;
-  }
-
-  if (request.dryRun) {
-    reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state,
-      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
-    state.planned.push(`managed Gemini hook in ${filePath}`);
     return;
   }
 
@@ -1970,7 +1928,7 @@ function cleanupGeminiSettings(
     request,
     state,
   );
-  if (entry && !state.reported.has(filePath)) state.removedManifestKeys.add(entry.key);
+  if (request.dryRun && !state.reported.has(filePath)) state.projectedHookConfigs.set(filePath, parsed);
 }
 
 function cleanupOpenCodeConfig(
@@ -2230,11 +2188,14 @@ function reportMalformedSharedConfig(
 function applyAtomicRewrite(
   filePath: string,
   nextContent: string,
+  request: UninstallRequest,
   state: MutableUninstallResult,
 ): void {
   if (state.platform !== "win32" && existsSync(filePath)) {
     accessSync(filePath, fsConstants.W_OK);
+    accessSync(dirname(filePath), fsConstants.W_OK | fsConstants.X_OK);
   }
+  if (request.dryRun) return;
   let mode = 0o644;
   try {
     mode = lstatSync(filePath).mode & 0o777;
@@ -2277,12 +2238,7 @@ function writeJson(
     const trailingNewline = /\r?\n$/.test(original);
     const serialized = JSON.stringify(value, null, indentation)
       .replace(/\n/g, lineEnding);
-    applyAtomicRewrite(
-      filePath,
-      `${serialized}${trailingNewline ? lineEnding : ""}`,
-      state,
-    );
-    state.removed.push(`${label} in ${filePath}`);
+    writeTextUpdate(filePath, `${serialized}${trailingNewline ? lineEnding : ""}`, label, recovery, request, state);
   } catch (error) {
     state.reported.add(filePath);
     reportHostCleanupFailure(
@@ -2304,8 +2260,8 @@ function writeTextUpdate(
   state: MutableUninstallResult,
 ): void {
   try {
-    applyAtomicRewrite(filePath, content, state);
-    state.removed.push(`${label} in ${filePath}`);
+    applyAtomicRewrite(filePath, content, request, state);
+    (request.dryRun ? state.planned : state.removed).push(`${label} in ${filePath}`);
   } catch (error) {
     state.reported.add(filePath);
     reportHostCleanupFailure(

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { t3HookCommand } from "@plannotator/shared/t3-hook-command";
 import { PURGE_OWNED_TOP_LEVEL } from "./uninstall";
 import {
   buildEntryFromDisk,
@@ -436,9 +437,11 @@ describe("Asis install ownership manifest and journal", () => {
     // 7. B3-b: op="update" journal on shared-config with command & missing sha256 rebuilds complete valid manifest entry on recovery
     const claudeSettings = join(root, "claude-t3", "settings.json");
     const beforeT3 = '{"hooks":{}}\n';
-    const afterT3 = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"t3-hook"}]}]}}\n';
+    const command = t3HookCommand(join(root, "custom bin", "asis"), join(root, "Asis's data"));
+    const hook = { type: "command", command };
+    const bashEntry = { matcher: "Bash", hooks: [hook] };
+    const afterT3 = JSON.stringify({ hooks: { PreToolUse: [bashEntry] } }) + "\n";
     mkdirSync(dirname(claudeSettings), { recursive: true });
-    writeAtomicFile(claudeSettings, afterT3, 0o644);
     const sharedUpdateJournal: OwnershipJournalRecord = {
       version: 1,
       id: "t3-shared-crash",
@@ -456,7 +459,8 @@ describe("Asis install ownership manifest and journal", () => {
         path: claudeSettings,
         canonicalPath: canonicalizePath(claudeSettings),
         origin: "shared",
-        command: "t3-hook",
+        command,
+        matcher: "Bash",
         sha256: "",
         mode: 0o644,
         installedAt: "2026-01-01T00:00:00.000Z",
@@ -464,7 +468,26 @@ describe("Asis install ownership manifest and journal", () => {
       },
       createdAt: "2026-01-02T00:00:00.000Z",
     };
-    writeAtomicFile(getJournalPath(ownershipDir), JSON.stringify(sharedUpdateJournal, null, 2), 0o600);
+    const t3Key = sharedUpdateJournal.entryKey;
+    const t3JournalPath = getJournalPath(ownershipDir);
+    for (const [config, plannedEntry] of [
+      [{ description: "mentions t3-hook" }, { ...sharedUpdateJournal.plannedEntry, command: "t3-hook", matcher: undefined }],
+      [{ description: command }, sharedUpdateJournal.plannedEntry],
+      [{ hooks: { PostToolUse: [bashEntry] } }, sharedUpdateJournal.plannedEntry],
+      [{ hooks: { PreToolUse: [{ ...bashEntry, matcher: "Read" }] } }, sharedUpdateJournal.plannedEntry],
+      [{ hooks: { PreToolUse: [{ ...bashEntry, hooks: [{ ...hook, command: command.replace("custom bin", "other bin") }] }] } }, sharedUpdateJournal.plannedEntry],
+    ] as const) {
+      const content = JSON.stringify(config);
+      writeAtomicFile(claudeSettings, content, 0o644);
+      writeAtomicFile(t3JournalPath, JSON.stringify({ ...sharedUpdateJournal, plannedEntry }), 0o600);
+      const rejected = recoverOwnershipJournal(ownershipDir, "linux");
+      expect(rejected.status).toBe("preserve-ambiguous");
+      expect(rejected.manifestState.status === "valid" && rejected.manifestState.manifest.entries[t3Key]).toBeUndefined();
+      expect(readFileSync(claudeSettings, "utf8")).toBe(content);
+      expect(existsSync(t3JournalPath)).toBe(true);
+    }
+    writeAtomicFile(claudeSettings, afterT3, 0o644);
+    writeAtomicFile(t3JournalPath, JSON.stringify(sharedUpdateJournal), 0o600);
     expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("commit-planned");
     recoverOwnershipJournal(ownershipDir, "linux");
     const afterT3Manifest = readManifest(ownershipDir);
@@ -473,6 +496,8 @@ describe("Asis install ownership manifest and journal", () => {
       const entry = afterT3Manifest.manifest.entries[`claude-settings:${claudeSettings}`];
       expect(entry?.sha256).toBe(sha256Buffer(afterT3));
       expect(entry?.mode).toBe(0o644);
+      expect(entry?.command).toBe(command);
+      expect(entry?.matcher).toBe("Bash");
       expect(entry?.installedAt).toBe("2026-01-01T00:00:00.000Z");
     }
 
@@ -532,6 +557,20 @@ describe("Asis install ownership manifest and journal", () => {
     expect(afterRevertManifest.status).toBe("valid");
     if (afterRevertManifest.status === "valid") {
       expect(afterRevertManifest.manifest.entries[`hook-file:${revertRecoverTarget}`]).toBeUndefined();
+    }
+
+    // Manifest already committed; recovery removes only the leftover journal.
+    const manifestBytes = readFileSync(getManifestPath(ownershipDir), "utf8");
+    const journalPath = getJournalPath(ownershipDir);
+    for (const currentBytes of [preAsisBytes, '{"foreign":true}\n']) {
+      writeAtomicFile(revertRecoverTarget, currentBytes, 0o644);
+      writeAtomicFile(journalPath, JSON.stringify(revertJournalBase), 0o600);
+      expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("already-committed");
+      expect(existsSync(journalPath)).toBe(true);
+      expect(recoverOwnershipJournal(ownershipDir, "linux").status).toBe("already-committed");
+      expect(existsSync(journalPath)).toBe(false);
+      expect(readFileSync(getManifestPath(ownershipDir), "utf8")).toBe(manifestBytes);
+      expect(readFileSync(revertRecoverTarget, "utf8")).toBe(currentBytes);
     }
 
     // 9. B3-c: revertOwnedTarget refuses canonical mismatch under expectedCurrentState="absent" and refuses missing prev.sha256

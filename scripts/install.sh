@@ -1197,6 +1197,28 @@ function buildEntryFromDisk(key, kind, origin, targetPath, preState, cmd, instal
   return entry;
 }
 
+// Keep the shell command in sync with packages/shared/t3-hook-command.ts.
+function asisT3Command(executable, dataDir) {
+  const quote = (value) => "'" + path.resolve(value).replace(/'/g, "'\\''") + "'";
+  return 'case "$CLAUDE_CODE_ENTRYPOINT" in sdk*|t3-code) ASIS_DATA_DIR='
+    + quote(dataDir) + " " + quote(executable) + " t3-hook;; esac";
+}
+
+function hasPlannedT3Hook(content, planned) {
+  const { command, matcher } = planned;
+  if (matcher !== "Bash" || typeof command !== "string" ||
+      !command.startsWith('case "$CLAUDE_CODE_ENTRYPOINT" in sdk*|t3-code) ASIS_DATA_DIR=') ||
+      !command.endsWith(" t3-hook;; esac")) return false;
+  try {
+    const entries = JSON.parse(content)?.hooks?.PreToolUse;
+    return Array.isArray(entries) && entries.some((entry) =>
+      entry?.matcher === matcher && Array.isArray(entry.hooks) && entry.hooks.some((hook) =>
+        hook?.type === "command" && hook.command === command));
+  } catch {
+    return false;
+  }
+}
+
 withLock(() => {
   if (op === "recover") {
     const jst = lstatOrNull(journalPath);
@@ -1223,6 +1245,10 @@ withLock(() => {
     }
     const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
     const planned = j.plannedEntry;
+    if (j.op === "revert" && ms.status === "valid" && !Object.prototype.hasOwnProperty.call(base.entries, j.entryKey)) {
+      fs.rmSync(journalPath, { force: true });
+      process.exit(0);
+    }
     const st = lstatOrNull(j.targetPath);
 
     if (j.op === "remove") {
@@ -1259,9 +1285,9 @@ withLock(() => {
       const prevEntry = base.entries[j.entryKey];
       const targetPrev = prevEntry?.previousState;
       let reverted = false;
-      if (!targetPrev || !targetPrev.existed) {
+      if (prevEntry && (!targetPrev || !targetPrev.existed)) {
         reverted = st === null;
-      } else if (!targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
+      } else if (targetPrev && !targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
         reverted = targetMatches(j.targetPath, j.kind, targetPrev);
       }
       if (reverted) {
@@ -1288,12 +1314,15 @@ withLock(() => {
     let completed = false;
     let rebuiltEntry = planned;
     if (planned && st && !st.isSymbolicLink()) {
-      if (j.kind === "shared-config" && !isValidSha256(planned.sha256) && planned.command && st.isFile()) {
+      if (j.kind === "shared-config" && j.entryKey.startsWith("claude-settings:") &&
+          !isValidSha256(planned.sha256) && st.isFile() && !hasModeDrift(planned.mode, st.mode)) {
         const pre = j.preState || { existed: false };
-        const diskSha = sha256File(j.targetPath);
-        if ((!pre.existed || (isValidSha256(pre.sha256) && diskSha !== pre.sha256)) && fs.readFileSync(j.targetPath, "utf8").includes(planned.command)) {
-          completed = true;
-          rebuiltEntry = buildEntryFromDisk(j.entryKey, j.kind, planned.origin || j.origin, j.targetPath, pre, planned.command, planned.installedAt);
+        const bytes = fs.readFileSync(j.targetPath);
+        const diskSha = sha256Buf(bytes);
+        if ((!pre.existed || (isValidSha256(pre.sha256) && diskSha !== pre.sha256)) && hasPlannedT3Hook(bytes.toString("utf8"), planned)) {
+          rebuiltEntry = buildEntryFromDisk(j.entryKey, j.kind, j.origin, j.targetPath, planned.previousState ?? pre, planned.command, planned.installedAt);
+          rebuiltEntry.matcher = planned.matcher;
+          completed = rebuiltEntry.sha256 === diskSha && rebuiltEntry.canonicalPath === j.canonicalPath;
         }
       } else if (isValidSha256(planned.sha256)) {
         completed = targetMatches(j.targetPath, j.kind, planned);
@@ -1393,7 +1422,7 @@ withLock(() => {
   }
 
   if (op === "begin") {
-    const [jop, key, kind, origin, targetPath, plannedSha, modeStr, cmd] = args;
+    const [jop, key, kind, origin, targetPath, plannedSha, modeStr, cmd, t3DataDir] = args;
     const ms = readManifest();
     if (ms.status === "corrupt") {
       console.error(`Asis install manifest is corrupt (${ms.reason}); aborting.`);
@@ -1421,7 +1450,10 @@ withLock(() => {
       }
     }
     if (modeStr) plannedEntry.mode = parseInt(modeStr, 8);
-    if (cmd) plannedEntry.command = cmd;
+    if (t3DataDir) {
+      plannedEntry.command = asisT3Command(cmd, t3DataDir);
+      plannedEntry.matcher = "Bash";
+    } else if (cmd) plannedEntry.command = cmd;
     const record = {
       version: 1, id: crypto.randomUUID(), op: jop, entryKey: key,
       targetPath: resolved, canonicalPath: canPath, kind,
@@ -1448,6 +1480,7 @@ withLock(() => {
       j.targetPath, existing?.previousState ?? j.preState,
       cmd || j.plannedEntry?.command, existing?.installedAt,
     );
+    if (j.plannedEntry?.matcher) entry.matcher = j.plannedEntry.matcher;
     base.entries[j.entryKey] = entry;
     base.updatedAt = new Date().toISOString();
     writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
@@ -1669,6 +1702,32 @@ def target_matches(target, kind, expected):
         return False
     return is_valid_sha256(exp_sha) and sha256_file(target) == exp_sha
 
+def asis_t3_command(executable, data_dir):
+    # Keep in sync with packages/shared/t3-hook-command.ts.
+    def quote(value):
+        absolute = "/" + os.path.abspath(value).lstrip("/")
+        return "'" + absolute.replace("'", "'\\''") + "'"
+
+    return ('case "$CLAUDE_CODE_ENTRYPOINT" in sdk*|t3-code) ASIS_DATA_DIR='
+            + quote(data_dir) + " " + quote(executable) + " t3-hook;; esac")
+
+def has_planned_t3_hook(content, planned):
+    command, matcher = planned.get("command"), planned.get("matcher")
+    if (matcher != "Bash" or not isinstance(command, str)
+            or not command.startswith('case "$CLAUDE_CODE_ENTRYPOINT" in sdk*|t3-code) ASIS_DATA_DIR=')
+            or not command.endswith(" t3-hook;; esac")):
+        return False
+    try:
+        entries = json.loads(content)["hooks"]["PreToolUse"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return isinstance(entries, list) and any(
+        isinstance(entry, dict) and entry.get("matcher") == matcher and isinstance(entry.get("hooks"), list)
+        and any(isinstance(hook, dict) and hook.get("type") == "command" and hook.get("command") == command
+                for hook in entry["hooks"])
+        for entry in entries
+    )
+
 def build_entry_from_disk(key, kind, origin, target, pre_state, cmd, installed_at):
     now = now_iso()
     resolved = os.path.abspath(target)
@@ -1720,6 +1779,9 @@ def run():
         base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
         planned = j.get("plannedEntry")
         target = j["targetPath"]
+        if j.get("op") == "revert" and st_status == "valid" and j["entryKey"] not in base["entries"]:
+            os.unlink(journal_path)
+            sys.exit(0)
         st = lstat_or_none(target)
 
         if j.get("op") == "remove":
@@ -1746,10 +1808,10 @@ def run():
             sys.exit(2)
 
         if j.get("op") == "revert":
-            prev_entry = base["entries"].get(j["entryKey"]) or {}
-            target_prev = prev_entry.get("previousState") or {}
+            prev_entry = base["entries"].get(j["entryKey"])
+            target_prev = (prev_entry or {}).get("previousState") or {}
             reverted = False
-            if not target_prev.get("existed"):
+            if prev_entry and not target_prev.get("existed"):
                 reverted = st is None
             elif not target_prev.get("isSymlink") and is_valid_sha256(target_prev.get("sha256")):
                 reverted = target_matches(target, j["kind"], target_prev)
@@ -1775,14 +1837,17 @@ def run():
         completed = False
         rebuilt = planned
         if planned and st and not stat.S_ISLNK(st.st_mode):
-            if j["kind"] == "shared-config" and not is_valid_sha256(planned.get("sha256")) and planned.get("command") and stat.S_ISREG(st.st_mode):
+            if (j["kind"] == "shared-config" and j["entryKey"].startswith("claude-settings:")
+                    and not is_valid_sha256(planned.get("sha256")) and stat.S_ISREG(st.st_mode)
+                    and not has_mode_drift(planned.get("mode"), st.st_mode & 0o777)):
                 pre = j.get("preState") or {"existed": False}
-                disk_sha = sha256_file(target)
-                with open(target, "r", encoding="utf-8") as tf:
+                with open(target, "rb") as tf:
                     content = tf.read()
-                if (not pre.get("existed") or (is_valid_sha256(pre.get("sha256")) and disk_sha != pre.get("sha256"))) and planned["command"] in content:
-                    completed = True
-                    rebuilt = build_entry_from_disk(j["entryKey"], j["kind"], planned.get("origin") or j.get("origin"), target, pre, planned["command"], planned.get("installedAt"))
+                disk_sha = hashlib.sha256(content).hexdigest()
+                if (not pre.get("existed") or (is_valid_sha256(pre.get("sha256")) and disk_sha != pre.get("sha256"))) and has_planned_t3_hook(content, planned):
+                    rebuilt = build_entry_from_disk(j["entryKey"], j["kind"], j["origin"], target, planned.get("previousState", pre), planned["command"], planned.get("installedAt"))
+                    rebuilt["matcher"] = planned["matcher"]
+                    completed = rebuilt.get("sha256") == disk_sha and rebuilt["canonicalPath"] == j["canonicalPath"]
             elif is_valid_sha256(planned.get("sha256")):
                 completed = target_matches(target, j["kind"], planned)
         if completed:
@@ -1892,7 +1957,10 @@ def run():
             else:
                 planned["sha256"] = planned_sha
         if mode_str: planned["mode"] = int(mode_str, 8)
-        if cmd: planned["command"] = cmd
+        if len(args) > 8:
+            planned["command"] = asis_t3_command(cmd, args[8])
+            planned["matcher"] = "Bash"
+        elif cmd: planned["command"] = cmd
         rec = {
             "version": 1, "id": str(uuid.uuid4()), "op": jop, "entryKey": key,
             "targetPath": resolved, "canonicalPath": can, "kind": kind,
@@ -1920,6 +1988,9 @@ def run():
             target, existing.get("previousState", j["preState"]) if existing else j["preState"],
             eff_cmd, existing["installedAt"] if existing else None,
         )
+        matcher = (j.get("plannedEntry") or {}).get("matcher")
+        if matcher:
+            entry["matcher"] = matcher
         base["entries"][j["entryKey"]] = entry
         base["updatedAt"] = now_iso()
         write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
@@ -2569,9 +2640,9 @@ if [ "$T3_HOOK_FLAG" -ne -1 ]; then
     if [ "$T3_HOOK_FLAG" -eq 1 ]; then
         if ! asis_ownership_run can-write "claude-settings:${_t3_settings}" "shared-config" "$_t3_settings"; then
             echo "T3 Code hook: preserving ${_t3_settings} (ownership check failed); retry manually if appropriate." >&2
-        elif asis_ownership_run begin "update" "claude-settings:${_t3_settings}" "shared-config" "shared" "$_t3_settings" "" "" "t3-hook"; then
+        elif asis_ownership_run begin "update" "claude-settings:${_t3_settings}" "shared-config" "shared" "$_t3_settings" "" "" "$INSTALL_DIR/asis" "$_config_dir"; then
             if ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook install --settings "$_t3_settings" --executable "$INSTALL_DIR/asis"; then
-                if ! asis_ownership_run commit "${INSTALL_DIR}/asis t3-hook"; then
+                if ! asis_ownership_run commit; then
                     echo "T3 Code hook: installed into ${_t3_settings}, but ownership manifest commit failed." >&2
                 fi
                 if [ "$_had_t3_backup" -eq 0 ] && [ -f "$_t3_backup" ] && [ ! -L "$_t3_backup" ]; then

@@ -99,16 +99,15 @@ function matchesRecordedHookContext(
   platform: NodeJS.Platform,
   context?: HookMatchContext,
 ): boolean {
-  const refs = context?.recordedHooks;
-  if (!refs || refs.length === 0) return false;
+  if (!context?.filePath || !context.recordedHooks?.length) return false;
+  const filePath = resolve(context.filePath);
   const trimmedHook = hookCommand.trim();
   const baseFromHook = stripTrailingHookArgs(trimmedHook, spec.suffix);
   if (!baseFromHook) return false;
 
-  return refs.some((ref) => {
-    if (context?.filePath && (!ref.path || resolve(ref.path) !== resolve(context.filePath))) return false;
-    if (spec.event && ref.event !== spec.event) return false;
-    if (spec.matcher !== undefined && ref.matcher && ref.matcher !== spec.matcher) return false;
+  return context.recordedHooks.some((ref) => {
+    if (!ref.path || resolve(ref.path) !== filePath) return false;
+    if (ref.event !== spec.event || ref.matcher !== spec.matcher) return false;
     if (stripTrailingHookArgs(ref.command, spec.suffix) === null) return false;
     return sameCommand(ref.command.trim(), trimmedHook, platform);
   });
@@ -309,12 +308,14 @@ export function remainingHookReferences(
     entries.forEach((value: unknown, entryIndex) => {
       const entry = asRecord(value);
       if (!entry || !Array.isArray(entry.hooks)) return;
+      const matcher = entry.matcher;
       entry.hooks.forEach((value: unknown, hookIndex: number) => {
         const hook = asRecord(value);
         if (!hook || hook.type !== "command" || typeof hook.command !== "string") return;
-        const willRemove = projectedRemovals.some((spec) => spec.event === event
-          && (spec.matcher === undefined || spec.matcher === entry.matcher)
-          && isManagedHook(hook, binaryPaths, spec, platform, allowRelocatedBinary, context));
+        const willRemove = (matcher === undefined || typeof matcher === "string")
+          && projectedRemovals.some((spec) => spec.event === event
+            && (spec.matcher === undefined || spec.matcher === matcher)
+            && isManagedHook(hook, binaryPaths, { ...spec, matcher }, platform, allowRelocatedBinary, context));
         if (!willRemove && invokesAsis(hook.command)) {
           references.push(`hooks.${event}[${entryIndex}].hooks[${hookIndex}].command`);
         }
