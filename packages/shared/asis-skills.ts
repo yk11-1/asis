@@ -1,0 +1,906 @@
+/**
+ * Deterministic generator and provenance validator for Asis skills derived from
+ * the single source of truth in `apps/skills/`.
+ *
+ * Keeps upstream `apps/skills/` untouched while materializing distinguishable
+ * `asis` / `asis-*` skills (CLI commands resolving to `asis`, Claude
+ * `Bash(asis:*)` injections, invocation policy, preserved file modes, and
+ * `.asis-skill-provenance.json` manifests).
+ */
+
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+
+export type AsisSkillScope = "core" | "claude" | "extra";
+
+export type AsisSkillName =
+  | "asis"
+  | "asis-annotate"
+  | "asis-review"
+  | "asis-last"
+  | "asis-inbox"
+  | "asis-setup-goal"
+  | "asis-visual-explainer"
+  | "asis-compound";
+
+export type AsisSkillProfile = "claude" | "agents" | "extra";
+
+export interface AsisSkillEntrySpec {
+  scope: AsisSkillScope;
+  upstreamName: string;
+  asisName: AsisSkillName;
+  sourceRelativeDir: string;
+  defaultModelInvocable: boolean;
+  claudeInjection: boolean;
+}
+
+export const ASIS_PROVENANCE_FILENAME = ".asis-skill-provenance.json";
+
+export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
+  // Core (5)
+  {
+    scope: "core",
+    upstreamName: "plannotator",
+    asisName: "asis",
+    sourceRelativeDir: "apps/skills/core/plannotator",
+    defaultModelInvocable: true,
+    claudeInjection: false,
+  },
+  {
+    scope: "core",
+    upstreamName: "plannotator-annotate",
+    asisName: "asis-annotate",
+    sourceRelativeDir: "apps/skills/core/plannotator-annotate",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  {
+    scope: "core",
+    upstreamName: "plannotator-review",
+    asisName: "asis-review",
+    sourceRelativeDir: "apps/skills/core/plannotator-review",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  {
+    scope: "core",
+    upstreamName: "plannotator-last",
+    asisName: "asis-last",
+    sourceRelativeDir: "apps/skills/core/plannotator-last",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  {
+    scope: "core",
+    upstreamName: "plannotator-inbox",
+    asisName: "asis-inbox",
+    sourceRelativeDir: "apps/skills/core/plannotator-inbox",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  // Claude (4)
+  {
+    scope: "claude",
+    upstreamName: "plannotator-annotate",
+    asisName: "asis-annotate",
+    sourceRelativeDir: "apps/skills/claude/plannotator-annotate",
+    defaultModelInvocable: false,
+    claudeInjection: true,
+  },
+  {
+    scope: "claude",
+    upstreamName: "plannotator-review",
+    asisName: "asis-review",
+    sourceRelativeDir: "apps/skills/claude/plannotator-review",
+    defaultModelInvocable: false,
+    claudeInjection: true,
+  },
+  {
+    scope: "claude",
+    upstreamName: "plannotator-last",
+    asisName: "asis-last",
+    sourceRelativeDir: "apps/skills/claude/plannotator-last",
+    defaultModelInvocable: false,
+    claudeInjection: true,
+  },
+  {
+    scope: "claude",
+    upstreamName: "plannotator-inbox",
+    asisName: "asis-inbox",
+    sourceRelativeDir: "apps/skills/claude/plannotator-inbox",
+    defaultModelInvocable: false,
+    claudeInjection: true,
+  },
+  // Extra (3)
+  {
+    scope: "extra",
+    upstreamName: "plannotator-setup-goal",
+    asisName: "asis-setup-goal",
+    sourceRelativeDir: "apps/skills/extra/plannotator-setup-goal",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  {
+    scope: "extra",
+    upstreamName: "plannotator-visual-explainer",
+    asisName: "asis-visual-explainer",
+    sourceRelativeDir: "apps/skills/extra/plannotator-visual-explainer",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+  {
+    scope: "extra",
+    upstreamName: "plannotator-compound",
+    asisName: "asis-compound",
+    sourceRelativeDir: "apps/skills/extra/plannotator-compound",
+    defaultModelInvocable: false,
+    claudeInjection: false,
+  },
+] as const;
+
+export const ASIS_SKILL_NAMES: readonly AsisSkillName[] = [
+  "asis",
+  "asis-annotate",
+  "asis-review",
+  "asis-last",
+  "asis-inbox",
+  "asis-setup-goal",
+  "asis-visual-explainer",
+  "asis-compound",
+] as const;
+
+const ASIS_SKILL_NAME_SET = new Set<string>(ASIS_SKILL_NAMES);
+
+const CLI_SUBCOMMANDS = [
+  "annotate-last",
+  "annotate",
+  "review",
+  "last",
+  "copilot-last",
+  "archive",
+  "guide",
+  "sessions",
+  "theme",
+  "inbox",
+  "routine",
+  "t3",
+  "card",
+  "setup-goal",
+  "data-dir",
+  "feedback",
+  "update",
+  "uninstall",
+  "improve-context",
+  "install-runtime",
+  "shape",
+] as const;
+
+const CLI_SUBCOMMAND_PATTERN = CLI_SUBCOMMANDS.join("|");
+
+export interface AsisSkillFileRecord {
+  relativePath: string;
+  sha256: string;
+  mode: number;
+}
+
+export interface AsisSkillProvenance {
+  schemaVersion: 1;
+  product: "asis";
+  origin: "asis-fork";
+  skillName: AsisSkillName;
+  scope: AsisSkillScope;
+  upstreamSkillName: string;
+  sourceRelativePath: string;
+  binaryCommand: string;
+  modelInvocable: boolean;
+  sourceContentSha256: string;
+  generatedContentSha256: string;
+  files: AsisSkillFileRecord[];
+}
+
+export interface GeneratedSkillResult {
+  entry: AsisSkillEntrySpec;
+  destDir: string;
+  provenancePath: string;
+  provenance: AsisSkillProvenance;
+}
+
+export interface GenerateAsisSkillsOptions {
+  repoRoot?: string;
+  outDir: string;
+  scopes?: readonly AsisSkillScope[];
+  profile?: AsisSkillProfile;
+  layout?: "scoped" | "flat";
+  modelInvocable?: readonly string[] | string;
+  binaryCommand?: string;
+  clean?: boolean;
+}
+
+export interface AsisSkillValidationResult {
+  valid: boolean;
+  skillDir: string;
+  errors: string[];
+  provenance: AsisSkillProvenance | null;
+}
+
+export interface SkillProvenanceInspection {
+  origin: "asis-fork" | "plannotator-upstream" | "tampered" | "unknown";
+  skillName: string | null;
+  hasProvenanceFile: boolean;
+  provenance: AsisSkillProvenance | null;
+  errors: string[];
+}
+
+export function defaultRepoRoot(): string {
+  return resolve(import.meta.dir, "..", "..");
+}
+
+function sha256Buffer(data: Uint8Array | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function validateBinaryCommand(binaryCommand: string): string {
+  const trimmed = binaryCommand.trim();
+  if (!trimmed || /[\s"'`\\/;]/.test(trimmed)) {
+    throw new Error(`Invalid binaryCommand: ${JSON.stringify(binaryCommand)}`);
+  }
+  return trimmed;
+}
+
+/**
+ * Resolve which non-default skills should have model invocation unlocked.
+ * `asis` (the general reference skill) is always model-invocable.
+ */
+export function normalizeModelInvocableSet(
+  input?: readonly string[] | string,
+): Set<AsisSkillName> {
+  const result = new Set<AsisSkillName>(["asis"]);
+  if (!input) return result;
+
+  const rawTokens =
+    typeof input === "string"
+      ? input
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : input.map((t) => t.trim()).filter(Boolean);
+
+  for (const token of rawTokens) {
+    if (token === "none") continue;
+    if (token === "all") {
+      for (const name of ASIS_SKILL_NAMES) result.add(name);
+      continue;
+    }
+    const mapped =
+      token === "plannotator"
+        ? "asis"
+        : token.startsWith("plannotator-")
+          ? `asis-${token.slice("plannotator-".length)}`
+          : token;
+    if (ASIS_SKILL_NAME_SET.has(mapped)) {
+      result.add(mapped as AsisSkillName);
+    }
+  }
+  return result;
+}
+
+export function resolveProfileEntries(profile: AsisSkillProfile): AsisSkillEntrySpec[] {
+  if (profile === "claude") {
+    const coreRef = ASIS_SKILL_ENTRIES.find(
+      (e) => e.scope === "core" && e.asisName === "asis",
+    )!;
+    const claudeEntries = ASIS_SKILL_ENTRIES.filter((e) => e.scope === "claude");
+    return [coreRef, ...claudeEntries];
+  }
+  if (profile === "agents") {
+    return ASIS_SKILL_ENTRIES.filter((e) => e.scope === "core");
+  }
+  return ASIS_SKILL_ENTRIES.filter((e) => e.scope === "extra");
+}
+
+function splitFrontmatter(markdown: string): {
+  frontmatterLines: string[];
+  body: string;
+} {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) {
+    return { frontmatterLines: [], body: normalized };
+  }
+  const endIdx = normalized.indexOf("\n---\n", 4);
+  if (endIdx < 0) {
+    return { frontmatterLines: [], body: normalized };
+  }
+  const frontmatterRaw = normalized.slice(4, endIdx);
+  const body = normalized.slice(endIdx + "\n---\n".length);
+  return {
+    frontmatterLines: frontmatterRaw.split("\n"),
+    body,
+  };
+}
+
+function rewriteFrontmatter(
+  lines: string[],
+  entry: AsisSkillEntrySpec,
+  modelInvocable: boolean,
+  bin: string,
+): string {
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+
+    if (/^name:\s*/.test(line)) {
+      out.push(`name: ${entry.asisName}`);
+      i++;
+      continue;
+    }
+
+    if (/^allowed-tools:\s*/.test(line) && entry.scope === "claude") {
+      out.push(line.replace(/Bash\(plannotator:/g, `Bash(${bin}:`));
+      i++;
+      continue;
+    }
+
+    if (/^disable-model-invocation:\s*/.test(line)) {
+      if (entry.asisName !== "asis" && !modelInvocable) {
+        out.push("disable-model-invocation: true");
+      }
+      i++;
+      continue;
+    }
+
+    if (entry.asisName === "asis" && /^description:\s*/.test(line)) {
+      // Skip any indented continuation lines if multi-line YAML was used
+      i++;
+      while (i < lines.length && /^[ \t]+/.test(lines[i]!)) i++;
+      out.push(
+        `description: "Reference for using Asis (the \`${bin}\` CLI, or its \`plannotator\` host tool when present): plan review, code review, reviewing and annotating HTML files, markdown, config files, URLs, folders, and running local apps, annotating the last assistant message, browsing archived plan decisions, exporting or sharing Guided Reviews, and the Asis Inbox (messages and questions the person answers later, without blocking you). Invoke when asked to use Asis (for example, to review or annotate an HTML file, plan, or diff with Asis) for anything not covered by a more specific ${bin}-* skill, and before you leave the person a decision, a question or finished work in the Asis Inbox (if another agent started you, report to it instead)."`,
+      );
+      continue;
+    }
+
+    if (/^description:\s*/.test(line)) {
+      out.push(rewriteProseAndCommands(line, bin));
+      i++;
+      while (i < lines.length && /^[ \t]+/.test(lines[i]!)) {
+        out.push(rewriteProseAndCommands(lines[i]!, bin));
+        i++;
+      }
+      continue;
+    }
+
+    out.push(line);
+    i++;
+  }
+
+  if (
+    entry.asisName !== "asis" &&
+    !modelInvocable &&
+    !out.some((l) => /^disable-model-invocation:\s*/.test(l))
+  ) {
+    out.push("disable-model-invocation: true");
+  }
+
+  return `---\n${out.join("\n")}\n---\n`;
+}
+
+/**
+ * Rewrite CLI commands, skill names, env vars, and brand prose while preserving
+ * technical compatibility identifiers (`<meta name="plannotator-theme" ...>`,
+ * MCP tool names `plannotator` / `plannotator_inbox`, `.plannotator` data-dir
+ * directory names, and third-party repo URLs like `nicobailon/visual-explainer`).
+ */
+export function rewriteProseAndCommands(text: string, bin: string = "asis"): string {
+  const SUBCMD_RE = new RegExp(
+    `\\bplannotator(\\s+(?:${CLI_SUBCOMMAND_PATTERN}|<command>|--help))`,
+    "g",
+  );
+  const BIN_UPPER = bin.toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+
+  let out = text;
+
+  // 1. Dynamic context injection & Claude allowed-tools
+  out = out.replace(/!`plannotator\b/g, `!\`${bin}`);
+  out = out.replace(/Bash\(plannotator:/g, `Bash(${bin}:`);
+
+  // 2. CLI invocations with subcommands / --help / <command>
+  out = out.replace(SUBCMD_RE, `${bin}$1`);
+
+  // 3. Piped feedback invocation & heredoc delimiter
+  out = out.replace(/(\|\s*)plannotator(\s+feedback\b)/g, `$1${bin}$2`);
+  out = out.replace(/\bPLANNOTATOR_FEEDBACK_END\b/g, `${BIN_UPPER}_FEEDBACK_END`);
+
+  // 4. Bare binary mentions in CLI docs
+  out = out.replace(/`plannotator`(\s+binary\b)/g, `\`${bin}\`$1`);
+  out = out.replace(/(\bbare\s+)`plannotator`/gi, `$1\`${bin}\``);
+  out = out.replace(/`plannotator`(\s+skill\b)/g, `\`${bin}\`$1`);
+
+  // 5. Skill & slash-command identifiers (keep `<meta name="plannotator-theme">` and `plannotator_inbox` MCP tool intact)
+  out = out.replace(
+    /\bplannotator-(annotate|review|last|inbox|setup-goal|visual-explainer|compound|\*)(?![a-z0-9_-])/g,
+    `${bin}-$1`,
+  );
+
+  // 6. Stale upstream relative link inside visual-explainer/references/pr-components.md
+  out = out.replace(
+    /\.\.\/\.\.\/plannotator-visual-plan\/references\/design-system\.md/g,
+    "design-system.md",
+  );
+
+  // 7. Environment variables documented in the CLI reference (keep ASIS_* primary)
+  out = out.replace(
+    /\bPLANNOTATOR_(REMOTE|PORT|ORIGIN|AI|SHARE|DATA_DIR|BROWSER|UPDATE_CHECK|GIT_REMOTE_CHECK|BITBUCKET_TOKEN|BITBUCKET_EMAIL|FORGEJO_TOKEN|FORGEJO_URL)\b/g,
+    `${BIN_UPPER}_$1`,
+  );
+
+  // 8. Brand prose: Plannotator -> Asis (capitalized display brand)
+  out = out.replace(/\bPlannotator's\b/g, "Asis's");
+  out = out.replace(/\bPlannotator\b/g, "Asis");
+
+  // 9. Keep explicit MCP tool sentence accurate if `its \`plannotator\` tool` appeared
+  out = out.replace(
+    /\(its `plannotator` tool when you have one, otherwise the CLI\)/g,
+    `(its \`plannotator\` host tool when you have one, otherwise the \`${bin}\` CLI)`,
+  );
+
+  return out;
+}
+
+export function transformSkillMarkdown(
+  source: string,
+  entry: AsisSkillEntrySpec,
+  options: { modelInvocable?: boolean; binaryCommand?: string } = {},
+): string {
+  const bin = validateBinaryCommand(options.binaryCommand ?? "asis");
+  const modelInvocable =
+    entry.asisName === "asis" ? true : Boolean(options.modelInvocable);
+  const { frontmatterLines, body } = splitFrontmatter(source);
+  const rewrittenFrontmatter =
+    frontmatterLines.length > 0
+      ? rewriteFrontmatter(frontmatterLines, entry, modelInvocable, bin)
+      : "";
+  const rewrittenBody = rewriteProseAndCommands(body, bin);
+  return `${rewrittenFrontmatter}${rewrittenBody}`;
+}
+
+export function transformOpenAiYaml(
+  source: string,
+  entry: AsisSkillEntrySpec,
+  options: { modelInvocable?: boolean; binaryCommand?: string } = {},
+): string {
+  const bin = validateBinaryCommand(options.binaryCommand ?? "asis");
+  const modelInvocable =
+    entry.asisName === "asis" ? true : Boolean(options.modelInvocable);
+  let out = rewriteProseAndCommands(source.replace(/\r\n/g, "\n"), bin);
+
+  if (entry.asisName === "asis") {
+    out = out.replace(
+      /short_description:\s*".*"/,
+      `short_description: "Reference for the ${bin} CLI: every subcommand and flag, including HTML review."`,
+    );
+    out = out.replace(
+      /allow_implicit_invocation:\s*false/,
+      "allow_implicit_invocation: true",
+    );
+  } else {
+    out = out.replace(
+      /allow_implicit_invocation:\s*(?:true|false)/,
+      `allow_implicit_invocation: ${modelInvocable ? "true" : "false"}`,
+    );
+  }
+
+  return out;
+}
+
+export function transformReferenceMarkdown(
+  source: string,
+  binaryCommand: string = "asis",
+): string {
+  const bin = validateBinaryCommand(binaryCommand);
+  return rewriteProseAndCommands(source.replace(/\r\n/g, "\n"), bin);
+}
+
+function listFilesDeterministic(rootDir: string, baseDir: string = rootDir): string[] {
+  const entries = readdirSync(rootDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const files: string[] = [];
+  for (const entry of entries) {
+    const abs = join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFilesDeterministic(abs, baseDir));
+    } else if (entry.isFile()) {
+      const rel = relative(baseDir, abs).split(sep).join("/");
+      if (/\.test\.[cm]?[jt]sx?$/i.test(rel)) continue;
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+export function generateAsisSkillEntry(
+  entry: AsisSkillEntrySpec,
+  destSkillDir: string,
+  options: {
+    repoRoot?: string;
+    modelInvocable?: boolean;
+    binaryCommand?: string;
+    clean?: boolean;
+  } = {},
+): GeneratedSkillResult {
+  const repoRoot = options.repoRoot ?? defaultRepoRoot();
+  const bin = validateBinaryCommand(options.binaryCommand ?? "asis");
+  const modelInvocable =
+    entry.asisName === "asis" ? true : Boolean(options.modelInvocable);
+  const srcSkillDir = join(repoRoot, entry.sourceRelativeDir);
+  if (!existsSync(srcSkillDir)) {
+    throw new Error(`Missing source skill directory: ${srcSkillDir}`);
+  }
+
+  if (options.clean !== false) {
+    rmSync(destSkillDir, { recursive: true, force: true });
+  }
+  mkdirSync(destSkillDir, { recursive: true });
+
+  const relFiles = listFilesDeterministic(srcSkillDir);
+  const fileRecords: AsisSkillFileRecord[] = [];
+  let sourceSkillMd = "";
+  let generatedSkillMd = "";
+
+  for (const rel of relFiles) {
+    const srcPath = join(srcSkillDir, rel);
+    const destPath = join(destSkillDir, rel);
+    mkdirSync(dirname(destPath), { recursive: true });
+    const srcStat = statSync(srcPath);
+    const mode = srcStat.mode & 0o777;
+
+    if (rel === "SKILL.md") {
+      sourceSkillMd = readFileSync(srcPath, "utf8");
+      generatedSkillMd = transformSkillMarkdown(sourceSkillMd, entry, {
+        modelInvocable,
+        binaryCommand: bin,
+      });
+      writeFileSync(destPath, generatedSkillMd, "utf8");
+      chmodSync(destPath, mode);
+      fileRecords.push({
+        relativePath: rel,
+        sha256: sha256Buffer(generatedSkillMd),
+        mode,
+      });
+    } else if (rel === "agents/openai.yaml") {
+      const transformed = transformOpenAiYaml(
+        readFileSync(srcPath, "utf8"),
+        entry,
+        { modelInvocable, binaryCommand: bin },
+      );
+      writeFileSync(destPath, transformed, "utf8");
+      chmodSync(destPath, mode);
+      fileRecords.push({
+        relativePath: rel,
+        sha256: sha256Buffer(transformed),
+        mode,
+      });
+    } else if (rel.startsWith("references/") && rel.endsWith(".md")) {
+      const transformed = transformReferenceMarkdown(readFileSync(srcPath, "utf8"), bin);
+      writeFileSync(destPath, transformed, "utf8");
+      chmodSync(destPath, mode);
+      fileRecords.push({
+        relativePath: rel,
+        sha256: sha256Buffer(transformed),
+        mode,
+      });
+    } else {
+      copyFileSync(srcPath, destPath);
+      chmodSync(destPath, mode);
+      const bytes = readFileSync(destPath);
+      fileRecords.push({
+        relativePath: rel,
+        sha256: sha256Buffer(bytes),
+        mode,
+      });
+    }
+  }
+
+  fileRecords.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
+  const provenance: AsisSkillProvenance = {
+    schemaVersion: 1,
+    product: "asis",
+    origin: "asis-fork",
+    skillName: entry.asisName,
+    scope: entry.scope,
+    upstreamSkillName: entry.upstreamName,
+    sourceRelativePath: entry.sourceRelativeDir,
+    binaryCommand: bin,
+    modelInvocable,
+    sourceContentSha256: sha256Buffer(sourceSkillMd),
+    generatedContentSha256: sha256Buffer(generatedSkillMd),
+    files: fileRecords,
+  };
+
+  const provenancePath = join(destSkillDir, ASIS_PROVENANCE_FILENAME);
+  writeFileSync(provenancePath, `${JSON.stringify(provenance, null, 2)}\n`, "utf8");
+  chmodSync(provenancePath, 0o644);
+
+  return {
+    entry,
+    destDir: destSkillDir,
+    provenancePath,
+    provenance,
+  };
+}
+
+export function generateAsisSkills(
+  options: GenerateAsisSkillsOptions,
+): GeneratedSkillResult[] {
+  const repoRoot = options.repoRoot ?? defaultRepoRoot();
+  const bin = validateBinaryCommand(options.binaryCommand ?? "asis");
+  const invocableSet = normalizeModelInvocableSet(options.modelInvocable);
+
+  const entries = options.profile
+    ? resolveProfileEntries(options.profile)
+    : ASIS_SKILL_ENTRIES.filter((entry) =>
+        options.scopes ? options.scopes.includes(entry.scope) : true,
+      );
+
+  const layout = options.layout ?? (options.profile ? "flat" : "scoped");
+
+  if (layout === "flat") {
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (seen.has(entry.asisName)) {
+        throw new Error(
+          `Flat layout collision for skill "${entry.asisName}": narrow scopes or pass a profile`,
+        );
+      }
+      seen.add(entry.asisName);
+    }
+  }
+
+  mkdirSync(options.outDir, { recursive: true });
+
+  return entries.map((entry) => {
+    const destSkillDir =
+      layout === "scoped"
+        ? join(options.outDir, entry.scope, entry.asisName)
+        : join(options.outDir, entry.asisName);
+    return generateAsisSkillEntry(entry, destSkillDir, {
+      repoRoot,
+      modelInvocable: invocableSet.has(entry.asisName),
+      binaryCommand: bin,
+      clean: options.clean,
+    });
+  });
+}
+
+const UPSTREAM_CLI_LEAK_RE = new RegExp(
+  `(?:!\\\`plannotator\\b|Bash\\(plannotator:|\\bplannotator\\s+(?:${CLI_SUBCOMMAND_PATTERN})\\b|\\|\\s*plannotator\\b)`,
+);
+
+function parseFrontmatterName(skillMd: string): string | null {
+  const { frontmatterLines } = splitFrontmatter(skillMd);
+  for (const line of frontmatterLines) {
+    const match = line.match(/^name:\s*(.+?)\s*$/);
+    if (match) return match[1]!.replace(/^["']|["']$/g, "");
+  }
+  return null;
+}
+
+export function findCliLeaksInText(text: string): string[] {
+  const leaks: string[] = [];
+  for (const line of text.split("\n")) {
+    if (UPSTREAM_CLI_LEAK_RE.test(line)) {
+      leaks.push(line.trim());
+    }
+  }
+  return leaks;
+}
+
+export function validateAsisSkillDir(
+  skillDir: string,
+  options: { expectedBinaryCommand?: string } = {},
+): AsisSkillValidationResult {
+  const errors: string[] = [];
+  const expectedBin = options.expectedBinaryCommand ?? "asis";
+  const provenancePath = join(skillDir, ASIS_PROVENANCE_FILENAME);
+
+  if (!existsSync(provenancePath)) {
+    return {
+      valid: false,
+      skillDir,
+      errors: [`Missing provenance manifest: ${ASIS_PROVENANCE_FILENAME}`],
+      provenance: null,
+    };
+  }
+
+  let provenance: AsisSkillProvenance;
+  try {
+    provenance = JSON.parse(readFileSync(provenancePath, "utf8")) as AsisSkillProvenance;
+  } catch (err) {
+    return {
+      valid: false,
+      skillDir,
+      errors: [
+        `Invalid provenance JSON: ${err instanceof Error ? err.message : String(err)}`,
+      ],
+      provenance: null,
+    };
+  }
+
+  if (provenance.schemaVersion !== 1) {
+    errors.push(`Unsupported provenance schemaVersion: ${String(provenance.schemaVersion)}`);
+  }
+  if (provenance.product !== "asis" || provenance.origin !== "asis-fork") {
+    errors.push(`Unexpected provenance product/origin: ${provenance.product}/${provenance.origin}`);
+  }
+  if (provenance.binaryCommand !== expectedBin) {
+    errors.push(
+      `Expected binaryCommand "${expectedBin}", found "${provenance.binaryCommand}"`,
+    );
+  }
+  if (!ASIS_SKILL_NAME_SET.has(provenance.skillName)) {
+    errors.push(`Invalid Asis skillName: ${provenance.skillName}`);
+  }
+
+  for (const record of provenance.files ?? []) {
+    const filePath = join(skillDir, record.relativePath);
+    if (!existsSync(filePath)) {
+      errors.push(`Missing file listed in provenance: ${record.relativePath}`);
+      continue;
+    }
+    const bytes = readFileSync(filePath);
+    const actualHash = sha256Buffer(bytes);
+    if (actualHash !== record.sha256) {
+      errors.push(
+        `SHA-256 mismatch for ${record.relativePath}: expected ${record.sha256}, got ${actualHash}`,
+      );
+    }
+    if (process.platform !== "win32") {
+      const actualMode = statSync(filePath).mode & 0o777;
+      if (actualMode !== record.mode) {
+        errors.push(
+          `Mode mismatch for ${record.relativePath}: expected ${record.mode.toString(8)}, got ${actualMode.toString(8)}`,
+        );
+      }
+    }
+  }
+
+  const skillMdPath = join(skillDir, "SKILL.md");
+  if (!existsSync(skillMdPath)) {
+    errors.push("Missing SKILL.md");
+  } else {
+    const skillMd = readFileSync(skillMdPath, "utf8");
+    const frontmatterName = parseFrontmatterName(skillMd);
+    if (frontmatterName !== provenance.skillName) {
+      errors.push(
+        `SKILL.md name "${frontmatterName}" does not match provenance "${provenance.skillName}"`,
+      );
+    }
+
+    const { frontmatterLines } = splitFrontmatter(skillMd);
+    const hasDisableModel = frontmatterLines.some((l) =>
+      /^disable-model-invocation:\s*true\s*$/.test(l),
+    );
+    if (provenance.skillName === "asis" && hasDisableModel) {
+      errors.push("asis reference skill must remain model-invocable");
+    }
+    if (provenance.skillName !== "asis") {
+      if (provenance.modelInvocable && hasDisableModel) {
+        errors.push("modelInvocable=true skill still has disable-model-invocation: true");
+      }
+      if (!provenance.modelInvocable && !hasDisableModel) {
+        errors.push("locked skill is missing disable-model-invocation: true");
+      }
+    }
+
+    if (provenance.scope === "claude") {
+      const hasAllowedTools = frontmatterLines.some((l) =>
+        l.includes(`Bash(${expectedBin}:*)`),
+      );
+      if (!hasAllowedTools) {
+        errors.push(`Claude skill missing allowed-tools: Bash(${expectedBin}:*)`);
+      }
+      if (!skillMd.includes(`!\`${expectedBin} `)) {
+        errors.push(`Claude skill missing !\`${expectedBin} ...\` dynamic injection`);
+      }
+    }
+
+    for (const leak of findCliLeaksInText(skillMd)) {
+      errors.push(`Upstream CLI command leak in SKILL.md: ${leak}`);
+    }
+  }
+
+  const openaiYamlPath = join(skillDir, "agents", "openai.yaml");
+  if (existsSync(openaiYamlPath)) {
+    const yaml = readFileSync(openaiYamlPath, "utf8");
+    for (const leak of findCliLeaksInText(yaml)) {
+      errors.push(`Upstream CLI command leak in agents/openai.yaml: ${leak}`);
+    }
+    const implicitMatch = yaml.match(/allow_implicit_invocation:\s*(true|false)/);
+    if (implicitMatch) {
+      const yamlAllows = implicitMatch[1] === "true";
+      if (yamlAllows !== provenance.modelInvocable) {
+        errors.push(
+          `agents/openai.yaml allow_implicit_invocation=${yamlAllows} disagrees with modelInvocable=${provenance.modelInvocable}`,
+        );
+      }
+    }
+  }
+
+  const refsDir = join(skillDir, "references");
+  if (existsSync(refsDir)) {
+    for (const file of listFilesDeterministic(refsDir)) {
+      if (!file.endsWith(".md")) continue;
+      const content = readFileSync(join(refsDir, file), "utf8");
+      for (const leak of findCliLeaksInText(content)) {
+        errors.push(`Upstream CLI command leak in references/${file}: ${leak}`);
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    skillDir,
+    errors,
+    provenance,
+  };
+}
+
+export function inspectSkillProvenance(skillDir: string): SkillProvenanceInspection {
+  const skillMdPath = join(skillDir, "SKILL.md");
+  const skillName = existsSync(skillMdPath)
+    ? parseFrontmatterName(readFileSync(skillMdPath, "utf8"))
+    : null;
+  const provenancePath = join(skillDir, ASIS_PROVENANCE_FILENAME);
+  const hasProvenanceFile = existsSync(provenancePath);
+
+  if (hasProvenanceFile) {
+    const validation = validateAsisSkillDir(skillDir);
+    if (validation.valid && validation.provenance) {
+      return {
+        origin: "asis-fork",
+        skillName,
+        hasProvenanceFile: true,
+        provenance: validation.provenance,
+        errors: [],
+      };
+    }
+    return {
+      origin: "tampered",
+      skillName,
+      hasProvenanceFile: true,
+      provenance: validation.provenance,
+      errors: validation.errors,
+    };
+  }
+
+  if (skillName && (skillName === "plannotator" || skillName.startsWith("plannotator-"))) {
+    return {
+      origin: "plannotator-upstream",
+      skillName,
+      hasProvenanceFile: false,
+      provenance: null,
+      errors: [],
+    };
+  }
+
+  return {
+    origin: "unknown",
+    skillName,
+    hasProvenanceFile: false,
+    provenance: null,
+    errors: [],
+  };
+}
