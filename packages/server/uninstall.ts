@@ -8,6 +8,8 @@
  */
 import { childPath } from "@plannotator/shared/child-env";
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   readFileSync,
@@ -15,7 +17,6 @@ import {
   rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import {
@@ -31,16 +32,25 @@ import {
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { ASIS_T3_SETTINGS_BACKUP_SUFFIX } from "@plannotator/shared/t3-hook-command";
 import {
+  executeWithJournal,
   inspectJournalRecovery,
   recoverOwnershipJournal,
   removeManifestEntries,
   resolveAsisOwnershipDir,
   unlinkManifestFileIfEmpty,
   verifyTargetForUninstall,
+  writeAtomicFile,
   type ManifestReadResult,
+  type OwnershipEntry,
   type OwnershipKind,
 } from "./install-ownership";
-import { isManagedHook, remainingHookReferences, type ManagedHookSpec } from "./uninstall-hooks";
+import {
+  isManagedHook,
+  remainingHookReferences,
+  type HookMatchContext,
+  type ManagedHookSpec,
+  type RecordedHookRef,
+} from "./uninstall-hooks";
 import { remainingInboxReferences } from "./uninstall-inbox-references";
 import {
   type Unreadable,
@@ -302,10 +312,12 @@ export interface UninstallResult {
 
 type MutableUninstallResult = {
   dataDir: string;
+  platform: NodeJS.Platform;
   ownershipDir: string;
   manifestState: ManifestReadResult;
   removedManifestKeys: Set<string>;
-  recordedHookCommands: ReadonlySet<string>;
+  recordedHookRefs: readonly RecordedHookRef[];
+  recordedBinaries: readonly string[];
   removed: string[];
   planned: string[];
   preserved: string[];
@@ -372,25 +384,63 @@ export function formatPurgeWarning(dataDir: string): string {
   ].join("\n");
 }
 
-function collectRecordedHookCommands(manifestState: ManifestReadResult): Set<string> {
-  const commands = new Set<string>();
-  if (manifestState.status !== "valid") return commands;
+function collectRecordedHookRefs(manifestState: ManifestReadResult): {
+  refs: RecordedHookRef[];
+  binaries: string[];
+} {
+  const refs: RecordedHookRef[] = [];
+  const binaries: string[] = [];
+  if (manifestState.status !== "valid") return { refs, binaries };
   for (const entry of Object.values(manifestState.manifest.entries)) {
+    if (entry.kind === "binary" && isAsisBinaryName(entry.path)) {
+      binaries.push(entry.path);
+    }
     if ((entry.kind === "shared-config" || entry.kind === "hook-file") && entry.command) {
-      commands.add(entry.command.trim());
+      const eventFromKey = entry.key.startsWith("codex-hooks:")
+        ? "Stop"
+        : entry.key.startsWith("gemini-settings:")
+          ? "BeforeTool"
+          : undefined;
+      refs.push({
+        path: entry.path,
+        command: entry.command.trim(),
+        event: eventFromKey,
+        matcher: entry.matcher,
+      });
     }
   }
-  return commands;
+  return { refs, binaries };
+}
+
+function hookContextFor(filePath: string, state: MutableUninstallResult): HookMatchContext {
+  return {
+    filePath,
+    recordedHooks: state.recordedHookRefs,
+    recordedBinaries: state.recordedBinaries,
+  };
 }
 
 function hasUpstreamBinary(environment: UninstallEnvironment): boolean {
   const localAppData = environment.env.LOCALAPPDATA || join(environment.homeDir, "AppData", "Local");
-  return [
-    join(environment.homeDir, ".local", "bin", "plannotator"),
-    join(environment.homeDir, ".local", "bin", "plannotator.exe"),
-    join(localAppData, "plannotator", "plannotator"),
-    join(localAppData, "plannotator", "plannotator.exe"),
-  ].some(pathExists);
+  if (
+    [
+      join(environment.homeDir, ".local", "bin", "plannotator"),
+      join(environment.homeDir, ".local", "bin", "plannotator.exe"),
+      join(localAppData, "plannotator", "plannotator"),
+      join(localAppData, "plannotator", "plannotator.exe"),
+    ].some(pathExists)
+  ) {
+    return true;
+  }
+  return environment.which("plannotator") !== null || environment.which("plannotator.exe") !== null;
+}
+
+function expandHomePrefix(rawPath: string, homeDir: string): string {
+  if (rawPath === "~") return resolve(homeDir);
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return resolve(homeDir, rawPath.slice(2));
+  }
+  return resolve(rawPath);
 }
 
 function isSharedOrForeignDataDir(
@@ -398,19 +448,35 @@ function isSharedOrForeignDataDir(
   environment: UninstallEnvironment,
   manifestState: ManifestReadResult,
 ): boolean {
-  if (hasUpstreamBinary(environment)) {
-    const base = basename(dataDir).toLowerCase();
-    if (base === ".plannotator" || base === "plannotator") return true;
+  const upstreamPresent = hasUpstreamBinary(environment);
+  const resolvedDataDir = resolve(dataDir);
+  const base = basename(dataDir).toLowerCase();
+  const ownedDir =
+    manifestState.status === "valid" &&
+    Object.values(manifestState.manifest.entries).some(
+      (entry) => resolve(entry.path) === resolvedDataDir && entry.origin === "created",
+    );
+
+  if (base === ".plannotator" || base === "plannotator") {
+    if (upstreamPresent || !ownedDir) return true;
   }
 
-  const base = basename(dataDir).toLowerCase();
-  if (base === ".plannotator" || base === "plannotator") {
-    const ownedDir = manifestState.status === "valid"
-      ? Object.values(manifestState.manifest.entries).some(
-          (entry) => resolve(entry.path) === resolve(dataDir) && entry.origin === "created",
-        )
-      : false;
-    if (!ownedDir) return true;
+  const rawAsisDir = environment.env.ASIS_DATA_DIR?.trim();
+  const rawPlannotatorDir = environment.env.PLANNOTATOR_DATA_DIR?.trim();
+  if (rawPlannotatorDir) {
+    const resolvedPlannotatorDir = expandHomePrefix(rawPlannotatorDir, environment.homeDir);
+    if (pathsReferToSameEntry(resolvedDataDir, resolvedPlannotatorDir, environment.platform)) {
+      const asisSharesSameDir =
+        !rawAsisDir ||
+        pathsReferToSameEntry(
+          expandHomePrefix(rawAsisDir, environment.homeDir),
+          resolvedPlannotatorDir,
+          environment.platform,
+        );
+      if ((upstreamPresent && asisSharesSameDir) || (!ownedDir && rawAsisDir && asisSharesSameDir)) {
+        return true;
+      }
+    }
   }
 
   if (
@@ -445,15 +511,18 @@ export async function runPlannotatorUninstall(
 ): Promise<UninstallResult> {
   const ownershipDir = resolveAsisOwnershipDir(environment);
   const recoveryPlan = request.dryRun
-    ? inspectJournalRecovery(ownershipDir)
-    : recoverOwnershipJournal(ownershipDir);
+    ? inspectJournalRecovery(ownershipDir, environment.platform)
+    : recoverOwnershipJournal(ownershipDir, environment.platform);
 
+  const recorded = collectRecordedHookRefs(recoveryPlan.manifestState);
   const state: MutableUninstallResult = {
     dataDir: resolve(environment.dataDir),
+    platform: environment.platform,
     ownershipDir,
     manifestState: recoveryPlan.manifestState,
     removedManifestKeys: new Set(),
-    recordedHookCommands: collectRecordedHookCommands(recoveryPlan.manifestState),
+    recordedHookRefs: recorded.refs,
+    recordedBinaries: recorded.binaries,
     removed: [],
     planned: [],
     preserved: [],
@@ -483,10 +552,12 @@ export async function runPlannotatorUninstall(
   if (request.purge && dataDirSafetyIssue) {
     const {
       reported: _reported,
+      platform: _platform,
       ownershipDir: _ownershipDir,
       manifestState: _manifestState,
       removedManifestKeys: _removedManifestKeys,
-      recordedHookCommands: _recordedHookCommands,
+      recordedHookRefs: _recordedHookRefs,
+      recordedBinaries: _recordedBinaries,
       ...result
     } = state;
     return {
@@ -624,7 +695,7 @@ export async function runPlannotatorUninstall(
           { manualCleanup: `Make ${filePath} a readable, writable strict JSON object and remove only hooks that invoke asis; preserve unrelated settings.` },
           request, state,
         );
-      reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, allowRelocatedBinary, request, state, [], new Set(), state.recordedHookCommands);
+      reportRemainingHookReferences(owner, config, filePath, paths.binaryPaths, environment.platform, allowRelocatedBinary, request, state, [], new Set());
     }
   }
 
@@ -632,9 +703,9 @@ export async function runPlannotatorUninstall(
     await removeBinaries(request, environment, paths, state);
   }
   if (!request.dryRun && state.removedManifestKeys.size > 0) {
-    removeManifestEntries(state.ownershipDir, [...state.removedManifestKeys]);
+    removeManifestEntries(state.ownershipDir, [...state.removedManifestKeys], environment.platform);
     if (state.errors.length === 0) {
-      unlinkManifestFileIfEmpty(state.ownershipDir);
+      unlinkManifestFileIfEmpty(state.ownershipDir, environment.platform);
     }
   }
   if (state.errors.length > 0) {
@@ -650,10 +721,12 @@ export async function runPlannotatorUninstall(
 
   const {
     reported: _reported,
+    platform: _platform,
     ownershipDir: _ownershipDir,
     manifestState: _manifestState,
     removedManifestKeys: _removedManifestKeys,
-    recordedHookCommands: _recordedHookCommands,
+    recordedHookRefs: _recordedHookRefs,
+    recordedBinaries: _recordedBinaries,
     ...result
   } = state;
   return {
@@ -826,9 +899,16 @@ function reportRemainingHookReferences(
   state: MutableUninstallResult,
   projectedRemovals: readonly ManagedHookSpec[] = [],
   removedVibeIndices: ReadonlySet<number> = new Set(),
-  recordedCommands?: ReadonlySet<string>,
 ): void {
-  const fields = remainingHookReferences(config, binaryPaths, platform, allowRelocatedBinary, projectedRemovals, removedVibeIndices, recordedCommands);
+  const fields = remainingHookReferences(
+    config,
+    binaryPaths,
+    platform,
+    allowRelocatedBinary,
+    projectedRemovals,
+    removedVibeIndices,
+    hookContextFor(filePath, state),
+  );
   if (fields.length === 0) return;
   state.errors.push(
     `${owner}'s ${filePath} still runs asis at ${fields.join(", ")}. Asis removes only the hooks it installs exactly as it wrote them, so it did not change ${fields.length === 1 ? "this one" : "these"}. To continue, remove only ${fields.length === 1 ? "that hook" : "those hooks"} (keep the rest of the file), then run \`${formatUninstallRetryCommand(request)}\` again.`,
@@ -926,7 +1006,6 @@ async function removeHostPlugins(
 function removeOwnedPath(
   targetPath: string,
   expectedKind: OwnershipKind,
-  allowUnrecordedRegular: boolean,
   request: UninstallRequest,
   state: MutableUninstallResult,
   recovery?: HostCleanupRecovery,
@@ -937,14 +1016,14 @@ function removeOwnedPath(
     entryKey,
     expectedKind,
     state.manifestState,
-    { allowUnrecordedRegular },
+    state.platform,
   );
   if (verification.decision === "missing") return false;
   if (verification.decision === "preserve") {
     state.preserved.push(`${targetPath} (${verification.reason})`);
     return false;
   }
-  removePath(targetPath, request, state, recovery);
+  removePath(targetPath, request, state, recovery, verification.entry);
   if (!request.dryRun && verification.entry && !state.reported.has(targetPath)) {
     state.removedManifestKeys.add(verification.entry.key);
   }
@@ -986,7 +1065,6 @@ function removeHostConfigEntries(
   removeOwnedPath(
     join(paths.claudeDir, `settings.json${ASIS_T3_SETTINGS_BACKUP_SUFFIX}`),
     "backup",
-    state.manifestState.status === "missing",
     request,
     state,
   );
@@ -995,7 +1073,13 @@ function removeHostConfigEntries(
   const codexHooksEntry = manifestEntryForPath(state.manifestState, codexHooksPath);
   const canDeleteEmptyCodexHooks =
     codexHooksEntry?.origin === "created" &&
-    verifyTargetForUninstall(codexHooksPath, codexHooksEntry.key, "hook-file", state.manifestState).decision === "remove";
+    verifyTargetForUninstall(
+      codexHooksPath,
+      codexHooksEntry.key,
+      "hook-file",
+      state.manifestState,
+      environment.platform,
+    ).decision === "remove";
   const codexHooksChanged = cleanupHooksJson(
     codexHooksPath,
     [{ event: "Stop", suffix: "" }],
@@ -1050,13 +1134,12 @@ function removeInstalledFiles(
   paths: ReturnType<typeof resolveOwnedPaths>,
   state: MutableUninstallResult,
 ): void {
-  const allowMissingManifestRegular = state.manifestState.status === "missing";
   const visited = new Set<string>();
   const removeKnown = (targetPath: string, kind: OwnershipKind, recovery?: HostCleanupRecovery) => {
     const resolved = resolve(targetPath);
     if (visited.has(resolved)) return;
     visited.add(resolved);
-    removeOwnedPath(targetPath, kind, allowMissingManifestRegular, request, state, recovery);
+    removeOwnedPath(targetPath, kind, request, state, recovery);
   };
 
   for (const skill of [...CORE_SKILLS, INBOX_SKILL, ...KNOWLEDGE_SKILLS]) {
@@ -1121,7 +1204,7 @@ function removeInstalledFiles(
       if (resolve(entry.path) === resolve(join(environment.homeDir, ".gemini", "settings.json"))) continue;
       if (resolve(entry.path) === resolve(join(paths.vibeDir, "hooks.toml"))) continue;
       visited.add(resolve(entry.path));
-      removeOwnedPath(entry.path, entry.kind, false, request, state, undefined, entry.key);
+      removeOwnedPath(entry.path, entry.kind, request, state, undefined, entry.key);
     }
   }
 }
@@ -1302,7 +1385,7 @@ async function removeBinaries(
   paths: ReturnType<typeof resolveOwnedPaths>,
   state: MutableUninstallResult,
 ): Promise<void> {
-  const verifiableBinaries: string[] = [];
+  const verifiableBinaries: Array<{ path: string; entry?: OwnershipEntry }> = [];
   for (const binaryPath of paths.binaryPaths) {
     if (!pathExists(binaryPath)) continue;
     const verification = verifyTargetForUninstall(
@@ -1310,37 +1393,36 @@ async function removeBinaries(
       undefined,
       "binary",
       state.manifestState,
-      { allowUnrecordedRegular: true },
+      environment.platform,
     );
     if (verification.decision === "preserve") {
       state.preserved.push(`${binaryPath} (${verification.reason})`);
       continue;
     }
     if (verification.decision === "remove") {
-      verifiableBinaries.push(binaryPath);
+      verifiableBinaries.push({ path: binaryPath, entry: verification.entry });
     }
   }
 
-  const currentBinary = verifiableBinaries.find((binaryPath) =>
+  const currentBinary = verifiableBinaries.find((item) =>
     pathsReferToSameEntry(
-      binaryPath,
+      item.path,
       environment.execPath,
       environment.platform,
     ),
   );
   const inactiveBinaries = verifiableBinaries.filter(
-    (binaryPath) => binaryPath !== currentBinary,
+    (item) => item !== currentBinary,
   );
 
-  for (const binaryPath of inactiveBinaries) {
+  for (const item of inactiveBinaries) {
     if (request.dryRun) {
-      state.planned.push(binaryPath);
+      state.planned.push(item.path);
       continue;
     }
-    removePath(binaryPath, request, state);
+    removePath(item.path, request, state, undefined, item.entry);
     if (state.errors.length > 0) return;
-    const entry = manifestEntryForPath(state.manifestState, binaryPath);
-    if (entry && !state.reported.has(binaryPath)) state.removedManifestKeys.add(entry.key);
+    if (item.entry && !state.reported.has(item.path)) state.removedManifestKeys.add(item.entry.key);
   }
 
   const originalWindowsPath = await removeWindowsPathEntry(
@@ -1352,15 +1434,15 @@ async function removeBinaries(
   if (state.errors.length > 0 || !currentBinary) return;
 
   if (request.dryRun) {
-    state.planned.push(currentBinary);
+    state.planned.push(currentBinary.path);
     return;
   }
 
   if (environment.platform === "win32") {
     const scheduled = await environment.scheduleWindowsSelfDelete(
-      currentBinary,
+      currentBinary.path,
       pathsReferToSameEntry(
-        dirname(currentBinary),
+        dirname(currentBinary.path),
         paths.windowsInstallDir,
         environment.platform,
       )
@@ -1368,12 +1450,11 @@ async function removeBinaries(
         : null,
     );
     if (scheduled) {
-      state.removed.push(`${currentBinary} (scheduled after exit)`);
-      const entry = manifestEntryForPath(state.manifestState, currentBinary);
-      if (entry) state.removedManifestKeys.add(entry.key);
+      state.removed.push(`${currentBinary.path} (scheduled after exit)`);
+      if (currentBinary.entry) state.removedManifestKeys.add(currentBinary.entry.key);
     } else {
       state.errors.push(
-        `Could not schedule removal of the running executable ${currentBinary}.`,
+        `Could not schedule removal of the running executable ${currentBinary.path}.`,
       );
       if (originalWindowsPath !== null) {
         await restoreWindowsPathEntry(
@@ -1387,9 +1468,10 @@ async function removeBinaries(
     return;
   }
 
-  removePath(currentBinary, request, state);
-  const currentEntry = manifestEntryForPath(state.manifestState, currentBinary);
-  if (currentEntry && !state.reported.has(currentBinary)) state.removedManifestKeys.add(currentEntry.key);
+  removePath(currentBinary.path, request, state, undefined, currentBinary.entry);
+  if (currentBinary.entry && !state.reported.has(currentBinary.path)) {
+    state.removedManifestKeys.add(currentBinary.entry.key);
+  }
 }
 
 async function restoreWindowsPathEntry(
@@ -1456,6 +1538,7 @@ function cleanupHooksJson(
     state,
   );
   if (!parsed) return false;
+  const hookCtx = hookContextFor(filePath, state);
   if (request.dryRun) {
     reportRemainingHookReferences(
       policy.owner,
@@ -1468,7 +1551,6 @@ function cleanupHooksJson(
       state,
       specs,
       new Set(),
-      state.recordedHookCommands,
     );
   }
 
@@ -1503,10 +1585,10 @@ function cleanupHooksJson(
           !isManagedHook(
             hook,
             binaryPaths,
-            spec.suffix,
+            spec,
             platform,
             policy.allowRelocatedBinary,
-            state.recordedHookCommands,
+            hookCtx,
           ),
       );
       if (nextHooks.length === hookEntries.length) {
@@ -1533,13 +1615,20 @@ function cleanupHooksJson(
   if (Object.keys(hooks).length === 0) delete parsed.hooks;
   else parsed.hooks = hooks;
 
-  if (request.dryRun) {
-    state.planned.push(`${label} in ${filePath}`);
+  const shouldRemoveFile = policy.removeFileWhenEmpty && Object.keys(parsed).length === 0;
+  if (shouldRemoveFile) {
+    removePath(
+      filePath,
+      request,
+      state,
+      recovery,
+      manifestEntryForPath(state.manifestState, filePath),
+    );
     return true;
   }
 
-  if (policy.removeFileWhenEmpty && Object.keys(parsed).length === 0) {
-    removePath(filePath, request, state, recovery);
+  if (request.dryRun) {
+    state.planned.push(`${label} in ${filePath}`);
     return true;
   }
 
@@ -1547,16 +1636,41 @@ function cleanupHooksJson(
   return true;
 }
 
-function hasAnyHooksInJson(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
+function hasRemainingCodexHooks(
+  filePath: string,
+  binaryPaths: readonly string[],
+  platform: NodeJS.Platform,
+  hookCtx: HookMatchContext,
+  projectAsisRemoval: boolean,
+): "none" | "remain" | "unverified" {
+  if (!existsSync(filePath)) return "none";
   try {
     const parsed = asRecord(JSON.parse(readFileSync(filePath, "utf8")) as unknown);
     const hooks = parsed ? asRecord(parsed.hooks) : null;
-    if (!hooks) return false;
-    return Object.values(hooks).some((entries) => Array.isArray(entries) && entries.length > 0);
+    if (!hooks) return "none";
+    for (const [event, entries] of Object.entries(hooks)) {
+      if (!Array.isArray(entries) || entries.length === 0) continue;
+      if (event !== "Stop") return "remain";
+      if (!projectAsisRemoval) return "remain";
+      const stopHasNonAsis = entries.some((entry) => {
+        const rec = asRecord(entry);
+        if (!rec || !Array.isArray(rec.hooks)) return true;
+        if (
+          rec.hooks.some(
+            (hook) =>
+              !isManagedHook(hook, binaryPaths, { event: "Stop", suffix: "" }, platform, false, hookCtx),
+          )
+        ) {
+          return true;
+        }
+        // Custom non-hook fields on the entry survive Asis removal.
+        return !hasOnlyKeys(rec, ["matcher", "hooks"]);
+      });
+      if (stopHasNonAsis) return "remain";
+    }
+    return "none";
   } catch {
-    // If hooks.json cannot be parsed, conservatively treat it as having hooks so config.toml stays intact.
-    return true;
+    return "unverified";
   }
 }
 
@@ -1574,40 +1688,22 @@ function cleanupCodexConfig(
   };
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
-
-  // Never delete config.toml if Plannotator or third-party hooks still exist in hooks.json
-  if (hasAnyHooksInJson(codexHooksPath)) {
-    // In dryRun, hooks.json was not mutated on disk yet; check whether hooks remain AFTER removing Asis hooks.
-    if (!request.dryRun) {
-      if (entry) state.removedManifestKeys.add(entry.key);
-      state.preserved.push(`${filePath} (Codex hooks still present in ${codexHooksPath})`);
-      return;
-    }
-    try {
-      const parsed = asRecord(JSON.parse(readFileSync(codexHooksPath, "utf8")) as unknown);
-      const hooks = parsed ? asRecord(parsed.hooks) : null;
-      const stopEntries = hooks && Array.isArray(hooks.Stop) ? hooks.Stop : [];
-      const nonAsisHooksRemain = hooks
-        ? Object.entries(hooks).some(([event, entries]) => {
-            if (!Array.isArray(entries) || entries.length === 0) return false;
-            if (event !== "Stop") return true;
-            return entries.some((entry) => {
-              const rec = asRecord(entry);
-              const list = rec && Array.isArray(rec.hooks) ? rec.hooks : [];
-              return list.some(
-                (hook) => !isManagedHook(hook, binaryPaths, "", platform, false, state.recordedHookCommands),
-              );
-            });
-          })
-        : false;
-      if (nonAsisHooksRemain || stopEntries.length === 0 && hooks && Object.keys(hooks).length > 0) {
-        state.preserved.push(`${filePath} (Codex hooks remain in ${codexHooksPath})`);
-        return;
-      }
-    } catch {
-      state.preserved.push(`${filePath} (Codex hooks file could not be verified)`);
-      return;
-    }
+  const remainingHooksStatus = hasRemainingCodexHooks(
+    codexHooksPath,
+    binaryPaths,
+    platform,
+    hookContextFor(codexHooksPath, state),
+    request.dryRun,
+  );
+  if (remainingHooksStatus === "remain") {
+    if (!request.dryRun && entry) state.removedManifestKeys.add(entry.key);
+    state.preserved.push(`${filePath} (Codex hooks remain in ${codexHooksPath})`);
+    return;
+  }
+  if (remainingHooksStatus === "unverified") {
+    if (!request.dryRun && entry) state.removedManifestKeys.add(entry.key);
+    state.preserved.push(`${filePath} (Codex hooks file could not be verified)`);
+    return;
   }
 
   let content: string;
@@ -1632,14 +1728,14 @@ function cleanupCodexConfig(
     return;
   }
 
-  // Without a valid manifest proving Asis created config.toml from scratch with matching sha256,
+  // Without a valid manifest proving Asis created config.toml from scratch with matching sha256 & mode,
   // config.toml is ambiguous (could belong to Plannotator or user) and MUST be preserved.
   if (!entry || entry.origin !== "created") {
     if (!request.dryRun && entry) state.removedManifestKeys.add(entry.key);
     state.preserved.push(`${filePath} (not exclusively created by Asis)`);
     return;
   }
-  removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key);
+  removeOwnedPath(filePath, "hook-file", request, state, recovery, entry.key);
 }
 
 const VIBE_MANAGED_START = "# >>> asis-managed-vibe-hooks";
@@ -1696,14 +1792,14 @@ function cleanupVibeHooks(
   const original = parseVibeHooks(filePath, content, request, state);
   if (state.reported.has(filePath)) return;
   if (request.dryRun) {
-    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices, state.recordedHookCommands);
+    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
   }
   if (!sawStart) return;
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
   const remaining = nextLines.filter((line) => line.trim().length > 0);
   if (remaining.length === 0 && entry?.origin === "created") {
-    removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key);
+    removeOwnedPath(filePath, "hook-file", request, state, recovery, entry.key);
     return;
   }
 
@@ -1714,24 +1810,9 @@ function cleanupVibeHooks(
   }
 
   const lineEnding = content.includes("\r\n") ? "\r\n" : "\n";
-  try {
-    writeFileSync(
-      filePath,
-      nextLines.join(lineEnding).replace(/\s+$/, lineEnding),
-      "utf8",
-    );
-    state.removed.push(`${label} in ${filePath}`);
-    if (entry) state.removedManifestKeys.add(entry.key);
-  } catch (error) {
-    state.reported.add(filePath);
-    reportHostCleanupFailure(
-      `Could not rewrite ${filePath}`,
-      formatError(error),
-      recovery,
-      request,
-      state,
-    );
-  }
+  const nextContent = nextLines.join(lineEnding).replace(/\s+$/, lineEnding);
+  writeTextUpdate(filePath, nextContent, label, recovery, request, state);
+  if (entry && !state.reported.has(filePath)) state.removedManifestKeys.add(entry.key);
 }
 
 function cleanupGeminiSettings(
@@ -1753,15 +1834,16 @@ function cleanupGeminiSettings(
     state,
   );
   if (!parsed) return;
+  const hookCtx = hookContextFor(filePath, state);
   if (request.dryRun) {
     reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state,
-      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set(), state.recordedHookCommands);
+      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
   }
   const wasInstallerTemplate = isGeminiInstallerTemplate(
     parsed,
     binaryPaths,
     platform,
-    state.recordedHookCommands,
+    hookCtx,
   );
 
   const hooks = asRecord(parsed.hooks);
@@ -1784,7 +1866,7 @@ function cleanupGeminiSettings(
     }
 
     const nextHooks = entry.hooks.filter(
-      (hook) => !isManagedHook(hook, binaryPaths, "", platform, false, state.recordedHookCommands),
+      (hook) => !isManagedHook(hook, binaryPaths, { event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }, platform, false, hookCtx),
     );
     if (nextHooks.length === entry.hooks.length) {
       nextEntries.push(value);
@@ -1805,16 +1887,16 @@ function cleanupGeminiSettings(
   else hooks.BeforeTool = nextEntries;
   if (Object.keys(hooks).length === 0) delete parsed.hooks;
   else parsed.hooks = hooks;
-  if (request.dryRun) {
-    state.planned.push(`managed Gemini hook in ${filePath}`);
-    return;
-  }
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
   if (wasInstallerTemplate && entry?.origin === "created") {
-    if (removeOwnedPath(filePath, "hook-file", false, request, state, recovery, entry.key)) {
-      return;
-    }
+    removeOwnedPath(filePath, "hook-file", request, state, recovery, entry.key);
+    return;
+  }
+
+  if (request.dryRun) {
+    state.planned.push(`managed Gemini hook in ${filePath}`);
+    return;
   }
 
   writeJson(
@@ -1979,10 +2061,10 @@ function cleanupRecognizableKiroAgent(
   const recognizable =
     parsed.name === "asis" &&
     description.includes("Kiro custom agent wiring for Asis") &&
-    prompt.includes("Each skill runs an `asis` shell command");
+    (prompt.includes("an `asis` shell command") || prompt.includes("a `asis` shell command"));
 
   if (recognizable) {
-    removeOwnedPath(filePath, "agent", state.manifestState.status === "missing", request, state, recovery);
+    removeOwnedPath(filePath, "agent", request, state, recovery);
   } else {
     state.preserved.push(`${filePath} (custom or unrecognized Kiro agent)`);
   }
@@ -2011,7 +2093,7 @@ function cleanupRecognizableAmpPlugin(
     content.includes("ASIS_ORIGIN");
 
   if (recognizable) {
-    removeOwnedPath(filePath, "plugin", state.manifestState.status === "missing", request, state, recovery);
+    removeOwnedPath(filePath, "plugin", request, state, recovery);
   } else {
     state.preserved.push(`${filePath} (custom or unrecognized Amp plugin)`);
   }
@@ -2082,6 +2164,41 @@ function reportMalformedSharedConfig(
   );
 }
 
+function applyAtomicRewrite(
+  filePath: string,
+  nextContent: string,
+  state: MutableUninstallResult,
+): void {
+  if (state.platform !== "win32" && existsSync(filePath)) {
+    accessSync(filePath, fsConstants.W_OK);
+  }
+  let mode = 0o644;
+  try {
+    mode = lstatSync(filePath).mode & 0o777;
+  } catch {
+    mode = 0o644;
+  }
+  const entry = manifestEntryForPath(state.manifestState, filePath);
+  if (entry && state.manifestState.status === "valid") {
+    executeWithJournal(
+      state.ownershipDir,
+      {
+        op: "remove",
+        entryKey: entry.key,
+        kind: entry.kind,
+        origin: entry.origin,
+        targetPath: filePath,
+        platform: state.platform,
+        computePlannedEntry: () => null,
+      },
+      () => writeAtomicFile(filePath, nextContent, mode),
+    );
+    state.removedManifestKeys.add(entry.key);
+    return;
+  }
+  writeAtomicFile(filePath, nextContent, mode);
+}
+
 function writeJson(
   filePath: string,
   value: JsonRecord,
@@ -2097,10 +2214,10 @@ function writeJson(
     const trailingNewline = /\r?\n$/.test(original);
     const serialized = JSON.stringify(value, null, indentation)
       .replace(/\n/g, lineEnding);
-    writeFileSync(
+    applyAtomicRewrite(
       filePath,
       `${serialized}${trailingNewline ? lineEnding : ""}`,
-      "utf8",
+      state,
     );
     state.removed.push(`${label} in ${filePath}`);
   } catch (error) {
@@ -2124,7 +2241,7 @@ function writeTextUpdate(
   state: MutableUninstallResult,
 ): void {
   try {
-    writeFileSync(filePath, content, "utf8");
+    applyAtomicRewrite(filePath, content, state);
     state.removed.push(`${label} in ${filePath}`);
   } catch (error) {
     state.reported.add(filePath);
@@ -2187,6 +2304,7 @@ function removePath(
   request: UninstallRequest,
   state: MutableUninstallResult,
   recovery?: HostCleanupRecovery,
+  journalEntry?: OwnershipEntry,
 ): void {
   let stat: ReturnType<typeof lstatSync>;
   try {
@@ -2213,13 +2331,33 @@ function removePath(
     return;
   }
 
-  try {
+  const performDelete = () => {
     if (stat.isDirectory() && !stat.isSymbolicLink()) {
       rmSync(path, { recursive: true, force: true });
     } else {
       // Never route a symlink through recursive removal. Unlinking the directory
       // entry also gives hardlinked files the intended target-preserving behavior.
       unlinkSync(path);
+    }
+  };
+
+  try {
+    if (journalEntry && state.manifestState.status === "valid") {
+      executeWithJournal(
+        state.ownershipDir,
+        {
+          op: "remove",
+          entryKey: journalEntry.key,
+          kind: journalEntry.kind,
+          origin: journalEntry.origin,
+          targetPath: path,
+          platform: state.platform,
+          computePlannedEntry: () => null,
+        },
+        performDelete,
+      );
+    } else {
+      performDelete();
     }
     state.removed.push(path);
   } catch (error) {
@@ -2242,7 +2380,7 @@ function isGeminiInstallerTemplate(
   value: JsonRecord,
   binaryPaths: readonly string[],
   platform: NodeJS.Platform,
-  recordedCommands?: ReadonlySet<string>,
+  hookCtx?: HookMatchContext,
 ): boolean {
   const hooks = asRecord(value.hooks);
   const experimental = asRecord(value.experimental);
@@ -2274,7 +2412,7 @@ function isGeminiInstallerTemplate(
   return (
     hook !== null &&
     hasOnlyKeys(hook, ["type", "command", "timeout"]) &&
-    isManagedHook(hook, binaryPaths, "", platform, false, recordedCommands)
+    isManagedHook(hook, binaryPaths, { event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }, platform, false, hookCtx)
   );
 }
 

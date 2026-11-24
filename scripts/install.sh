@@ -128,8 +128,8 @@ Options:
                          a one-click install when Call flow is enabled. Also
                          enabled by PLANNOTATOR_INSTALL_CALLDIFF=1 or
                          { "installCallFlow": true } in config.json.
-  --extras               Install the extra skills (compound, setup-goal,
-                         visual-explainer) via `npx skills add` without asking.
+  --extras               Install the optional Asis extra skills (asis-compound,
+                         asis-setup-goal, asis-visual-explainer) without asking.
   --with-t3              Install the optional T3 Code Claude Bash hook into
                          ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json.
                          Off by default. Authorize T3 separately with
@@ -452,14 +452,6 @@ platform="${os}-${arch}"
 binary_name="asis-${platform}"
 local_artifacts_dir="${ASIS_RELEASE_ARTIFACTS_DIR:-}"
 
-# Clean up old Windows install locations (for users running bash on Windows)
-# Never touch upstream plannotator binaries.
-if [ -n "$USERPROFILE" ]; then
-    rm -f "$USERPROFILE/.local/bin/asis.exe" 2>/dev/null || true
-    rm -f "$LOCALAPPDATA/asis/asis.exe" 2>/dev/null || true
-    echo "Cleaned up old Windows asis install locations"
-fi
-
 if [ -n "$local_artifacts_dir" ]; then
     if [ "$VERSION" = "latest" ]; then
         if [ -f "$local_artifacts_dir/latest" ]; then
@@ -595,6 +587,15 @@ case "$_raw_dir" in
     *)       _config_dir="$_raw_dir" ;;
 esac
 # END data-dir resolution
+
+# Support ASIS_DATA_DIR overriding PLANNOTATOR_DATA_DIR, matching packages/shared/data-dir.ts.
+_asis_raw_dir=$(printf '%s' "${ASIS_DATA_DIR:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+case "$_asis_raw_dir" in
+    "") ;;
+    "~")   _config_dir="$HOME" ;;
+    "~/"*) _config_dir="$HOME/${_asis_raw_dir#\~/}" ;;
+    *)     _config_dir="$_asis_raw_dir" ;;
+esac
 
 # Resolve Asis's own state directory outside ~/.plannotator so upstream
 # plannotator uninstall (--purge or not) never deletes Asis's ownership manifest,
@@ -930,18 +931,117 @@ sha256_of() {
     fi
 }
 
-# Atomic Asis ownership manifest & intent journal helper (same schema as
-# packages/server/install-ownership.ts). Uses node when available, else python3.
+file_mode_of() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+        stat -f '%OLp' "$1" 2>/dev/null || echo "644"
+    else
+        stat -c '%a' "$1" 2>/dev/null || echo "644"
+    fi
+}
+
+_asis_lock_file="$_asis_state_dir/install.lock"
+_asis_lock_token=""
+_asis_lock_bashpid=""
+
+# Atomic Asis ownership manifest, advisory lockfile, & intent journal helper
+# (same schema and snapshot format as packages/server/install-ownership.ts).
+# Uses node when available, else python3; fails closed when neither exists
+# and any target, manifest, or journal already exists.
 asis_ownership_run() {
     _ao_op="$1"
     shift
     if command -v node >/dev/null 2>&1; then
-        node - "$_asis_manifest_file" "$_asis_journal_file" "$_ao_op" "$@" <<'NODE'
+        node - "$_asis_manifest_file" "$_asis_journal_file" "$_asis_lock_file" "${ASIS_INSTALL_LOCK_HELD:-0}" "$_ao_op" "$@" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-const [manifestPath, journalPath, op, ...args] = process.argv.slice(2);
+const [manifestPath, journalPath, lockPath, lockHeld, op, ...args] = process.argv.slice(2);
+const IS_WIN = process.platform === "win32";
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function withLock(fn) {
+  if (lockHeld === "1") return fn();
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 10000;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+      try {
+        fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) {
+        console.error(`Timed out waiting for Asis ownership lock at ${lockPath}`);
+        process.exit(2);
+      }
+      sleepMs(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.rmSync(lockPath, { force: true }); } catch {}
+  }
+}
+
+if (op === "lock-acquire") {
+  const [token] = args;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 10000;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+      try {
+        fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, token, createdAt: new Date().toISOString() })}\n`);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      process.exit(0);
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") {
+        console.error(err.message || String(err));
+        process.exit(2);
+      }
+      if (Date.now() >= deadline) {
+        console.error(`Timed out waiting for Asis ownership lock at ${lockPath}`);
+        process.exit(2);
+      }
+      sleepMs(15);
+    }
+  }
+}
+
+if (op === "lock-release") {
+  const [token] = args;
+  try {
+    const raw = fs.readFileSync(lockPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.token === token) {
+      fs.rmSync(lockPath, { force: true });
+    }
+  } catch {}
+  process.exit(0);
+}
+
+function lstatOrNull(p) {
+  try {
+    return fs.lstatSync(p);
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return null;
+    throw err;
+  }
+}
 
 function canonicalize(p) {
   const res = path.resolve(p);
@@ -959,6 +1059,10 @@ function canonicalize(p) {
 
 function sha256Buf(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
 function sha256File(p) { return sha256Buf(fs.readFileSync(p)); }
+function isValidSha256(v) { return typeof v === "string" && /^[a-f0-9]{64}$/i.test(v); }
+function hasModeDrift(recordedMode, actualMode) {
+  return !IS_WIN && typeof recordedMode === "number" && (actualMode & 0o777) !== (recordedMode & 0o777);
+}
 
 function snapshotDir(dir) {
   const dirEntries = {};
@@ -968,9 +1072,23 @@ function snapshotDir(dir) {
       const full = path.join(cur, name);
       const rel = relPrefix ? `${relPrefix}/${name}` : name;
       const st = fs.lstatSync(full);
-      if (st.isSymbolicLink()) { hasSymlink = true; continue; }
-      if (st.isDirectory()) visit(full, rel);
-      else if (st.isFile()) dirEntries[rel] = sha256File(full);
+      if (st.isSymbolicLink()) {
+        hasSymlink = true;
+        let target = "";
+        try { target = fs.readlinkSync(full); } catch {}
+        dirEntries[rel] = `symlink:${sha256Buf(target)}`;
+        continue;
+      }
+      if (st.isDirectory()) {
+        const modePart = IS_WIN ? "" : `:mode=${(st.mode & 0o777).toString(8)}`;
+        dirEntries[`${rel}/`] = `dir${modePart}`;
+        visit(full, rel);
+      } else if (st.isFile()) {
+        const modePart = IS_WIN ? "" : `:mode=${(st.mode & 0o777).toString(8)}`;
+        dirEntries[rel] = `file:${sha256File(full)}${modePart}`;
+      } else {
+        dirEntries[rel] = `special:${st.mode}`;
+      }
     }
   }
   visit(dir, "");
@@ -982,22 +1100,45 @@ function snapshotDir(dir) {
 function writeAtomic(filePath, content, mode = 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  let fd;
   try {
-    fs.writeFileSync(tmp, content, { flag: "wx", mode });
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
+    fs.writeSync(fd, content, 0, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
     fs.renameSync(tmp, filePath);
   } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
     try { fs.rmSync(tmp, { force: true }); } catch {}
   }
 }
 
+function isValidEntry(mapKey, entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  if (!isValidSha256(entry.sha256)) return false;
+  return (
+    typeof entry.key === "string" &&
+    entry.key === mapKey &&
+    entry.product === "asis" &&
+    typeof entry.kind === "string" &&
+    typeof entry.path === "string" &&
+    typeof entry.canonicalPath === "string" &&
+    (entry.origin === "created" || entry.origin === "shared")
+  );
+}
+
 function readManifest() {
-  if (!fs.existsSync(manifestPath)) return { status: "missing" };
+  const st = lstatOrNull(manifestPath);
+  if (!st) return { status: "missing" };
   try {
-    const st = fs.lstatSync(manifestPath);
     if (st.isSymbolicLink() || !st.isFile()) return { status: "corrupt", reason: "manifest is not a regular file" };
     const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    if (!parsed || parsed.version !== 1 || parsed.product !== "asis" || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+    if (!parsed || parsed.version !== 1 || parsed.product !== "asis" || !parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
       return { status: "corrupt", reason: "invalid manifest schema" };
+    }
+    for (const [k, v] of Object.entries(parsed.entries)) {
+      if (!isValidEntry(k, v)) return { status: "corrupt", reason: `invalid manifest entry: ${k}` };
     }
     return { status: "valid", manifest: parsed };
   } catch (e) {
@@ -1006,18 +1147,28 @@ function readManifest() {
 }
 
 function capturePreState(targetPath, kind) {
-  try {
-    const st = fs.lstatSync(targetPath);
-    if (st.isSymbolicLink()) return { existed: true, isSymlink: true, mode: st.mode & 0o777 };
-    if (st.isDirectory() && kind === "skill") {
-      const snap = snapshotDir(targetPath);
-      return { existed: true, isSymlink: false, sha256: snap.sha256, mode: st.mode & 0o777 };
-    }
-    if (st.isFile()) return { existed: true, isSymlink: false, sha256: sha256File(targetPath), mode: st.mode & 0o777 };
-    return { existed: true, isSymlink: false, mode: st.mode & 0o777 };
-  } catch {
-    return { existed: false };
+  const st = lstatOrNull(targetPath);
+  if (!st) return { existed: false };
+  if (st.isSymbolicLink()) return { existed: true, isSymlink: true, mode: st.mode & 0o777 };
+  if (st.isDirectory() && kind === "skill") {
+    const snap = snapshotDir(targetPath);
+    return { existed: true, isSymlink: false, sha256: snap.sha256, mode: st.mode & 0o777 };
   }
+  if (st.isFile()) return { existed: true, isSymlink: false, sha256: sha256File(targetPath), mode: st.mode & 0o777 };
+  return { existed: true, isSymlink: false, mode: st.mode & 0o777 };
+}
+
+function targetMatches(targetPath, kind, expected) {
+  const st = lstatOrNull(targetPath);
+  if (!st || st.isSymbolicLink()) return false;
+  if (hasModeDrift(expected?.mode, st.mode)) return false;
+  if (kind === "skill") {
+    if (!st.isDirectory()) return false;
+    const snap = snapshotDir(targetPath);
+    return !snap.hasSymlink && isValidSha256(expected?.sha256) && snap.sha256 === expected.sha256;
+  }
+  if (!st.isFile()) return false;
+  return isValidSha256(expected?.sha256) && sha256File(targetPath) === expected.sha256;
 }
 
 function buildEntryFromDisk(key, kind, origin, targetPath, preState, cmd, installedAt) {
@@ -1030,8 +1181,8 @@ function buildEntryFromDisk(key, kind, origin, targetPath, preState, cmd, instal
   };
   if (preState) entry.previousState = preState;
   if (cmd) entry.command = cmd;
-  if (fs.existsSync(resolved)) {
-    const st = fs.lstatSync(resolved);
+  const st = lstatOrNull(resolved);
+  if (st && !st.isSymbolicLink()) {
     entry.mode = st.mode & 0o777;
     if (kind === "skill" && st.isDirectory()) {
       const snap = snapshotDir(resolved);
@@ -1045,173 +1196,306 @@ function buildEntryFromDisk(key, kind, origin, targetPath, preState, cmd, instal
   return entry;
 }
 
-if (op === "recover") {
-  if (!fs.existsSync(journalPath)) process.exit(0);
-  try {
-    const jst = fs.lstatSync(journalPath);
-    if (jst.isSymbolicLink() || !jst.isFile()) process.exit(0);
-    const j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+withLock(() => {
+  if (op === "recover") {
+    const jst = lstatOrNull(journalPath);
+    if (!jst) process.exit(0);
+    if (jst.isSymbolicLink() || !jst.isFile()) {
+      console.error(`Asis install journal is not a regular file at ${journalPath}.`);
+      process.exit(2);
+    }
+    let j;
+    try {
+      j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+    } catch (e) {
+      console.error(`Asis install journal is corrupt (${e.message || e}); refusing to continue.`);
+      process.exit(2);
+    }
+    if (!j || j.version !== 1 || typeof j.entryKey !== "string" || typeof j.targetPath !== "string" || typeof j.kind !== "string") {
+      console.error(`Asis install journal has invalid schema at ${journalPath}.`);
+      process.exit(2);
+    }
     const ms = readManifest();
-    if (ms.status === "corrupt") process.exit(0);
+    if (ms.status === "corrupt") {
+      console.error(`Asis install manifest is corrupt (${ms.reason}); refusing to recover over it.`);
+      process.exit(2);
+    }
     const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
     const planned = j.plannedEntry;
+    const st = lstatOrNull(j.targetPath);
+
+    if (j.op === "remove") {
+      let removedCompleted = false;
+      if (j.origin === "created") {
+        removedCompleted = st === null;
+      } else if (j.origin === "shared") {
+        removedCompleted = Boolean(planned && isValidSha256(planned.sha256) && !targetMatches(j.targetPath, j.kind, planned));
+      }
+      if (removedCompleted) {
+        delete base.entries[j.entryKey];
+        base.updatedAt = new Date().toISOString();
+        writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
+        fs.rmSync(journalPath, { force: true });
+        process.exit(0);
+      }
+      if (planned && isValidSha256(planned.sha256) && targetMatches(j.targetPath, j.kind, planned)) {
+        fs.rmSync(journalPath, { force: true });
+        process.exit(0);
+      }
+      console.error(`Unfinished removal journal at ${journalPath} could not be reconciled safely.`);
+      process.exit(2);
+    }
+
     let completed = false;
-    if (planned && fs.existsSync(j.targetPath)) {
-      const st = fs.lstatSync(j.targetPath);
-      if (!st.isSymbolicLink()) {
-        if (j.kind === "skill" && st.isDirectory()) {
-          const snap = snapshotDir(j.targetPath);
-          completed = !snap.hasSymlink && (!planned.sha256 || snap.sha256 === planned.sha256);
-        } else if (st.isFile()) {
-          if (j.kind === "shared-config" && planned.command) {
-            completed = fs.readFileSync(j.targetPath, "utf8").includes(planned.command);
-          } else {
-            completed = !planned.sha256 || sha256File(j.targetPath) === planned.sha256;
-          }
+    let rebuiltEntry = planned;
+    if (planned && st && !st.isSymbolicLink()) {
+      if (j.kind === "shared-config" && !isValidSha256(planned.sha256) && planned.command && st.isFile()) {
+        const pre = j.preState || { existed: false };
+        const diskSha = sha256File(j.targetPath);
+        if ((!pre.existed || (isValidSha256(pre.sha256) && diskSha !== pre.sha256)) && fs.readFileSync(j.targetPath, "utf8").includes(planned.command)) {
+          completed = true;
+          rebuiltEntry = buildEntryFromDisk(j.entryKey, j.kind, planned.origin || j.origin, j.targetPath, pre, planned.command, planned.installedAt);
         }
+      } else if (isValidSha256(planned.sha256)) {
+        completed = targetMatches(j.targetPath, j.kind, planned);
       }
     }
     if (completed) {
-      base.entries[j.entryKey] = planned;
+      base.entries[j.entryKey] = rebuiltEntry;
       base.updatedAt = new Date().toISOString();
       writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
       fs.rmSync(journalPath, { force: true });
-    } else {
-      const pre = j.preState || { existed: false };
-      let untouched = false;
-      if (!pre.existed) untouched = !fs.existsSync(j.targetPath);
-      else if (fs.existsSync(j.targetPath) && !fs.lstatSync(j.targetPath).isSymbolicLink()) {
-        if (j.kind === "skill" && fs.lstatSync(j.targetPath).isDirectory()) {
-          untouched = !pre.sha256 || snapshotDir(j.targetPath).sha256 === pre.sha256;
-        } else if (fs.lstatSync(j.targetPath).isFile()) {
-          untouched = !pre.sha256 || sha256File(j.targetPath) === pre.sha256;
-        }
-      }
-      if (untouched) fs.rmSync(journalPath, { force: true });
+      process.exit(0);
     }
-  } catch {}
-  process.exit(0);
-}
 
-if (op === "can-write") {
-  const [key, kind, targetPath] = args;
-  const ms = readManifest();
-  if (ms.status === "corrupt") {
-    console.error(`Asis install manifest is corrupt (${ms.reason}); preserving ${targetPath}.`);
+    const pre = j.preState || { existed: false };
+    let untouched = false;
+    if (!pre.existed) {
+      untouched = st === null;
+    } else if (pre.isSymlink) {
+      untouched = st !== null && st.isSymbolicLink();
+    } else {
+      untouched = targetMatches(j.targetPath, j.kind, pre);
+    }
+    if (untouched) {
+      fs.rmSync(journalPath, { force: true });
+      process.exit(0);
+    }
+    console.error(`Unfinished install journal at ${journalPath} left ${j.targetPath} in an ambiguous state.`);
     process.exit(2);
   }
-  let st = null;
-  try { st = fs.lstatSync(targetPath); } catch (e) { if (e.code !== "ENOENT" && e.code !== "ENOTDIR") { console.error(e.message); process.exit(2); } }
-  if (!st) process.exit(0);
-  if (st.isSymbolicLink()) {
-    console.error(`Refusing to overwrite unexpected symlink at ${targetPath}.`);
-    process.exit(2);
-  }
-  if (kind === "shared-config") {
+
+  if (op === "can-write") {
+    const [key, kind, targetPath] = args;
+    const ms = readManifest();
+    if (ms.status === "corrupt") {
+      console.error(`Asis install manifest is corrupt (${ms.reason}); preserving ${targetPath}.`);
+      process.exit(2);
+    }
+    const st = lstatOrNull(targetPath);
+    if (!st) process.exit(0);
+    if (st.isSymbolicLink()) {
+      console.error(`Refusing to overwrite unexpected symlink at ${targetPath}.`);
+      process.exit(2);
+    }
+    if (kind === "shared-config") {
+      if (!st.isFile()) { console.error(`${targetPath} is not a regular file.`); process.exit(2); }
+      try { fs.accessSync(targetPath, fs.constants.W_OK); } catch {
+        console.error(`Refusing to overwrite read-only file at ${targetPath}.`);
+        process.exit(2);
+      }
+      const existingShared = ms.status === "valid" ? ms.manifest.entries[key] : undefined;
+      if (existingShared && canonicalize(targetPath) !== existingShared.canonicalPath) {
+        console.error(`Refusing to overwrite ${targetPath}: canonical path mismatch.`);
+        process.exit(2);
+      }
+      process.exit(0);
+    }
+    if (ms.status === "missing") {
+      console.error(`Refusing to overwrite unrecorded existing file at ${targetPath} (no Asis install manifest).`);
+      process.exit(2);
+    }
+    const entry = ms.manifest.entries[key];
+    if (!entry) {
+      console.error(`Refusing to overwrite ${targetPath}: not owned by the Asis install manifest.`);
+      process.exit(2);
+    }
+    if (canonicalize(targetPath) !== entry.canonicalPath) {
+      console.error(`Refusing to overwrite ${targetPath}: canonical path mismatch.`);
+      process.exit(2);
+    }
+    if (hasModeDrift(entry.mode, st.mode)) {
+      console.error(`Preserving user-modified permissions at ${targetPath}.`);
+      process.exit(2);
+    }
+    if (kind === "skill") {
+      if (!st.isDirectory()) { console.error(`${targetPath} is not a directory.`); process.exit(2); }
+      const snap = snapshotDir(targetPath);
+      if (snap.hasSymlink || snap.sha256 !== entry.sha256) {
+        console.error(`Preserving user-modified skill directory at ${targetPath}.`);
+        process.exit(2);
+      }
+      try { fs.accessSync(targetPath, fs.constants.W_OK | fs.constants.X_OK); } catch {
+        console.error(`Refusing to overwrite non-writable skill directory at ${targetPath}.`);
+        process.exit(2);
+      }
+      process.exit(0);
+    }
     if (!st.isFile()) { console.error(`${targetPath} is not a regular file.`); process.exit(2); }
-    process.exit(0);
-  }
-  if (ms.status === "missing") {
-    console.error(`Refusing to overwrite unrecorded existing file at ${targetPath} (no Asis install manifest).`);
-    process.exit(2);
-  }
-  const entry = ms.manifest.entries[key];
-  if (!entry) {
-    console.error(`Refusing to overwrite ${targetPath}: not owned by the Asis install manifest.`);
-    process.exit(2);
-  }
-  if (canonicalize(targetPath) !== entry.canonicalPath) {
-    console.error(`Refusing to overwrite ${targetPath}: canonical path mismatch.`);
-    process.exit(2);
-  }
-  if (kind === "skill") {
-    if (!st.isDirectory()) { console.error(`${targetPath} is not a directory.`); process.exit(2); }
-    const snap = snapshotDir(targetPath);
-    if (snap.hasSymlink || (entry.sha256 && snap.sha256 !== entry.sha256)) {
-      console.error(`Preserving user-modified skill directory at ${targetPath}.`);
+    if (sha256File(targetPath) !== entry.sha256) {
+      console.error(`Preserving user-modified file at ${targetPath}.`);
+      process.exit(2);
+    }
+    try { fs.accessSync(targetPath, fs.constants.W_OK); } catch {
+      console.error(`Refusing to overwrite read-only file at ${targetPath}.`);
       process.exit(2);
     }
     process.exit(0);
   }
-  if (!st.isFile()) { console.error(`${targetPath} is not a regular file.`); process.exit(2); }
-  if (entry.sha256 && sha256File(targetPath) !== entry.sha256) {
-    console.error(`Preserving user-modified file at ${targetPath}.`);
-    process.exit(2);
-  }
-  process.exit(0);
-}
 
-if (op === "begin") {
-  const [jop, key, kind, origin, targetPath, plannedSha, modeStr, cmd] = args;
-  const ms = readManifest();
-  if (ms.status === "corrupt") process.exit(2);
-  const existing = ms.status === "valid" ? ms.manifest.entries[key] : undefined;
-  const preState = capturePreState(targetPath, kind);
-  const resolved = path.resolve(targetPath);
-  const canPath = canonicalize(resolved);
-  const now = new Date().toISOString();
-  const plannedEntry = {
-    key, product: "asis", kind, path: resolved, canonicalPath: canPath,
-    origin: existing ? existing.origin : origin,
-    installedAt: existing ? existing.installedAt : now,
-    updatedAt: now,
-    previousState: existing?.previousState ?? preState,
-  };
-  if (plannedSha) {
-    if (plannedSha.startsWith("@dir:")) {
-      const snap = snapshotDir(plannedSha.slice(5));
-      plannedEntry.sha256 = snap.sha256;
-      plannedEntry.dirEntries = snap.dirEntries;
-    } else {
-      plannedEntry.sha256 = plannedSha;
+  if (op === "begin") {
+    const [jop, key, kind, origin, targetPath, plannedSha, modeStr, cmd] = args;
+    const ms = readManifest();
+    if (ms.status === "corrupt") {
+      console.error(`Asis install manifest is corrupt (${ms.reason}); aborting.`);
+      process.exit(2);
     }
+    const existing = ms.status === "valid" ? ms.manifest.entries[key] : undefined;
+    const preState = capturePreState(targetPath, kind);
+    const resolved = path.resolve(targetPath);
+    const canPath = canonicalize(resolved);
+    const now = new Date().toISOString();
+    const plannedEntry = {
+      key, product: "asis", kind, path: resolved, canonicalPath: canPath,
+      origin: existing ? existing.origin : origin,
+      installedAt: existing ? existing.installedAt : now,
+      updatedAt: now,
+      previousState: existing?.previousState ?? preState,
+    };
+    if (plannedSha) {
+      if (plannedSha.startsWith("@dir:")) {
+        const snap = snapshotDir(plannedSha.slice(5));
+        plannedEntry.sha256 = snap.sha256;
+        plannedEntry.dirEntries = snap.dirEntries;
+      } else {
+        plannedEntry.sha256 = plannedSha;
+      }
+    }
+    if (modeStr) plannedEntry.mode = parseInt(modeStr, 8);
+    if (cmd) plannedEntry.command = cmd;
+    const record = {
+      version: 1, id: crypto.randomUUID(), op: jop, entryKey: key,
+      targetPath: resolved, canonicalPath: canPath, kind,
+      origin: plannedEntry.origin, preState, plannedEntry, createdAt: now,
+    };
+    writeAtomic(journalPath, JSON.stringify(record, null, 2) + "\n");
+    process.exit(0);
   }
-  if (modeStr) plannedEntry.mode = parseInt(modeStr, 8);
-  if (cmd) plannedEntry.command = cmd;
-  const record = {
-    version: 1, id: crypto.randomUUID(), op: jop, entryKey: key,
-    targetPath: resolved, canonicalPath: canPath, kind,
-    origin: plannedEntry.origin, preState, plannedEntry, createdAt: now,
-  };
-  writeAtomic(journalPath, JSON.stringify(record, null, 2) + "\n");
-  process.exit(0);
-}
 
-if (op === "commit") {
-  const [cmd] = args;
-  if (!fs.existsSync(journalPath)) process.exit(0);
-  const j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
-  const ms = readManifest();
-  if (ms.status === "corrupt") process.exit(2);
-  const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
-  const existing = base.entries[j.entryKey];
-  const entry = buildEntryFromDisk(
-    j.entryKey, j.kind, existing ? existing.origin : j.origin,
-    j.targetPath, existing?.previousState ?? j.preState,
-    cmd || j.plannedEntry?.command, existing?.installedAt,
-  );
-  base.entries[j.entryKey] = entry;
-  base.updatedAt = new Date().toISOString();
-  writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
-  fs.rmSync(journalPath, { force: true });
-  process.exit(0);
-}
+  if (op === "commit") {
+    const [cmd] = args;
+    const jst = lstatOrNull(journalPath);
+    if (!jst) process.exit(0);
+    const j = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+    const ms = readManifest();
+    if (ms.status === "corrupt") {
+      console.error(`Asis install manifest is corrupt (${ms.reason}); cannot commit.`);
+      process.exit(2);
+    }
+    const base = ms.status === "valid" ? ms.manifest : { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
+    const existing = base.entries[j.entryKey];
+    const entry = buildEntryFromDisk(
+      j.entryKey, j.kind, existing ? existing.origin : j.origin,
+      j.targetPath, existing?.previousState ?? j.preState,
+      cmd || j.plannedEntry?.command, existing?.installedAt,
+    );
+    base.entries[j.entryKey] = entry;
+    base.updatedAt = new Date().toISOString();
+    writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
+    fs.rmSync(journalPath, { force: true });
+    process.exit(0);
+  }
 
-if (op === "discard") {
-  try { fs.rmSync(journalPath, { force: true }); } catch {}
-  process.exit(0);
-}
+  if (op === "discard") {
+    try { fs.rmSync(journalPath, { force: true }); } catch {}
+    process.exit(0);
+  }
+});
 NODE
         return $?
     elif command -v python3 >/dev/null 2>&1; then
-        python3 - "$_asis_manifest_file" "$_asis_journal_file" "$_ao_op" "$@" <<'PY'
-import hashlib, json, os, stat, sys, uuid
+        python3 - "$_asis_manifest_file" "$_asis_journal_file" "$_asis_lock_file" "${ASIS_INSTALL_LOCK_HELD:-0}" "$_ao_op" "$@" <<'PY'
+import hashlib, json, os, re, stat, sys, time, uuid
 from datetime import datetime, timezone
 
-manifest_path, journal_path, op, *args = sys.argv[1:]
+manifest_path, journal_path, lock_path, lock_held, op, *args = sys.argv[1:]
+IS_WIN = sys.platform == "win32"
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+def with_lock(fn):
+    if lock_held == "1":
+        return fn()
+    os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, (json.dumps({"pid": os.getpid(), "createdAt": now_iso()}) + "\n").encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                sys.stderr.write(f"Timed out waiting for Asis ownership lock at {lock_path}\n")
+                sys.exit(2)
+            time.sleep(0.015)
+    try:
+        return fn()
+    finally:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
+
+if op == "lock-acquire":
+    token = args[0]
+    os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, (json.dumps({"pid": os.getpid(), "token": token, "createdAt": now_iso()}) + "\n").encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            sys.exit(0)
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                sys.stderr.write(f"Timed out waiting for Asis ownership lock at {lock_path}\n")
+                sys.exit(2)
+            time.sleep(0.015)
+
+if op == "lock-release":
+    token = args[0] if args else ""
+    try:
+        with open(lock_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("token") == token:
+            os.unlink(lock_path)
+    except Exception:
+        pass
+    sys.exit(0)
+
+def lstat_or_none(p):
+    try:
+        return os.lstat(p)
+    except OSError:
+        return None
 
 def canonicalize(p):
     res = os.path.abspath(p)
@@ -1220,6 +1504,9 @@ def canonicalize(p):
     except OSError:
         return os.path.normpath(res)
 
+def sha256_buf(b):
+    return hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
+
 def sha256_file(p):
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -1227,26 +1514,42 @@ def sha256_file(p):
             h.update(chunk)
     return h.hexdigest()
 
+def is_valid_sha256(v):
+    return isinstance(v, str) and bool(re.match(r"^[a-f0-9]{64}$", v, re.IGNORECASE))
+
+def has_mode_drift(recorded_mode, actual_mode):
+    return (not IS_WIN) and isinstance(recorded_mode, int) and not isinstance(recorded_mode, bool) and (actual_mode & 0o777) != (recorded_mode & 0o777)
+
 def snapshot_dir(d):
     entries = {}
     has_sym = False
-    for root, dirs, files in os.walk(d):
-        dirs.sort()
-        files.sort()
-        rel_root = os.path.relpath(root, d)
-        for name in dirs:
-            if os.path.islink(os.path.join(root, name)):
+    def visit(cur, rel_prefix):
+        nonlocal has_sym
+        for name in sorted(os.listdir(cur)):
+            full = os.path.join(cur, name)
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
                 has_sym = True
-        for name in files:
-            full = os.path.join(root, name)
-            if os.path.islink(full):
-                has_sym = True
+                try:
+                    target = os.readlink(full)
+                except OSError:
+                    target = ""
+                entries[rel] = f"symlink:{sha256_buf(target)}"
                 continue
-            rel = name if rel_root == "." else os.path.join(rel_root, name).replace(os.sep, "/")
-            entries[rel] = sha256_file(full)
+            if stat.S_ISDIR(st.st_mode):
+                mode_part = "" if IS_WIN else f":mode={stat.S_IMODE(st.st_mode):o}"
+                entries[f"{rel}/"] = f"dir{mode_part}"
+                visit(full, rel)
+            elif stat.S_ISREG(st.st_mode):
+                mode_part = "" if IS_WIN else f":mode={stat.S_IMODE(st.st_mode):o}"
+                entries[rel] = f"file:{sha256_file(full)}{mode_part}"
+            else:
+                entries[rel] = f"special:{st.st_mode}"
+    visit(d, "")
     h = hashlib.sha256()
     for rel in sorted(entries):
-        h.update(f"{rel}:{entries[rel]}\n".encode())
+        h.update(f"{rel}:{entries[rel]}\n".encode("utf-8"))
     return h.hexdigest(), entries, has_sym
 
 def write_atomic(p, text, mode=0o600):
@@ -1256,31 +1559,50 @@ def write_atomic(p, text, mode=0o600):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, p)
     finally:
-        if os.path.exists(tmp):
+        if os.path.lexists(tmp):
             try: os.unlink(tmp)
             except OSError: pass
 
+def is_valid_entry(map_key, entry):
+    if not isinstance(entry, dict):
+        return False
+    if not is_valid_sha256(entry.get("sha256")):
+        return False
+    return (
+        entry.get("key") == map_key and
+        entry.get("product") == "asis" and
+        isinstance(entry.get("kind"), str) and
+        isinstance(entry.get("path"), str) and
+        isinstance(entry.get("canonicalPath"), str) and
+        entry.get("origin") in ("created", "shared")
+    )
+
 def read_manifest():
-    if not os.path.lexists(manifest_path):
+    st = lstat_or_none(manifest_path)
+    if not st:
         return ("missing", None)
     try:
-        st = os.lstat(manifest_path)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             return ("corrupt", "manifest is not a regular file")
         with open(manifest_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("product") != "asis" or not isinstance(data.get("entries"), dict):
             return ("corrupt", "invalid manifest schema")
+        for k, v in data["entries"].items():
+            if not is_valid_entry(k, v):
+                return ("corrupt", f"invalid manifest entry: {k}")
         return ("valid", data)
     except Exception as e:
         return ("corrupt", str(e))
 
 def capture_pre_state(target, kind):
-    if not os.path.lexists(target):
+    st = lstat_or_none(target)
+    if not st:
         return {"existed": False}
-    st = os.lstat(target)
     if stat.S_ISLNK(st.st_mode):
         return {"existed": True, "isSymlink": True, "mode": stat.S_IMODE(st.st_mode)}
     if kind == "skill" and stat.S_ISDIR(st.st_mode):
@@ -1290,166 +1612,345 @@ def capture_pre_state(target, kind):
         return {"existed": True, "isSymlink": False, "sha256": sha256_file(target), "mode": stat.S_IMODE(st.st_mode)}
     return {"existed": True, "isSymlink": False, "mode": stat.S_IMODE(st.st_mode)}
 
-if op == "recover":
-    if not os.path.lexists(journal_path):
-        sys.exit(0)
-    try:
-        with open(journal_path, "r", encoding="utf-8") as f:
-            j = json.load(f)
-        st_status, m = read_manifest()
-        if st_status == "corrupt":
-            sys.exit(0)
-        base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
-        planned = j.get("plannedEntry")
-        target = j["targetPath"]
-        completed = False
-        if planned and os.path.lexists(target):
-            st = os.lstat(target)
-            if not stat.S_ISLNK(st.st_mode):
-                if j["kind"] == "skill" and stat.S_ISDIR(st.st_mode):
-                    h, _, has_sym = snapshot_dir(target)
-                    completed = (not has_sym) and (not planned.get("sha256") or h == planned["sha256"])
-                elif stat.S_ISREG(st.st_mode):
-                    if j["kind"] == "shared-config" and planned.get("command"):
-                        completed = planned["command"] in open(target, "r", encoding="utf-8").read()
-                    else:
-                        completed = not planned.get("sha256") or sha256_file(target) == planned["sha256"]
-        if completed:
-            base["entries"][j["entryKey"]] = planned
-            base["updatedAt"] = now_iso()
-            write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
-            os.unlink(journal_path)
-    except Exception:
-        pass
-    sys.exit(0)
-
-if op == "can-write":
-    key, kind, target = args[0], args[1], args[2]
-    st_status, m = read_manifest()
-    if st_status == "corrupt":
-        sys.stderr.write(f"Asis install manifest is corrupt ({m}); preserving {target}.\n")
-        sys.exit(2)
-    if not os.path.lexists(target):
-        sys.exit(0)
-    st = os.lstat(target)
-    if stat.S_ISLNK(st.st_mode):
-        sys.stderr.write(f"Refusing to overwrite unexpected symlink at {target}.\n")
-        sys.exit(2)
-    if kind == "shared-config":
-        sys.exit(0 if stat.S_ISREG(st.st_mode) else 2)
-    if st_status == "missing":
-        sys.stderr.write(f"Refusing to overwrite unrecorded existing file at {target} (no Asis install manifest).\n")
-        sys.exit(2)
-    entry = m["entries"].get(key)
-    if not entry:
-        sys.stderr.write(f"Refusing to overwrite {target}: not owned by the Asis install manifest.\n")
-        sys.exit(2)
-    if canonicalize(target) != entry.get("canonicalPath"):
-        sys.stderr.write(f"Refusing to overwrite {target}: canonical path mismatch.\n")
-        sys.exit(2)
+def target_matches(target, kind, expected):
+    st = lstat_or_none(target)
+    if not st or stat.S_ISLNK(st.st_mode):
+        return False
+    if has_mode_drift((expected or {}).get("mode"), stat.S_IMODE(st.st_mode)):
+        return False
+    exp_sha = (expected or {}).get("sha256")
     if kind == "skill":
         if not stat.S_ISDIR(st.st_mode):
-            sys.exit(2)
+            return False
         h, _, has_sym = snapshot_dir(target)
-        if has_sym or (entry.get("sha256") and h != entry["sha256"]):
-            sys.stderr.write(f"Preserving user-modified skill directory at {target}.\n")
-            sys.exit(2)
-        sys.exit(0)
+        return (not has_sym) and is_valid_sha256(exp_sha) and h == exp_sha
     if not stat.S_ISREG(st.st_mode):
-        sys.exit(2)
-    if entry.get("sha256") and sha256_file(target) != entry["sha256"]:
-        sys.stderr.write(f"Preserving user-modified file at {target}.\n")
-        sys.exit(2)
-    sys.exit(0)
+        return False
+    return is_valid_sha256(exp_sha) and sha256_file(target) == exp_sha
 
-if op == "begin":
-    jop, key, kind, origin, target = args[0], args[1], args[2], args[3], args[4]
-    planned_sha = args[5] if len(args) > 5 else ""
-    mode_str = args[6] if len(args) > 6 else ""
-    cmd = args[7] if len(args) > 7 else ""
-    st_status, m = read_manifest()
-    if st_status == "corrupt":
-        sys.exit(2)
-    existing = m["entries"].get(key) if st_status == "valid" else None
-    pre = capture_pre_state(target, kind)
-    resolved = os.path.abspath(target)
-    can = canonicalize(resolved)
+def build_entry_from_disk(key, kind, origin, target, pre_state, cmd, installed_at):
     now = now_iso()
-    eff_origin = existing["origin"] if existing else origin
-    planned = {
-        "key": key, "product": "asis", "kind": kind, "path": resolved, "canonicalPath": can,
-        "origin": eff_origin, "installedAt": existing["installedAt"] if existing else now, "updatedAt": now,
-        "previousState": existing.get("previousState", pre) if existing else pre,
-    }
-    if planned_sha:
-        if planned_sha.startswith("@dir:"):
-            h, de, _ = snapshot_dir(planned_sha[5:])
-            planned["sha256"] = h
-            planned["dirEntries"] = de
-        else:
-            planned["sha256"] = planned_sha
-    if mode_str: planned["mode"] = int(mode_str, 8)
-    if cmd: planned["command"] = cmd
-    rec = {
-        "version": 1, "id": str(uuid.uuid4()), "op": jop, "entryKey": key,
-        "targetPath": resolved, "canonicalPath": can, "kind": kind,
-        "origin": eff_origin, "preState": pre, "plannedEntry": planned, "createdAt": now,
-    }
-    write_atomic(journal_path, json.dumps(rec, indent=2) + "\n")
-    sys.exit(0)
-
-if op == "commit":
-    cmd = args[0] if args else ""
-    if not os.path.lexists(journal_path):
-        sys.exit(0)
-    with open(journal_path, "r", encoding="utf-8") as f:
-        j = json.load(f)
-    st_status, m = read_manifest()
-    if st_status == "corrupt":
-        sys.exit(2)
-    base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
-    existing = base["entries"].get(j["entryKey"])
-    target = j["targetPath"]
     resolved = os.path.abspath(target)
-    now = now_iso()
     entry = {
-        "key": j["entryKey"], "product": "asis", "kind": j["kind"],
+        "key": key, "product": "asis", "kind": kind,
         "path": resolved, "canonicalPath": canonicalize(resolved),
-        "origin": existing["origin"] if existing else j["origin"],
-        "installedAt": existing["installedAt"] if existing else now, "updatedAt": now,
-        "previousState": existing.get("previousState", j["preState"]) if existing else j["preState"],
+        "origin": origin,
+        "installedAt": installed_at or now,
+        "updatedAt": now,
     }
-    eff_cmd = cmd or (j.get("plannedEntry") or {}).get("command")
-    if eff_cmd: entry["command"] = eff_cmd
-    if os.path.lexists(resolved):
-        st = os.lstat(resolved)
+    if pre_state:
+        entry["previousState"] = pre_state
+    if cmd:
+        entry["command"] = cmd
+    st = lstat_or_none(resolved)
+    if st and not stat.S_ISLNK(st.st_mode):
         entry["mode"] = stat.S_IMODE(st.st_mode)
-        if j["kind"] == "skill" and stat.S_ISDIR(st.st_mode):
+        if kind == "skill" and stat.S_ISDIR(st.st_mode):
             h, de, _ = snapshot_dir(resolved)
             entry["sha256"] = h
             entry["dirEntries"] = de
         elif stat.S_ISREG(st.st_mode):
             entry["sha256"] = sha256_file(resolved)
-    if not entry.get("sha256") and eff_cmd:
-        entry["sha256"] = hashlib.sha256(eff_cmd.encode()).hexdigest()
-    base["entries"][j["entryKey"]] = entry
-    base["updatedAt"] = now
-    write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
-    os.unlink(journal_path)
-    sys.exit(0)
+    if not entry.get("sha256") and cmd:
+        entry["sha256"] = sha256_buf(cmd)
+    return entry
 
-if op == "discard":
-    if os.path.lexists(journal_path):
-        try: os.unlink(journal_path)
-        except OSError: pass
-    sys.exit(0)
+def run():
+    if op == "recover":
+        jst = lstat_or_none(journal_path)
+        if not jst:
+            sys.exit(0)
+        if stat.S_ISLNK(jst.st_mode) or not stat.S_ISREG(jst.st_mode):
+            sys.stderr.write(f"Asis install journal is not a regular file at {journal_path}.\n")
+            sys.exit(2)
+        try:
+            with open(journal_path, "r", encoding="utf-8") as f:
+                j = json.load(f)
+        except Exception as e:
+            sys.stderr.write(f"Asis install journal is corrupt ({e}); refusing to continue.\n")
+            sys.exit(2)
+        if not isinstance(j, dict) or j.get("version") != 1 or not isinstance(j.get("entryKey"), str) or not isinstance(j.get("targetPath"), str) or not isinstance(j.get("kind"), str):
+            sys.stderr.write(f"Asis install journal has invalid schema at {journal_path}.\n")
+            sys.exit(2)
+        st_status, m = read_manifest()
+        if st_status == "corrupt":
+            sys.stderr.write(f"Asis install manifest is corrupt ({m}); refusing to recover over it.\n")
+            sys.exit(2)
+        base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
+        planned = j.get("plannedEntry")
+        target = j["targetPath"]
+        st = lstat_or_none(target)
+
+        if j.get("op") == "remove":
+            removed_completed = False
+            if j.get("origin") == "created":
+                removed_completed = st is None
+            elif j.get("origin") == "shared":
+                removed_completed = bool(planned and is_valid_sha256(planned.get("sha256")) and not target_matches(target, j["kind"], planned))
+            if removed_completed:
+                base["entries"].pop(j["entryKey"], None)
+                base["updatedAt"] = now_iso()
+                write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+                os.unlink(journal_path)
+                sys.exit(0)
+            if planned and is_valid_sha256(planned.get("sha256")) and target_matches(target, j["kind"], planned):
+                os.unlink(journal_path)
+                sys.exit(0)
+            sys.stderr.write(f"Unfinished removal journal at {journal_path} could not be reconciled safely.\n")
+            sys.exit(2)
+
+        completed = False
+        rebuilt = planned
+        if planned and st and not stat.S_ISLNK(st.st_mode):
+            if j["kind"] == "shared-config" and not is_valid_sha256(planned.get("sha256")) and planned.get("command") and stat.S_ISREG(st.st_mode):
+                pre = j.get("preState") or {"existed": False}
+                disk_sha = sha256_file(target)
+                with open(target, "r", encoding="utf-8") as tf:
+                    content = tf.read()
+                if (not pre.get("existed") or (is_valid_sha256(pre.get("sha256")) and disk_sha != pre.get("sha256"))) and planned["command"] in content:
+                    completed = True
+                    rebuilt = build_entry_from_disk(j["entryKey"], j["kind"], planned.get("origin") or j.get("origin"), target, pre, planned["command"], planned.get("installedAt"))
+            elif is_valid_sha256(planned.get("sha256")):
+                completed = target_matches(target, j["kind"], planned)
+        if completed:
+            base["entries"][j["entryKey"]] = rebuilt
+            base["updatedAt"] = now_iso()
+            write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+            os.unlink(journal_path)
+            sys.exit(0)
+
+        pre = j.get("preState") or {"existed": False}
+        untouched = False
+        if not pre.get("existed"):
+            untouched = st is None
+        elif pre.get("isSymlink"):
+            untouched = (st is not None) and stat.S_ISLNK(st.st_mode)
+        else:
+            untouched = target_matches(target, j["kind"], pre)
+        if untouched:
+            os.unlink(journal_path)
+            sys.exit(0)
+        sys.stderr.write(f"Unfinished install journal at {journal_path} left {target} in an ambiguous state.\n")
+        sys.exit(2)
+
+    if op == "can-write":
+        key, kind, target = args[0], args[1], args[2]
+        st_status, m = read_manifest()
+        if st_status == "corrupt":
+            sys.stderr.write(f"Asis install manifest is corrupt ({m}); preserving {target}.\n")
+            sys.exit(2)
+        st = lstat_or_none(target)
+        if not st:
+            sys.exit(0)
+        if stat.S_ISLNK(st.st_mode):
+            sys.stderr.write(f"Refusing to overwrite unexpected symlink at {target}.\n")
+            sys.exit(2)
+        if kind == "shared-config":
+            if not stat.S_ISREG(st.st_mode):
+                sys.stderr.write(f"{target} is not a regular file.\n")
+                sys.exit(2)
+            if not os.access(target, os.W_OK):
+                sys.stderr.write(f"Refusing to overwrite read-only file at {target}.\n")
+                sys.exit(2)
+            existing_shared = m["entries"].get(key) if st_status == "valid" else None
+            if existing_shared and canonicalize(target) != existing_shared.get("canonicalPath"):
+                sys.stderr.write(f"Refusing to overwrite {target}: canonical path mismatch.\n")
+                sys.exit(2)
+            sys.exit(0)
+        if st_status == "missing":
+            sys.stderr.write(f"Refusing to overwrite unrecorded existing file at {target} (no Asis install manifest).\n")
+            sys.exit(2)
+        entry = m["entries"].get(key)
+        if not entry:
+            sys.stderr.write(f"Refusing to overwrite {target}: not owned by the Asis install manifest.\n")
+            sys.exit(2)
+        if canonicalize(target) != entry.get("canonicalPath"):
+            sys.stderr.write(f"Refusing to overwrite {target}: canonical path mismatch.\n")
+            sys.exit(2)
+        if has_mode_drift(entry.get("mode"), stat.S_IMODE(st.st_mode)):
+            sys.stderr.write(f"Preserving user-modified permissions at {target}.\n")
+            sys.exit(2)
+        if kind == "skill":
+            if not stat.S_ISDIR(st.st_mode):
+                sys.exit(2)
+            h, _, has_sym = snapshot_dir(target)
+            if has_sym or h != entry["sha256"]:
+                sys.stderr.write(f"Preserving user-modified skill directory at {target}.\n")
+                sys.exit(2)
+            if not os.access(target, os.W_OK | os.X_OK):
+                sys.stderr.write(f"Refusing to overwrite non-writable skill directory at {target}.\n")
+                sys.exit(2)
+            sys.exit(0)
+        if not stat.S_ISREG(st.st_mode):
+            sys.exit(2)
+        if sha256_file(target) != entry["sha256"]:
+            sys.stderr.write(f"Preserving user-modified file at {target}.\n")
+            sys.exit(2)
+        if not os.access(target, os.W_OK):
+            sys.stderr.write(f"Refusing to overwrite read-only file at {target}.\n")
+            sys.exit(2)
+        sys.exit(0)
+
+    if op == "begin":
+        jop, key, kind, origin, target = args[0], args[1], args[2], args[3], args[4]
+        planned_sha = args[5] if len(args) > 5 else ""
+        mode_str = args[6] if len(args) > 6 else ""
+        cmd = args[7] if len(args) > 7 else ""
+        st_status, m = read_manifest()
+        if st_status == "corrupt":
+            sys.stderr.write(f"Asis install manifest is corrupt ({m}); aborting.\n")
+            sys.exit(2)
+        existing = m["entries"].get(key) if st_status == "valid" else None
+        pre = capture_pre_state(target, kind)
+        resolved = os.path.abspath(target)
+        can = canonicalize(resolved)
+        now = now_iso()
+        eff_origin = existing["origin"] if existing else origin
+        planned = {
+            "key": key, "product": "asis", "kind": kind, "path": resolved, "canonicalPath": can,
+            "origin": eff_origin, "installedAt": existing["installedAt"] if existing else now, "updatedAt": now,
+            "previousState": existing.get("previousState", pre) if existing else pre,
+        }
+        if planned_sha:
+            if planned_sha.startswith("@dir:"):
+                h, de, _ = snapshot_dir(planned_sha[5:])
+                planned["sha256"] = h
+                planned["dirEntries"] = de
+            else:
+                planned["sha256"] = planned_sha
+        if mode_str: planned["mode"] = int(mode_str, 8)
+        if cmd: planned["command"] = cmd
+        rec = {
+            "version": 1, "id": str(uuid.uuid4()), "op": jop, "entryKey": key,
+            "targetPath": resolved, "canonicalPath": can, "kind": kind,
+            "origin": eff_origin, "preState": pre, "plannedEntry": planned, "createdAt": now,
+        }
+        write_atomic(journal_path, json.dumps(rec, indent=2) + "\n")
+        sys.exit(0)
+
+    if op == "commit":
+        cmd = args[0] if args else ""
+        if not lstat_or_none(journal_path):
+            sys.exit(0)
+        with open(journal_path, "r", encoding="utf-8") as f:
+            j = json.load(f)
+        st_status, m = read_manifest()
+        if st_status == "corrupt":
+            sys.stderr.write(f"Asis install manifest is corrupt ({m}); cannot commit.\n")
+            sys.exit(2)
+        base = m if st_status == "valid" else {"version": 1, "product": "asis", "updatedAt": now_iso(), "entries": {}}
+        existing = base["entries"].get(j["entryKey"])
+        target = j["targetPath"]
+        eff_cmd = cmd or (j.get("plannedEntry") or {}).get("command")
+        entry = build_entry_from_disk(
+            j["entryKey"], j["kind"], existing["origin"] if existing else j["origin"],
+            target, existing.get("previousState", j["preState"]) if existing else j["preState"],
+            eff_cmd, existing["installedAt"] if existing else None,
+        )
+        base["entries"][j["entryKey"]] = entry
+        base["updatedAt"] = now_iso()
+        write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+        os.unlink(journal_path)
+        sys.exit(0)
+
+    if op == "discard":
+        if lstat_or_none(journal_path):
+            try: os.unlink(journal_path)
+            except OSError: pass
+        sys.exit(0)
+
+with_lock(run)
 PY
         return $?
     fi
-    return 0
+
+    # Fail closed when neither node nor python3 exists if any target or state file exists.
+    case "$_ao_op" in
+        lock-acquire|lock-release|discard)
+            return 0
+            ;;
+        can-write)
+            _ao_target="${3:-}"
+            if [ -e "$_asis_manifest_file" ] || [ -L "$_asis_manifest_file" ] || [ -e "$_asis_journal_file" ] || [ -L "$_asis_journal_file" ]; then
+                echo "Error: cannot verify Asis install manifest/journal without node or python3." >&2
+                return 2
+            fi
+            if [ -n "$_ao_target" ] && { [ -e "$_ao_target" ] || [ -L "$_ao_target" ]; }; then
+                echo "Error: cannot verify existing target ${_ao_target} without node or python3." >&2
+                return 2
+            fi
+            return 0
+            ;;
+        recover|commit)
+            if [ -e "$_asis_manifest_file" ] || [ -L "$_asis_manifest_file" ] || [ -e "$_asis_journal_file" ] || [ -L "$_asis_journal_file" ]; then
+                echo "Error: cannot process Asis ownership state without node or python3." >&2
+                return 2
+            fi
+            return 0
+            ;;
+        begin)
+            _ao_target="${5:-}"
+            if [ -e "$_asis_manifest_file" ] || [ -L "$_asis_manifest_file" ] || [ -e "$_asis_journal_file" ] || [ -L "$_asis_journal_file" ]; then
+                echo "Error: cannot update Asis install manifest without node or python3." >&2
+                return 2
+            fi
+            if [ -n "$_ao_target" ] && { [ -e "$_ao_target" ] || [ -L "$_ao_target" ]; }; then
+                echo "Error: cannot overwrite existing target ${_ao_target} without node or python3." >&2
+                return 2
+            fi
+            return 0
+            ;;
+    esac
+    return 2
 }
 
-asis_ownership_run recover || true
+asis_ownership_acquire_lock() {
+    if [ "${ASIS_INSTALL_LOCK_HELD:-0}" = "1" ]; then
+        return 0
+    fi
+    _asis_lock_token="$$-${RANDOM:-0}-$(date +%s 2>/dev/null || echo 0)"
+    _asis_lock_bashpid="${BASHPID:-$$}"
+    if ! asis_ownership_run lock-acquire "$_asis_lock_token"; then
+        return 1
+    fi
+    export ASIS_INSTALL_LOCK_HELD=1
+    trap 'asis_ownership_release_lock' EXIT INT TERM
+}
+
+asis_ownership_release_lock() {
+    if [ -n "$_asis_lock_token" ] && [ "${BASHPID:-$$}" = "$_asis_lock_bashpid" ]; then
+        asis_ownership_run lock-release "$_asis_lock_token" >/dev/null 2>&1 || true
+        _asis_lock_token=""
+        unset ASIS_INSTALL_LOCK_HELD || true
+    fi
+}
+
+if ! asis_ownership_acquire_lock; then
+    echo "Error: could not acquire Asis ownership lock." >&2
+    exit 1
+fi
+
+if ! asis_ownership_run recover; then
+    echo "Error: Asis ownership recovery failed; resolve the journal/manifest issue before reinstalling." >&2
+    exit 1
+fi
+
+# Clean up old Windows install locations (for users running bash on Windows),
+# only when verified as owned by Asis's manifest. Never touch upstream plannotator.
+_win_cleaned=0
+if [ -n "${USERPROFILE:-}" ] && { [ -e "$USERPROFILE/.local/bin/asis.exe" ] || [ -L "$USERPROFILE/.local/bin/asis.exe" ]; }; then
+    if asis_ownership_run can-write "binary:${USERPROFILE}/.local/bin/asis.exe" "binary" "$USERPROFILE/.local/bin/asis.exe" >/dev/null 2>&1; then
+        rm -f "$USERPROFILE/.local/bin/asis.exe" 2>/dev/null && _win_cleaned=1 || true
+    fi
+fi
+if [ -n "${LOCALAPPDATA:-}" ] && { [ -e "$LOCALAPPDATA/asis/asis.exe" ] || [ -L "$LOCALAPPDATA/asis/asis.exe" ]; }; then
+    if asis_ownership_run can-write "binary:${LOCALAPPDATA}/asis/asis.exe" "binary" "$LOCALAPPDATA/asis/asis.exe" >/dev/null 2>&1; then
+        rm -f "$LOCALAPPDATA/asis/asis.exe" 2>/dev/null && _win_cleaned=1 || true
+    fi
+fi
+if [ "$_win_cleaned" -eq 1 ]; then
+    echo "Cleaned up old Windows asis install locations"
+fi
 
 # Release downloads retry a dropped connection (#2788): one HTTP/2 reset or
 # timeout used to fail the whole install or update. This is for the small
@@ -1910,7 +2411,7 @@ if ! mv -f "$tmp_file" "$staged_file"; then
     echo "Could not stage the new binary in ${INSTALL_DIR}." >&2
     exit 1
 fi
-chmod +x "$staged_file"
+chmod 755 "$staged_file"
 if ! asis_ownership_run begin "install" "binary:${asis_bin_target}" "binary" "created" "$asis_bin_target" "$actual_checksum" "755"; then
     rm -f "$staged_file" 2>/dev/null || true
     exit 1
@@ -1921,7 +2422,10 @@ if ! mv -f "$staged_file" "$asis_bin_target"; then
     echo "Could not replace ${asis_bin_target}." >&2
     exit 1
 fi
-asis_ownership_run commit || true
+if ! asis_ownership_run commit; then
+    echo "Could not record ${asis_bin_target} in Asis ownership manifest." >&2
+    exit 1
+fi
 
 echo ""
 echo "asis ${latest_tag} installed to ${asis_bin_target}"
@@ -1990,18 +2494,27 @@ if [ "$T3_HOOK_FLAG" -ne -1 ]; then
     _had_t3_backup=0
     [ -e "$_t3_backup" ] && _had_t3_backup=1
     if [ "$T3_HOOK_FLAG" -eq 1 ]; then
-        asis_ownership_run begin "update" "claude-settings:${_t3_settings}" "shared-config" "shared" "$_t3_settings" "" "" "t3-hook" || true
-        if ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook install --settings "$_t3_settings" --executable "$INSTALL_DIR/asis"; then
-            asis_ownership_run commit "${INSTALL_DIR}/asis t3-hook" || true
-            if [ "$_had_t3_backup" -eq 0 ] && [ -f "$_t3_backup" ]; then
-                _bak_sha=$(sha256_of "$_t3_backup")
-                asis_ownership_run begin "install" "backup:${_t3_backup}" "backup" "created" "$_t3_backup" "$_bak_sha" "600" || true
-                asis_ownership_run commit || true
+        if ! asis_ownership_run can-write "claude-settings:${_t3_settings}" "shared-config" "$_t3_settings"; then
+            echo "T3 Code hook: preserving ${_t3_settings} (ownership check failed); retry manually if appropriate." >&2
+        elif asis_ownership_run begin "update" "claude-settings:${_t3_settings}" "shared-config" "shared" "$_t3_settings" "" "" "t3-hook"; then
+            if ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook install --settings "$_t3_settings" --executable "$INSTALL_DIR/asis"; then
+                if ! asis_ownership_run commit "${INSTALL_DIR}/asis t3-hook"; then
+                    echo "T3 Code hook: installed into ${_t3_settings}, but ownership manifest commit failed." >&2
+                fi
+                if [ "$_had_t3_backup" -eq 0 ] && [ -f "$_t3_backup" ] && [ ! -L "$_t3_backup" ]; then
+                    chmod 600 "$_t3_backup"
+                    _bak_sha=$(sha256_of "$_t3_backup")
+                    if asis_ownership_run begin "install" "backup:${_t3_backup}" "backup" "created" "$_t3_backup" "$_bak_sha" "600"; then
+                        asis_ownership_run commit || echo "Warning: could not record backup ${_t3_backup} in manifest." >&2
+                    fi
+                fi
+                echo "T3 authorization is separate: asis t3 login --url <T3 MCP URL>"
+            else
+                asis_ownership_run discard || true
+                echo "T3 Code hook: could not install it (see above); the rest of the install continues. Retry with: asis t3-hook install --settings \"$_t3_settings\" --executable \"$INSTALL_DIR/asis\"" >&2
             fi
-            echo "T3 authorization is separate: asis t3 login --url <T3 MCP URL>"
         else
-            asis_ownership_run discard || true
-            echo "T3 Code hook: could not install it (see above); the rest of the install continues. Retry with: asis t3-hook install --settings \"$_t3_settings\" --executable \"$INSTALL_DIR/asis\"" >&2
+            echo "T3 Code hook: could not begin ownership journal for ${_t3_settings}; skipping." >&2
         fi
     else
         if ! ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" t3-hook remove --settings "$_t3_settings"; then
@@ -2018,7 +2531,7 @@ install_agent_terminal_runtime() {
             ;;
     esac
 
-    if ! "$INSTALL_DIR/asis" install-runtime agent-terminal; then
+    if ! ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" install-runtime agent-terminal; then
         echo "Skipping agent terminal runtime install (asis install-runtime failed)"
     fi
 }
@@ -2031,7 +2544,7 @@ install_call_flow_runtime() {
         return 0
     fi
 
-    if ! "$INSTALL_DIR/asis" install-runtime call-flow; then
+    if ! ASIS_DATA_DIR="$_config_dir" "$INSTALL_DIR/asis" install-runtime call-flow; then
         echo "Call-flow runtime install failed; it remains available as an in-app opt-in install"
     fi
 }
@@ -2126,19 +2639,37 @@ elif [ "$codex_available" -eq 1 ]; then
             echo "Preserving symlinked Codex config at ${CODEX_CONFIG}."
             return 1
         fi
-        if [ ! -f "$CODEX_CONFIG" ]; then
+        if [ ! -e "$CODEX_CONFIG" ]; then
+            if ! asis_ownership_run can-write "codex-config:${CODEX_CONFIG}" "hook-file" "$CODEX_CONFIG"; then
+                return 1
+            fi
             _cfg_tmp=$(mktemp "${CODEX_DIR}/.config.toml.XXXXXX")
             cat > "$_cfg_tmp" << 'CODEX_CONFIG_EOF'
 # Managed by asis
 [features]
 hooks = true
 CODEX_CONFIG_EOF
+            chmod 644 "$_cfg_tmp"
             _cfg_sha=$(sha256_of "$_cfg_tmp")
-            asis_ownership_run begin "install" "codex-config:${CODEX_CONFIG}" "hook-file" "created" "$CODEX_CONFIG" "$_cfg_sha" "644" || true
-            mv -f "$_cfg_tmp" "$CODEX_CONFIG"
-            asis_ownership_run commit || true
-            echo "Created Codex config at ${CODEX_CONFIG}"
-            return 0
+            if ! asis_ownership_run begin "install" "codex-config:${CODEX_CONFIG}" "hook-file" "created" "$CODEX_CONFIG" "$_cfg_sha" "644"; then
+                rm -f "$_cfg_tmp"
+                return 1
+            fi
+            if mv -f "$_cfg_tmp" "$CODEX_CONFIG"; then
+                if ! asis_ownership_run commit; then
+                    echo "Could not record ${CODEX_CONFIG} in Asis ownership manifest." >&2
+                    return 1
+                fi
+                echo "Created Codex config at ${CODEX_CONFIG}"
+                return 0
+            fi
+            rm -f "$_cfg_tmp"
+            asis_ownership_run discard || true
+            return 1
+        fi
+
+        if ! asis_ownership_run can-write "codex-config:${CODEX_CONFIG}" "shared-config" "$CODEX_CONFIG"; then
+            return 1
         fi
 
         if grep -Eq '^[[:space:]]*features[[:space:]]*=' "$CODEX_CONFIG"; then
@@ -2151,6 +2682,7 @@ CODEX_CONFIG_EOF
             return 1
         fi
 
+        _cfg_mode=$(file_mode_of "$CODEX_CONFIG")
         tmp_config="$(mktemp "${CODEX_DIR}/.config.toml.XXXXXX")"
         if awk '
             function is_table(line) {
@@ -2196,12 +2728,23 @@ CODEX_CONFIG_EOF
                 }
             }
         ' "$CODEX_CONFIG" > "$tmp_config"; then
+            chmod "$_cfg_mode" "$tmp_config"
             _cfg_sha=$(sha256_of "$tmp_config")
-            asis_ownership_run begin "update" "codex-config:${CODEX_CONFIG}" "shared-config" "shared" "$CODEX_CONFIG" "$_cfg_sha" "644" || true
-            mv -f "$tmp_config" "$CODEX_CONFIG"
-            asis_ownership_run commit || true
-            echo "Enabled Codex hooks in ${CODEX_CONFIG}"
-            return 0
+            if ! asis_ownership_run begin "update" "codex-config:${CODEX_CONFIG}" "shared-config" "shared" "$CODEX_CONFIG" "$_cfg_sha" "$_cfg_mode"; then
+                rm -f "$tmp_config"
+                return 1
+            fi
+            if mv -f "$tmp_config" "$CODEX_CONFIG"; then
+                if ! asis_ownership_run commit; then
+                    echo "Could not record ${CODEX_CONFIG} in Asis ownership manifest." >&2
+                    return 1
+                fi
+                echo "Enabled Codex hooks in ${CODEX_CONFIG}"
+                return 0
+            fi
+            rm -f "$tmp_config"
+            asis_ownership_run discard || true
+            return 1
         fi
 
         rm -f "$tmp_config"
@@ -2212,8 +2755,11 @@ CODEX_CONFIG_EOF
     if [ -L "$CODEX_HOOKS" ]; then
         echo "Preserving unexpected symlink at ${CODEX_HOOKS}."
     elif [ ! -f "$CODEX_HOOKS" ]; then
-        _hooks_tmp=$(mktemp "${CODEX_DIR}/.hooks.json.XXXXXX")
-        cat > "$_hooks_tmp" << CODEX_HOOKS_EOF
+        if [ -e "$CODEX_HOOKS" ]; then
+            echo "Preserving non-regular path at ${CODEX_HOOKS}."
+        elif asis_ownership_run can-write "codex-hooks:${CODEX_HOOKS}" "hook-file" "$CODEX_HOOKS"; then
+            _hooks_tmp=$(mktemp "${CODEX_DIR}/.hooks.json.XXXXXX")
+            cat > "$_hooks_tmp" << CODEX_HOOKS_EOF
 {
   "hooks": {
     "Stop": [
@@ -2230,47 +2776,165 @@ CODEX_CONFIG_EOF
   }
 }
 CODEX_HOOKS_EOF
-        _hooks_sha=$(sha256_of "$_hooks_tmp")
-        asis_ownership_run begin "install" "codex-hooks:${CODEX_HOOKS}" "hook-file" "created" "$CODEX_HOOKS" "$_hooks_sha" "644" "$ASIS_BIN" || true
-        mv -f "$_hooks_tmp" "$CODEX_HOOKS"
-        asis_ownership_run commit "$ASIS_BIN" || true
-        echo "Created Codex hooks at ${CODEX_HOOKS}"
-        codex_hook_configured=1
+            chmod 644 "$_hooks_tmp"
+            _hooks_sha=$(sha256_of "$_hooks_tmp")
+            if asis_ownership_run begin "install" "codex-hooks:${CODEX_HOOKS}" "hook-file" "created" "$CODEX_HOOKS" "$_hooks_sha" "644" "$ASIS_BIN"; then
+                if mv -f "$_hooks_tmp" "$CODEX_HOOKS"; then
+                    if asis_ownership_run commit "$ASIS_BIN"; then
+                        echo "Created Codex hooks at ${CODEX_HOOKS}"
+                        codex_hook_configured=1
+                    else
+                        echo "Could not record ${CODEX_HOOKS} in Asis ownership manifest." >&2
+                    fi
+                else
+                    rm -f "$_hooks_tmp"
+                    asis_ownership_run discard || true
+                fi
+            else
+                rm -f "$_hooks_tmp"
+            fi
+        fi
     elif command -v node >/dev/null 2>&1; then
-        if codex_merge_result=$(node - "$CODEX_HOOKS" "$ASIS_BIN" "$CODEX_HOOK_FLAG" "$_asis_manifest_file" "$_asis_journal_file" <<'NODE'
+        if codex_merge_result=$(node - "$CODEX_HOOKS" "$ASIS_BIN" "$CODEX_HOOK_FLAG" "$_asis_manifest_file" "$_asis_journal_file" "$_asis_lock_file" "${ASIS_INSTALL_LOCK_HELD:-0}" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const [hooksPath, command, codexHookFlag, manifestPath, journalPath] = process.argv.slice(2);
+const [hooksPath, command, codexHookFlag, manifestPath, journalPath, lockPath, lockHeld] = process.argv.slice(2);
 const forceAddWithPlannotator = codexHookFlag === "1";
-const raw = fs.readFileSync(hooksPath, "utf8");
-const config = JSON.parse(raw);
-if (!config || typeof config !== "object" || Array.isArray(config)) process.exit(1);
-config.hooks ||= {};
-if (typeof config.hooks !== "object" || Array.isArray(config.hooks)) process.exit(1);
-const stopHooks = Array.isArray(config.hooks.Stop) ? config.hooks.Stop : [];
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function withLock(fn) {
+  if (lockHeld === "1") return fn();
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 10000;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+      try {
+        fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) {
+        console.error(`Timed out waiting for Asis ownership lock at ${lockPath}`);
+        process.exit(2);
+      }
+      sleepMs(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.rmSync(lockPath, { force: true }); } catch {}
+  }
+}
+
+function lstatOrNull(p) {
+  try {
+    return fs.lstatSync(p);
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return null;
+    throw err;
+  }
+}
+
+function canonicalize(p) {
+  const res = path.resolve(p);
+  try { return path.normalize(fs.realpathSync(res)); } catch {}
+  return path.normalize(res);
+}
+
+function isValidSha256(v) {
+  return typeof v === "string" && /^[a-f0-9]{64}$/i.test(v);
+}
+
+function isValidEntry(mapKey, entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  if (!isValidSha256(entry.sha256)) return false;
+  return (
+    typeof entry.key === "string" &&
+    entry.key === mapKey &&
+    entry.product === "asis" &&
+    typeof entry.kind === "string" &&
+    typeof entry.path === "string" &&
+    typeof entry.canonicalPath === "string" &&
+    (entry.origin === "created" || entry.origin === "shared")
+  );
+}
+
+function readStrictManifest() {
+  const mst = lstatOrNull(manifestPath);
+  if (!mst) return { version: 1, product: "asis", updatedAt: new Date().toISOString(), entries: {} };
+  if (mst.isSymbolicLink() || !mst.isFile()) {
+    console.error(`Asis install manifest is not a regular file at ${manifestPath}; refusing to modify ${hooksPath}.`);
+    process.exit(2);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch (err) {
+    console.error(`Asis install manifest is corrupt (${err.message || err}); preserving ${hooksPath}.`);
+    process.exit(2);
+  }
+  if (!parsed || parsed.version !== 1 || parsed.product !== "asis" || !parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+    console.error(`Asis install manifest has invalid schema; preserving ${hooksPath}.`);
+    process.exit(2);
+  }
+  for (const [k, v] of Object.entries(parsed.entries)) {
+    if (!isValidEntry(k, v)) {
+      console.error(`Asis install manifest has invalid entry ${k}; preserving ${hooksPath}.`);
+      process.exit(2);
+    }
+  }
+  return parsed;
+}
+
+function writeAtomic(filePath, content, mode) {
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
+    fs.writeSync(fd, content, 0, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, filePath);
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  }
+}
 
 function extractCommandBasenames(value) {
   const basenames = [];
-  const segments = value.split(/[;&|\r\n]+/);
-  for (const seg of segments) {
-    const trimmed = seg.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*/, "");
-    const m = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(trimmed);
-    if (!m) continue;
-    const exe = m[1] ?? m[2] ?? m[3] ?? "";
-    if (!exe) continue;
+  const pushBase = (exe) => {
+    if (!exe) return;
     const slash = Math.max(exe.lastIndexOf("/"), exe.lastIndexOf("\\"));
     basenames.push((slash >= 0 ? exe.slice(slash + 1) : exe).toLowerCase());
+  };
+  const segments = value.split(/[;&|\r\n]+/);
+  for (const seg of segments) {
+    let trimmed = seg.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*/, "");
+    if (/^exec\s+/i.test(trimmed)) trimmed = trimmed.replace(/^exec\s+/i, "");
+    const m = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(trimmed);
+    if (m) pushBase(m[1] ?? m[2] ?? m[3] ?? "");
+    // Support unquoted space-bearing paths (e.g. /Users/Jane Doe/.local/bin/plannotator [--flags])
+    if (trimmed && trimmed[0] !== '"' && trimmed[0] !== "'") {
+      const noFlags = trimmed.replace(/\s+--?.*$/, "").trim();
+      if (noFlags.includes("/") || noFlags.includes("\\")) {
+        pushBase(noFlags);
+      }
+    }
   }
   return basenames;
-}
-
-function isManagedAsisCommand(value) {
-  const current = value.trim();
-  if (current === "asis" || current === "asis.exe" || current === command) return true;
-  if (!current.startsWith("/")) return false;
-  const base = path.posix.basename(current).toLowerCase();
-  return base === "asis" || base === "asis.exe";
 }
 
 function isPlannotatorCommand(value) {
@@ -2281,94 +2945,114 @@ function isCustomAsisCommand(value) {
   return extractCommandBasenames(value).some((base) => base === "asis" || base === "asis.exe");
 }
 
-let updated = false;
-let currentAsis = false;
-let foundCustomAsisHook = false;
-let foundPlannotatorHook = false;
+withLock(() => {
+  const manifest = readStrictManifest();
+  const resolved = path.resolve(hooksPath);
+  const canPath = canonicalize(resolved);
+  const key = `codex-hooks:${resolved}`;
+  const existing = manifest.entries[key];
+  if (existing && canPath !== existing.canonicalPath) {
+    console.error(`Refusing to overwrite ${hooksPath}: canonical path mismatch.`);
+    process.exit(2);
+  }
+  const hst = lstatOrNull(resolved);
+  if (!hst || hst.isSymbolicLink() || !hst.isFile()) {
+    console.error(`${hooksPath} is not a writable regular file.`);
+    process.exit(2);
+  }
+  try { fs.accessSync(resolved, fs.constants.W_OK); } catch {
+    console.error(`Refusing to overwrite read-only file at ${hooksPath}.`);
+    process.exit(2);
+  }
 
-for (const entry of stopHooks) {
-  const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
-  for (const hook of hooks) {
-    if (hook?.type !== "command" || typeof hook.command !== "string") continue;
+  const raw = fs.readFileSync(hooksPath, "utf8");
+  const config = JSON.parse(raw);
+  if (!config || typeof config !== "object" || Array.isArray(config)) process.exit(1);
+  config.hooks ||= {};
+  if (typeof config.hooks !== "object" || Array.isArray(config.hooks)) process.exit(1);
+  const stopHooks = Array.isArray(config.hooks.Stop) ? config.hooks.Stop : [];
 
-    if (isManagedAsisCommand(hook.command)) {
-      if (hook.command === command && hook.timeout === 345600) {
-        currentAsis = true;
-      } else {
-        hook.command = command;
-        hook.timeout = 345600;
-        updated = true;
+  function isManagedAsisCommand(value) {
+    const current = value.trim();
+    if (current === "asis" || current === "asis.exe" || current === command) return true;
+    if (process.platform === "win32" && current.toLowerCase() === command.toLowerCase()) return true;
+    if (existing?.command && current === existing.command) return true;
+    return false;
+  }
+
+  let updated = false;
+  let currentAsis = false;
+  let foundCustomAsisHook = false;
+  let foundPlannotatorHook = false;
+
+  for (const entry of stopHooks) {
+    const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
+    for (const hook of hooks) {
+      if (hook?.type !== "command" || typeof hook.command !== "string") continue;
+
+      if (isManagedAsisCommand(hook.command)) {
+        if (hook.command === command && hook.timeout === 345600) {
+          currentAsis = true;
+        } else {
+          hook.command = command;
+          hook.timeout = 345600;
+          updated = true;
+        }
+      } else if (isCustomAsisCommand(hook.command)) {
+        foundCustomAsisHook = true;
+      } else if (isPlannotatorCommand(hook.command)) {
+        foundPlannotatorHook = true;
       }
-    } else if (isCustomAsisCommand(hook.command)) {
-      foundCustomAsisHook = true;
-    } else if (isPlannotatorCommand(hook.command)) {
-      foundPlannotatorHook = true;
     }
   }
-}
 
-if (foundPlannotatorHook && !forceAddWithPlannotator && !updated && !currentAsis) {
-  process.stdout.write("plannotator-active");
-  process.exit(0);
-}
+  if (foundPlannotatorHook && !forceAddWithPlannotator && !updated && !currentAsis) {
+    process.stdout.write("plannotator-active");
+    process.exit(0);
+  }
 
-if (!updated && !currentAsis && !foundCustomAsisHook) {
-  stopHooks.push({
-    hooks: [
-      {
-        type: "command",
-        command,
-        timeout: 345600,
-      },
-    ],
-  });
-}
-config.hooks.Stop = stopHooks;
-const nextContent = JSON.stringify(config, null, 2) + "\n";
+  if (!updated && !currentAsis && !foundCustomAsisHook) {
+    stopHooks.push({
+      hooks: [
+        {
+          type: "command",
+          command,
+          timeout: 345600,
+        },
+      ],
+    });
+  }
+  config.hooks.Stop = stopHooks;
+  const nextContent = JSON.stringify(config, null, 2) + "\n";
 
-if (updated || (!currentAsis && !foundCustomAsisHook)) {
-  const resolved = path.resolve(hooksPath);
-  const canPath = fs.realpathSync(resolved);
-  const preSha = crypto.createHash("sha256").update(raw).digest("hex");
-  const nextSha = crypto.createHash("sha256").update(nextContent).digest("hex");
-  const key = `codex-hooks:${resolved}`;
-  const now = new Date().toISOString();
-  let manifest = { version: 1, product: "asis", updatedAt: now, entries: {} };
-  try {
-    if (fs.existsSync(manifestPath)) {
-      const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      if (m && m.version === 1 && m.product === "asis" && m.entries) manifest = m;
-    }
-  } catch {}
-  const existing = manifest.entries[key];
-  const origin = existing ? existing.origin : "shared";
-  const preState = existing?.previousState ?? { existed: true, isSymlink: false, sha256: preSha, mode: fs.lstatSync(resolved).mode & 0o777 };
-  const plannedEntry = {
-    key, product: "asis", kind: "shared-config", path: resolved, canonicalPath: canPath,
-    origin, command, sha256: nextSha, mode: preState.mode ?? 0o644,
-    previousState: preState, installedAt: existing?.installedAt ?? now, updatedAt: now,
-  };
-  fs.mkdirSync(path.dirname(journalPath), { recursive: true, mode: 0o700 });
-  const jTmp = `${journalPath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(jTmp, JSON.stringify({
-    version: 1, id: crypto.randomUUID(), op: "update", entryKey: key,
-    targetPath: resolved, canonicalPath: canPath, kind: "shared-config", origin,
-    preState, plannedEntry, createdAt: now,
-  }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  fs.renameSync(jTmp, journalPath);
+  if (updated || (!currentAsis && !foundCustomAsisHook)) {
+    const fileMode = hst.mode & 0o777;
+    const preSha = crypto.createHash("sha256").update(raw).digest("hex");
+    const nextSha = crypto.createHash("sha256").update(nextContent).digest("hex");
+    const now = new Date().toISOString();
+    const origin = existing ? existing.origin : "shared";
+    const preState = existing?.previousState ?? { existed: true, isSymlink: false, sha256: preSha, mode: fileMode };
+    const plannedEntry = {
+      key, product: "asis", kind: "shared-config", path: resolved, canonicalPath: canPath,
+      origin, command, sha256: nextSha, mode: fileMode,
+      previousState: preState, installedAt: existing?.installedAt ?? now, updatedAt: now,
+    };
+    fs.mkdirSync(path.dirname(journalPath), { recursive: true, mode: 0o700 });
+    writeAtomic(journalPath, JSON.stringify({
+      version: 1, id: crypto.randomUUID(), op: "update", entryKey: key,
+      targetPath: resolved, canonicalPath: canPath, kind: "shared-config", origin,
+      preState, plannedEntry, createdAt: now,
+    }, null, 2) + "\n", 0o600);
 
-  const hTmp = `${hooksPath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(hTmp, nextContent, { flag: "wx", mode: fs.lstatSync(resolved).mode & 0o777 });
-  fs.renameSync(hTmp, hooksPath);
+    writeAtomic(hooksPath, nextContent, fileMode);
 
-  manifest.entries[key] = plannedEntry;
-  manifest.updatedAt = new Date().toISOString();
-  const mTmp = `${manifestPath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(mTmp, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-  fs.renameSync(mTmp, manifestPath);
-  fs.rmSync(journalPath, { force: true });
-}
-process.stdout.write(updated ? "updated" : currentAsis ? "current" : foundCustomAsisHook ? "custom" : "added");
+    manifest.entries[key] = plannedEntry;
+    manifest.updatedAt = new Date().toISOString();
+    writeAtomic(manifestPath, JSON.stringify(manifest, null, 2) + "\n", 0o600);
+    fs.rmSync(journalPath, { force: true });
+  }
+  process.stdout.write(updated ? "updated" : currentAsis ? "current" : foundCustomAsisHook ? "custom" : "added");
+});
 NODE
         ); then
             case "$codex_merge_result" in
@@ -2655,19 +3339,10 @@ if [ "$wizard_timed_out" -eq 0 ] && { [ "$run_wizard" -eq 1 ] || [ -n "$EXTRAS_F
     } > "$PREFS_FILE"
 fi
 
-# Extras install is delegated to the skills CLI (its UI picks the agents).
-# Interactive only — the CLI needs the keyboard, so silent runs and CI get
-# the printed command instead. Never runs when the extras already exist.
-# The extras ARE skills, so --skip-skills suppresses them too — a saved
-# extras=yes preference must not smuggle a skill install past the opt-out.
-if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ] && [ "$extras_present" -eq 0 ]; then
-    if [ "$can_prompt" -eq 1 ] && command -v npx >/dev/null 2>&1; then
-        echo "Launching the skills CLI for the extras (pick your agents in its UI)..."
-        npx skills add backnotprop/plannotator/apps/skills/extra --global < /dev/tty || \
-            echo "skills CLI did not complete — install later with: npx skills add backnotprop/plannotator/apps/skills/extra --global"
-    else
-        echo "Install the extras with: npx skills add backnotprop/plannotator/apps/skills/extra --global"
-    fi
+# Optional extras are derived into asis-* skills with ownership tracking inside
+# the skills installation step below (never via upstream npx skills add).
+if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ]; then
+    echo "Optional extra skills (asis-compound, asis-setup-goal, asis-visual-explainer) selected."
 fi
 
 # Skills/commands opt-out. HONEST reporting like the per-agent family: the
@@ -2713,10 +3388,12 @@ transform_asis_file() {
         -e 's/plannotator-setup-goal/asis-setup-goal/g' \
         -e 's/plannotator-visual-explainer/asis-visual-explainer/g' \
         -e 's/plannotator-compound/asis-compound/g' \
+        -e 's/plannotator-\*/asis-*/g' \
         -e 's/Bash(plannotator:\*)/Bash(asis:*)/g' \
         -e 's/^name: plannotator$/name: asis/' \
         -e 's/"name": "plannotator"/"name": "asis"/g' \
         -e 's/The `plannotator` skill/The `asis` skill/g' \
+        -e 's/a `plannotator` shell command/an `asis` shell command/g' \
         -e 's/`plannotator`/`asis`/g' \
         -e 's/!`plannotator /!`asis /g' \
         -e 's/!{plannotator /!{asis /g' \
@@ -2724,6 +3401,8 @@ transform_asis_file() {
         -e 's/"plannotator /"asis /g' \
         -e 's/^plannotator /asis /g' \
         -e 's/ plannotator / asis /g' \
+        -e 's/calling plannotator/calling asis/g' \
+        -e 's/You run Plannotator/You run Asis/g' \
         -e 's/display_name: "Plannotator/display_name: "Asis/g' \
         -e 's/^# Plannotator/# Asis/' \
         -e 's/for Plannotator/for Asis/g' \
@@ -2750,17 +3429,19 @@ install_asis_skill() {
     local stage_dir="${skills_tmp}/stage-skill-${RANDOM:-0}-$$"
     rm -rf "$stage_dir"
     mkdir -p "$stage_dir"
-    cp -R "${source_dir}/." "$stage_dir/"
+    cp -pR "${source_dir}/." "$stage_dir/"
 
-    local _sf _rel _parent _is_text
+    local _sf _rel
     while IFS= read -r -d '' _sf; do
         _rel="${_sf#${source_dir}/}"
         case "$_rel" in
             *.md|*.yaml|*.yml|*.json|*.toml|*.txt)
                 transform_asis_file "$_sf" "${stage_dir}/${_rel}"
+                chmod 644 "${stage_dir}/${_rel}"
                 ;;
         esac
     done < <(find "$source_dir" -type f -print0)
+    find "$stage_dir" -type d -exec chmod 755 {} +
 
     mkdir -p "$target_dir"
     if ! asis_ownership_run begin "install" "skill:${dest}" "skill" "created" "$dest" "@dir:${stage_dir}" "755"; then
@@ -2771,13 +3452,14 @@ install_asis_skill() {
     local dest_stage="${target_dir}/.${asis_name}.asis-new.$$"
     local dest_prev="${target_dir}/.${asis_name}.asis-prev.$$"
     rm -rf "$dest_stage" "$dest_prev"
-    if ! cp -R "$stage_dir" "$dest_stage"; then
+    if ! cp -pR "$stage_dir" "$dest_stage"; then
         rm -rf "$stage_dir" "$dest_stage"
         asis_ownership_run discard || true
         return 0
     fi
+    chmod 755 "$dest_stage"
     rm -rf "$stage_dir"
-    if [ -e "$dest" ]; then
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
         if ! mv "$dest" "$dest_prev"; then
             rm -rf "$dest_stage"
             asis_ownership_run discard || true
@@ -2785,7 +3467,7 @@ install_asis_skill() {
         fi
     fi
     if ! mv "$dest_stage" "$dest"; then
-        if [ -e "$dest_prev" ] && [ ! -e "$dest" ]; then
+        if { [ -e "$dest_prev" ] || [ -L "$dest_prev" ]; } && [ ! -e "$dest" ]; then
             mv "$dest_prev" "$dest" || true
         fi
         rm -rf "$dest_stage"
@@ -2793,7 +3475,9 @@ install_asis_skill() {
         return 0
     fi
     rm -rf "$dest_prev"
-    asis_ownership_run commit || true
+    if ! asis_ownership_run commit; then
+        echo "Warning: could not record skill ${dest} in Asis ownership manifest." >&2
+    fi
 }
 
 install_asis_commands() {
@@ -2809,19 +3493,22 @@ install_asis_commands() {
         _base=$(basename "$_src")
         _asis_base="asis-${_base#plannotator-}"
         _dest="${target_dir}/${_asis_base}"
-        if ! asis_ownership_run can-write "command:${_dest}" "hook-file" "$_dest"; then
+        if ! asis_ownership_run can-write "command:${_dest}" "command" "$_dest"; then
             continue
         fi
         _tmp="${skills_tmp}/cmd-${_asis_base}.$$"
         transform_asis_file "$_src" "$_tmp"
+        chmod 644 "$_tmp"
         _sha=$(sha256_of "$_tmp")
-        if ! asis_ownership_run begin "install" "command:${_dest}" "hook-file" "created" "$_dest" "$_sha" "644"; then
+        if ! asis_ownership_run begin "install" "command:${_dest}" "command" "created" "$_dest" "$_sha" "644"; then
             rm -f "$_tmp"
             continue
         fi
         local _dest_stage="${target_dir}/.${_asis_base}.asis-new.$$"
         if mv -f "$_tmp" "$_dest_stage" && mv -f "$_dest_stage" "$_dest"; then
-            asis_ownership_run commit || true
+            if ! asis_ownership_run commit; then
+                echo "Warning: could not record command ${_dest} in Asis ownership manifest." >&2
+            fi
         else
             rm -f "$_tmp" "$_dest_stage"
             asis_ownership_run discard || true
@@ -2937,6 +3624,11 @@ checkout_failed=0
         install_asis_skill apps/skills/claude/plannotator-last "$CLAUDE_SKILLS_DIR" asis-last
         install_asis_skill apps/skills/claude/plannotator-inbox "$CLAUDE_SKILLS_DIR" asis-inbox
         install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis
+        if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
+            install_asis_skill apps/skills/extra/plannotator-compound "$CLAUDE_SKILLS_DIR" asis-compound
+            install_asis_skill apps/skills/extra/plannotator-setup-goal "$CLAUDE_SKILLS_DIR" asis-setup-goal
+            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$CLAUDE_SKILLS_DIR" asis-visual-explainer
+        fi
         echo "Installed Claude Code skills to ${CLAUDE_SKILLS_DIR}/"
     else
         echo "Tag ${latest_tag} predates the per-agent skill layout — skipping Claude Code skill install"
@@ -2948,6 +3640,11 @@ checkout_failed=0
         install_asis_skill apps/skills/core/plannotator-last "$AGENTS_SKILLS_DIR" asis-last
         install_asis_skill apps/skills/core/plannotator-inbox "$AGENTS_SKILLS_DIR" asis-inbox
         install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis
+        if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
+            install_asis_skill apps/skills/extra/plannotator-compound "$AGENTS_SKILLS_DIR" asis-compound
+            install_asis_skill apps/skills/extra/plannotator-setup-goal "$AGENTS_SKILLS_DIR" asis-setup-goal
+            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$AGENTS_SKILLS_DIR" asis-visual-explainer
+        fi
         echo "Installed shared agent skills to ${AGENTS_SKILLS_DIR}/"
     else
         echo "Tag ${latest_tag} predates the core/extra skill layout — skipping shared agent skill install"
@@ -2973,14 +3670,17 @@ checkout_failed=0
         install_asis_skill apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR" asis-visual-explainer
         # Asis custom agent — verified through ownership manifest; never touches plannotator.json.
         _kiro_agent="$HOME/.kiro/agents/asis.json"
-        if [ -f "apps/kiro-cli/agents/plannotator.json" ] && asis_ownership_run can-write "agent:${_kiro_agent}" "hook-file" "$_kiro_agent"; then
+        if [ -f "apps/kiro-cli/agents/plannotator.json" ] && asis_ownership_run can-write "agent:${_kiro_agent}" "agent" "$_kiro_agent"; then
             mkdir -p "$HOME/.kiro/agents"
             _ka_tmp="${skills_tmp}/asis-kiro-agent.json.$$"
             transform_asis_file apps/kiro-cli/agents/plannotator.json "$_ka_tmp"
+            chmod 644 "$_ka_tmp"
             _ka_sha=$(sha256_of "$_ka_tmp")
-            if asis_ownership_run begin "install" "agent:${_kiro_agent}" "hook-file" "created" "$_kiro_agent" "$_ka_sha" "644"; then
+            if asis_ownership_run begin "install" "agent:${_kiro_agent}" "agent" "created" "$_kiro_agent" "$_ka_sha" "644"; then
                 if mv -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$" && mv -f "$HOME/.kiro/agents/.asis.json.new.$$" "$_kiro_agent"; then
-                    asis_ownership_run commit || true
+                    if ! asis_ownership_run commit; then
+                        echo "Warning: could not record Kiro agent ${_kiro_agent} in Asis ownership manifest." >&2
+                    fi
                 else
                     rm -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$"
                     asis_ownership_run discard || true
@@ -3050,25 +3750,31 @@ if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choic
             fi
             _inv_stage="${skills_tmp}/inv-${skill}-$$"
             rm -rf "$_inv_stage"
-            cp -R "${_skill_dir}/." "$_inv_stage/"
+            cp -pR "${_skill_dir}/." "$_inv_stage/"
             _changed=0
             if [ -f "$_inv_stage/SKILL.md" ] && grep -q '^disable-model-invocation: true$' "$_inv_stage/SKILL.md"; then
                 grep -v '^disable-model-invocation: true$' "$_inv_stage/SKILL.md" > "$_inv_stage/SKILL.md.tmp" && mv "$_inv_stage/SKILL.md.tmp" "$_inv_stage/SKILL.md"
+                chmod 644 "$_inv_stage/SKILL.md"
                 _changed=1
             fi
             if [ -f "$_inv_stage/agents/openai.yaml" ] && grep -q 'allow_implicit_invocation: false' "$_inv_stage/agents/openai.yaml"; then
                 sed 's/allow_implicit_invocation: false/allow_implicit_invocation: true/' "$_inv_stage/agents/openai.yaml" > "$_inv_stage/agents/openai.yaml.tmp" && mv "$_inv_stage/agents/openai.yaml.tmp" "$_inv_stage/agents/openai.yaml"
+                chmod 644 "$_inv_stage/agents/openai.yaml"
                 _changed=1
             fi
+            find "$_inv_stage" -type d -exec chmod 755 {} +
             if [ "$_changed" -eq 1 ]; then
                 if asis_ownership_run begin "update" "skill:${_skill_dir}" "skill" "created" "$_skill_dir" "@dir:${_inv_stage}" "755"; then
                     _inv_new="${scope}/.${skill}.asis-inv-new.$$"
                     _inv_prev="${scope}/.${skill}.asis-inv-prev.$$"
                     rm -rf "$_inv_new" "$_inv_prev"
-                    if cp -R "$_inv_stage" "$_inv_new" && mv "$_skill_dir" "$_inv_prev" && mv "$_inv_new" "$_skill_dir"; then
+                    if cp -pR "$_inv_stage" "$_inv_new" && chmod 755 "$_inv_new" && mv "$_skill_dir" "$_inv_prev" && mv "$_inv_new" "$_skill_dir"; then
                         rm -rf "$_inv_prev"
-                        asis_ownership_run commit || true
-                        echo "Enabled model invocation: ${scope}/${skill}"
+                        if asis_ownership_run commit; then
+                            echo "Enabled model invocation: ${scope}/${skill}"
+                        else
+                            echo "Warning: could not record updated ${scope}/${skill} in Asis ownership manifest." >&2
+                        fi
                     else
                         [ -e "$_inv_prev" ] && [ ! -e "$_skill_dir" ] && mv "$_inv_prev" "$_skill_dir" || true
                         rm -rf "$_inv_new"
@@ -3105,11 +3811,15 @@ toolName = "exit_plan_mode"
 decision = "allow"
 priority = 100
 GEMINI_POLICY_EOF
+        chmod 644 "$_gp_tmp"
         _gp_sha=$(sha256_of "$_gp_tmp")
         if asis_ownership_run begin "install" "hook-file:${GEMINI_POLICY_FILE}" "hook-file" "created" "$GEMINI_POLICY_FILE" "$_gp_sha" "644"; then
             if mv -f "$_gp_tmp" "$GEMINI_POLICY_FILE"; then
-                asis_ownership_run commit || true
-                echo "Installed Gemini policy to ${GEMINI_POLICY_FILE}"
+                if asis_ownership_run commit; then
+                    echo "Installed Gemini policy to ${GEMINI_POLICY_FILE}"
+                else
+                    echo "Warning: could not record Gemini policy ${GEMINI_POLICY_FILE} in manifest." >&2
+                fi
             else
                 rm -f "$_gp_tmp"
                 asis_ownership_run discard || true
@@ -3123,7 +3833,10 @@ GEMINI_POLICY_EOF
     if [ -L "$GEMINI_SETTINGS" ]; then
         echo "Refusing to modify symlinked Gemini settings at ${GEMINI_SETTINGS}." >&2
     elif [ -f "$GEMINI_SETTINGS" ]; then
-        if command -v node &>/dev/null; then
+        if ! asis_ownership_run can-write "gemini-settings:${GEMINI_SETTINGS}" "shared-config" "$GEMINI_SETTINGS"; then
+            echo "Preserving Gemini settings at ${GEMINI_SETTINGS}." >&2
+        elif command -v node &>/dev/null; then
+            _gs_mode=$(file_mode_of "$GEMINI_SETTINGS")
             _gs_tmp="${GEMINI_SETTINGS}.asis-new.$$"
             if node - "$GEMINI_SETTINGS" "$ASIS_BIN" "$_gs_tmp" <<'NODE'
 const fs = require("fs");
@@ -3145,11 +3858,15 @@ settings.hooks.BeforeTool.push({
 fs.writeFileSync(outPath, JSON.stringify(settings, null, 2) + "\n", { mode: fs.lstatSync(srcPath).mode & 0o777 });
 NODE
             then
+                chmod "$_gs_mode" "$_gs_tmp"
                 _gs_sha=$(sha256_of "$_gs_tmp")
-                if asis_ownership_run begin "update" "gemini-settings:${GEMINI_SETTINGS}" "shared-config" "shared" "$GEMINI_SETTINGS" "$_gs_sha" "644" "$ASIS_BIN"; then
+                if asis_ownership_run begin "update" "gemini-settings:${GEMINI_SETTINGS}" "shared-config" "shared" "$GEMINI_SETTINGS" "$_gs_sha" "$_gs_mode" "$ASIS_BIN"; then
                     if mv -f "$_gs_tmp" "$GEMINI_SETTINGS"; then
-                        asis_ownership_run commit "$ASIS_BIN" || true
-                        echo "Added asis hook to ${GEMINI_SETTINGS}"
+                        if asis_ownership_run commit "$ASIS_BIN"; then
+                            echo "Added asis hook to ${GEMINI_SETTINGS}"
+                        else
+                            echo "Warning: could not record Gemini settings ${GEMINI_SETTINGS} in manifest." >&2
+                        fi
                     else
                         rm -f "$_gs_tmp"
                         asis_ownership_run discard || true
@@ -3206,11 +3923,15 @@ NODE
   }
 }
 GEMINI_SETTINGS_EOF
+        chmod 644 "$_gs_tmp"
         _gs_sha=$(sha256_of "$_gs_tmp")
         if asis_ownership_run begin "install" "gemini-settings:${GEMINI_SETTINGS}" "hook-file" "created" "$GEMINI_SETTINGS" "$_gs_sha" "644" "$ASIS_BIN"; then
             if mv -f "$_gs_tmp" "$GEMINI_SETTINGS"; then
-                asis_ownership_run commit "$ASIS_BIN" || true
-                echo "Created Gemini settings at ${GEMINI_SETTINGS}"
+                if asis_ownership_run commit "$ASIS_BIN"; then
+                    echo "Created Gemini settings at ${GEMINI_SETTINGS}"
+                else
+                    echo "Warning: could not record Gemini settings ${GEMINI_SETTINGS} in manifest." >&2
+                fi
             else
                 rm -f "$_gs_tmp"
                 asis_ownership_run discard || true
@@ -3246,10 +3967,12 @@ elif [ "$vibe_available" -eq 1 ]; then
             _vibe_origin="created"
             _vibe_kind="hook-file"
             _vibe_jop="install"
+            _vibe_mode="644"
             if [ -f "$VIBE_HOOKS" ]; then
                 _vibe_origin="shared"
                 _vibe_kind="shared-config"
                 _vibe_jop="update"
+                _vibe_mode=$(file_mode_of "$VIBE_HOOKS")
                 _new_body=$(awk -v s="$VIBE_MANAGED_START" -v e="$VIBE_MANAGED_END" '
                     BEGIN { in_block = 0 }
                     $0 == s { in_block = 1; next }
@@ -3258,6 +3981,12 @@ elif [ "$vibe_available" -eq 1 ]; then
                     { print }
                 ' "$VIBE_HOOKS")
                 _new_body=$(printf '%s\n' "$_new_body" | sed -e '/^$/N;/^\n$/D')
+            elif [ -e "$VIBE_HOOKS" ]; then
+                echo "Refusing to modify non-regular Vibe hooks at ${VIBE_HOOKS}." >&2
+                return 1
+            fi
+            if ! asis_ownership_run can-write "vibe-hooks:${VIBE_HOOKS}" "$_vibe_kind" "$VIBE_HOOKS"; then
+                return 1
             fi
             _vh_tmp="${VIBE_HOOKS}.asis-new.$$"
             {
@@ -3274,21 +4003,29 @@ description = "Asis plan review (managed)"
 # <<< asis-managed-vibe-hooks <<<
 VIBE_HOOKS_BLOCK_EOF
             } > "$_vh_tmp"
+            chmod "$_vibe_mode" "$_vh_tmp"
             _vh_sha=$(sha256_of "$_vh_tmp")
-            if asis_ownership_run begin "$_vibe_jop" "vibe-hooks:${VIBE_HOOKS}" "$_vibe_kind" "$_vibe_origin" "$VIBE_HOOKS" "$_vh_sha" "644" "$ASIS_BIN"; then
+            if asis_ownership_run begin "$_vibe_jop" "vibe-hooks:${VIBE_HOOKS}" "$_vibe_kind" "$_vibe_origin" "$VIBE_HOOKS" "$_vh_sha" "$_vibe_mode" "$ASIS_BIN"; then
                 if mv -f "$_vh_tmp" "$VIBE_HOOKS"; then
-                    asis_ownership_run commit "$ASIS_BIN" || true
+                    if asis_ownership_run commit "$ASIS_BIN"; then
+                        return 0
+                    fi
+                    echo "Warning: could not record Vibe hooks ${VIBE_HOOKS} in manifest." >&2
+                    return 1
                 else
                     rm -f "$_vh_tmp"
                     asis_ownership_run discard || true
+                    return 1
                 fi
             else
                 rm -f "$_vh_tmp"
+                return 1
             fi
         }
 
-        write_vibe_hooks_block
-        echo "Installed Vibe plan-review hook at ${VIBE_HOOKS}"
+        if write_vibe_hooks_block; then
+            echo "Installed Vibe plan-review hook at ${VIBE_HOOKS}"
+        fi
     fi
 fi
 
@@ -3481,7 +4218,7 @@ fi
 if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" != "yes" ]; then
     echo ""
     echo "Optional skills (compound planning, setup-goal, visual explainer):"
-    echo "  npx skills add backnotprop/plannotator/apps/skills/extra --global"
+    echo "  Re-run the installer with --extras to install asis-compound, asis-setup-goal, and asis-visual-explainer."
 fi
 
 # The full install completed: remember its command-line flags for auto-update.

@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { parseT3HookCommand, quoteHookWord, t3HookCommand } from "./t3-hook-command";
 
 describe("parseT3HookCommand", () => {
-  test("accepts both asis and plannotator bare commands", () => {
+  test("accepts both asis and plannotator bare commands case-insensitively", () => {
     expect(parseT3HookCommand("asis t3-hook")).toEqual({ executable: "asis" });
+    expect(parseT3HookCommand("ASIS.EXE t3-hook")).toEqual({ executable: "ASIS.EXE" });
     expect(parseT3HookCommand("plannotator t3-hook")).toEqual({ executable: "plannotator" });
+    expect(parseT3HookCommand("PLANNOTATOR.EXE t3-hook")).toEqual({ executable: "PLANNOTATOR.EXE" });
   });
 
   test("accepts absolute paths for asis and plannotator binaries (including .exe)", () => {

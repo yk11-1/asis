@@ -7,23 +7,29 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, posix, resolve, win32 } from "node:path";
 
 export const ASIS_MANIFEST_VERSION = 1 as const;
 export const ASIS_MANIFEST_FILENAME = "install-manifest.json";
 export const ASIS_JOURNAL_FILENAME = "install-journal.json";
+export const ASIS_LOCK_FILENAME = "install.lock";
 
 export type OwnershipKind =
   | "binary"
@@ -160,6 +166,61 @@ export function getJournalPath(ownershipDir: string): string {
   return join(ownershipDir, ASIS_JOURNAL_FILENAME);
 }
 
+export function getLockPath(ownershipDir: string): string {
+  return join(ownershipDir, ASIS_LOCK_FILENAME);
+}
+
+const LOCK_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, ms);
+}
+
+/**
+ * Acquire an exclusive advisory lockfile (`O_EXCL`) for ownership mutations so
+ * concurrent installers/uninstallers serialize safely around journal + write +
+ * manifest commits.
+ */
+export function withOwnershipLock<T>(
+  ownershipDir: string,
+  fn: () => T,
+  timeoutMs = 5000,
+): T {
+  mkdirSync(ownershipDir, { recursive: true, mode: 0o700 });
+  const lockPath = getLockPath(ownershipDir);
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      try {
+        const payload = `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`;
+        writeSync(fd, payload);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      break;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+        throw error;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for Asis ownership lock at ${lockPath}`);
+      }
+      sleepSyncMs(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Ignore if already unlinked.
+    }
+  }
+}
+
 export function canonicalizePath(targetPath: string): string {
   const resolved = resolve(targetPath);
   try {
@@ -195,8 +256,11 @@ export interface DirectorySnapshot {
   readonly hasSymlink: boolean;
 }
 
-/** Snapshot all regular files in a skill directory; detects unexpected symlinks. */
-export function snapshotSkillDirectory(dirPath: string): DirectorySnapshot {
+/** Snapshot all entries (dirs, regular files, permissions, symlinks) in a skill directory. */
+export function snapshotSkillDirectory(
+  dirPath: string,
+  platform: NodeJS.Platform = process.platform,
+): DirectorySnapshot {
   const dirEntries: Record<string, string> = {};
   let hasSymlink = false;
 
@@ -208,12 +272,24 @@ export function snapshotSkillDirectory(dirPath: string): DirectorySnapshot {
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) {
         hasSymlink = true;
+        let linkTarget = "";
+        try {
+          linkTarget = readlinkSync(fullPath);
+        } catch {
+          // Ignore unreadable symlink target.
+        }
+        dirEntries[relPath] = `symlink:${sha256Buffer(linkTarget)}`;
         continue;
       }
       if (stat.isDirectory()) {
+        const modePart = platform !== "win32" ? `:mode=${(stat.mode & 0o777).toString(8)}` : "";
+        dirEntries[`${relPath}/`] = `dir${modePart}`;
         visit(fullPath, relPath);
       } else if (stat.isFile()) {
-        dirEntries[relPath] = sha256File(fullPath);
+        const modePart = platform !== "win32" ? `:mode=${(stat.mode & 0o777).toString(8)}` : "";
+        dirEntries[relPath] = `file:${sha256File(fullPath)}${modePart}`;
+      } else {
+        dirEntries[relPath] = `special:${stat.mode}`;
       }
     }
   };
@@ -232,9 +308,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function isValidSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+}
+
 function isValidEntry(value: unknown): value is OwnershipEntry {
   const rec = asRecord(value);
   if (!rec) return false;
+  if (!isValidSha256(rec.sha256)) return false;
   return (
     typeof rec.key === "string" &&
     rec.product === "asis" &&
@@ -303,8 +384,18 @@ export function readManifest(ownershipDir: string): ManifestReadResult {
 export function writeAtomicFile(filePath: string, content: string | Buffer, mode = 0o600): void {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  const data = typeof content === "string" ? Buffer.from(content, "utf8") : content;
   try {
-    writeFileSync(tempPath, content, { flag: "wx", mode });
+    const fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+    try {
+      let offset = 0;
+      while (offset < data.length) {
+        offset += writeSync(fd, data, offset, data.length - offset);
+      }
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tempPath, filePath);
   } finally {
     rmSync(tempPath, { force: true });
@@ -337,65 +428,103 @@ function isValidJournal(value: unknown): value is OwnershipJournalRecord {
   );
 }
 
+function lstatOrNull(targetPath: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(targetPath);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function hasModeDrift(
+  stat: { readonly mode: number | bigint } | null | undefined,
+  expectedMode: number | undefined,
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform === "win32" || expectedMode === undefined) return false;
+  if (!stat) return true;
+  return (Number(stat.mode) & 0o777) !== (expectedMode & 0o777);
+}
+
 function targetMatchesState(
   targetPath: string,
   kind: OwnershipKind,
   expectedSha256: string | undefined,
   expectedExisted: boolean,
+  expectedMode?: number,
   expectedCommand?: string,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   let stat: ReturnType<typeof lstatSync> | null = null;
   try {
-    stat = lstatSync(targetPath);
+    stat = lstatOrNull(targetPath);
   } catch {
-    stat = null;
+    return false;
   }
 
   if (!expectedExisted) {
     return stat === null;
   }
   if (!stat || stat.isSymbolicLink()) return false;
+  if (hasModeDrift(stat, expectedMode, platform)) return false;
 
   if (kind === "skill") {
     if (!stat.isDirectory()) return false;
     if (!expectedSha256) return true;
-    const snap = snapshotSkillDirectory(targetPath);
+    const snap = snapshotSkillDirectory(targetPath, platform);
     return !snap.hasSymlink && snap.sha256 === expectedSha256;
   }
 
   if (!stat.isFile()) return false;
-  if (kind === "shared-config" && expectedCommand) {
+  if (expectedSha256) {
     try {
-      const content = readFileSync(targetPath, "utf8");
-      if (content.includes(expectedCommand)) return true;
+      return sha256File(targetPath) === expectedSha256;
     } catch {
       return false;
     }
   }
-  if (!expectedSha256) return true;
-  try {
-    return sha256File(targetPath) === expectedSha256;
-  } catch {
-    return false;
+  if (kind === "shared-config" && expectedCommand) {
+    try {
+      return readFileSync(targetPath, "utf8").includes(expectedCommand);
+    } catch {
+      return false;
+    }
   }
+  return true;
 }
 
 /**
  * Compute journal recovery without mutating disk (so --dry-run and real
  * execution observe the exact same ownership projection).
  */
-export function inspectJournalRecovery(ownershipDir: string): JournalRecoveryPlan {
+export function inspectJournalRecovery(
+  ownershipDir: string,
+  platform: NodeJS.Platform = process.platform,
+): JournalRecoveryPlan {
   const journalPath = getJournalPath(ownershipDir);
   const manifestState = readManifest(ownershipDir);
 
-  if (!existsSync(journalPath)) {
+  let journalStat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    journalStat = lstatOrNull(journalPath);
+  } catch (error) {
+    return {
+      status: "corrupt-journal",
+      manifestState,
+      journalPath,
+      warning: `Could not read Asis install journal at ${journalPath}: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  if (!journalStat) {
     return { status: "none", manifestState, journalPath };
   }
 
   let rawJournal: string;
   try {
-    const stat = lstatSync(journalPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
+    if (journalStat.isSymbolicLink() || !journalStat.isFile()) {
       return {
         status: "corrupt-journal",
         manifestState,
@@ -446,16 +575,25 @@ export function inspectJournalRecovery(ownershipDir: string): JournalRecoveryPla
   const baseManifest = manifestState.status === "valid" ? manifestState.manifest : createEmptyManifest();
 
   if (journal.op === "remove") {
-    const targetGone =
-      journal.origin === "created"
-        ? !existsSync(journal.targetPath)
-        : !targetMatchesState(
-            journal.targetPath,
-            journal.kind,
-            journal.preState.sha256,
-            journal.preState.existed,
-            journal.plannedEntry?.command,
-          );
+    let targetGone = false;
+    if (journal.origin === "created") {
+      try {
+        // lstatSync (never existsSync) ensures a dangling symlink still counts as present.
+        targetGone = lstatOrNull(journal.targetPath) === null;
+      } catch {
+        targetGone = false;
+      }
+    } else {
+      targetGone = !targetMatchesState(
+        journal.targetPath,
+        journal.kind,
+        journal.preState.sha256,
+        journal.preState.existed,
+        journal.preState.mode,
+        journal.plannedEntry?.command,
+        platform,
+      );
+    }
     if (targetGone) {
       const nextEntries = { ...baseManifest.entries };
       delete nextEntries[journal.entryKey];
@@ -482,7 +620,9 @@ export function inspectJournalRecovery(ownershipDir: string): JournalRecoveryPla
     journal.kind,
     planned.sha256,
     true,
+    planned.mode,
     planned.command,
+    platform,
   );
   if (completed) {
     return {
@@ -506,6 +646,9 @@ export function inspectJournalRecovery(ownershipDir: string): JournalRecoveryPla
     journal.kind,
     journal.preState.sha256,
     journal.preState.existed,
+    journal.preState.mode,
+    undefined,
+    platform,
   );
   if (untouched) {
     return { status: "discard-unwritten", journalPath, manifestState };
@@ -519,9 +662,11 @@ export function inspectJournalRecovery(ownershipDir: string): JournalRecoveryPla
   };
 }
 
-/** Apply journal recovery on disk and return the resulting manifest state. */
-export function recoverOwnershipJournal(ownershipDir: string): JournalRecoveryPlan {
-  const plan = inspectJournalRecovery(ownershipDir);
+function recoverOwnershipJournalUnlocked(
+  ownershipDir: string,
+  platform: NodeJS.Platform = process.platform,
+): JournalRecoveryPlan {
+  const plan = inspectJournalRecovery(ownershipDir, platform);
   if (plan.status === "none") return plan;
 
   if (plan.status === "commit-planned" && plan.manifestState.status === "valid") {
@@ -533,14 +678,26 @@ export function recoverOwnershipJournal(ownershipDir: string): JournalRecoveryPl
   return plan;
 }
 
-export function capturePreviousFileState(targetPath: string, kind: OwnershipKind): PreviousFileState {
+/** Apply journal recovery on disk under exclusive lock and return resulting state. */
+export function recoverOwnershipJournal(
+  ownershipDir: string,
+  platform: NodeJS.Platform = process.platform,
+): JournalRecoveryPlan {
+  return withOwnershipLock(ownershipDir, () => recoverOwnershipJournalUnlocked(ownershipDir, platform));
+}
+
+export function capturePreviousFileState(
+  targetPath: string,
+  kind: OwnershipKind,
+  platform: NodeJS.Platform = process.platform,
+): PreviousFileState {
   try {
     const stat = lstatSync(targetPath);
     if (stat.isSymbolicLink()) {
       return { existed: true, isSymlink: true, mode: stat.mode & 0o777 };
     }
     if (stat.isDirectory() && kind === "skill") {
-      const snap = snapshotSkillDirectory(targetPath);
+      const snap = snapshotSkillDirectory(targetPath, platform);
       return { existed: true, isSymlink: false, sha256: snap.sha256, mode: stat.mode & 0o777 };
     }
     if (stat.isFile()) {
@@ -558,9 +715,8 @@ export function capturePreviousFileState(targetPath: string, kind: OwnershipKind
 }
 
 /**
- * Execute a filesystem mutation bracketed by an intent journal and atomic manifest commit.
- * If interrupted after `applyMutation` but before manifest commit, the next call to
- * `recoverOwnershipJournal` commits the manifest entry automatically.
+ * Execute a filesystem mutation bracketed by an exclusive lock, intent journal,
+ * and atomic manifest commit.
  */
 export function executeWithJournal(
   ownershipDir: string,
@@ -572,56 +728,60 @@ export function executeWithJournal(
     readonly targetPath: string;
     readonly matcher?: string;
     readonly command?: string;
+    readonly platform?: NodeJS.Platform;
     readonly computePlannedEntry: (preState: PreviousFileState, now: string) => OwnershipEntry | null;
   },
   applyMutation: () => void,
 ): JournalRecoveryPlan {
-  const recovered = recoverOwnershipJournal(ownershipDir);
-  if (recovered.manifestState.status === "corrupt") {
-    throw new Error(`Refusing to mutate ownership state while manifest is corrupt: ${recovered.manifestState.reason}`);
-  }
+  const platform = params.platform ?? process.platform;
+  return withOwnershipLock(ownershipDir, () => {
+    const recovered = recoverOwnershipJournalUnlocked(ownershipDir, platform);
+    if (recovered.manifestState.status === "corrupt") {
+      throw new Error(`Refusing to mutate ownership state while manifest is corrupt: ${recovered.manifestState.reason}`);
+    }
 
-  const now = new Date().toISOString();
-  const preState = capturePreviousFileState(params.targetPath, params.kind);
-  const canonicalPath = canonicalizePath(params.targetPath);
-  const plannedEntry = params.computePlannedEntry(preState, now);
+    const now = new Date().toISOString();
+    const preState = capturePreviousFileState(params.targetPath, params.kind, platform);
+    const canonicalPath = canonicalizePath(params.targetPath);
+    const plannedEntry = params.computePlannedEntry(preState, now);
 
-  const journalRecord: OwnershipJournalRecord = {
-    version: 1,
-    id: randomUUID(),
-    op: params.op,
-    entryKey: params.entryKey,
-    targetPath: resolve(params.targetPath),
-    canonicalPath,
-    kind: params.kind,
-    origin: params.origin,
-    preState,
-    plannedEntry,
-    createdAt: now,
-  };
+    const journalRecord: OwnershipJournalRecord = {
+      version: 1,
+      id: randomUUID(),
+      op: params.op,
+      entryKey: params.entryKey,
+      targetPath: resolve(params.targetPath),
+      canonicalPath,
+      kind: params.kind,
+      origin: params.origin,
+      preState,
+      plannedEntry,
+      createdAt: now,
+    };
 
-  writeAtomicFile(getJournalPath(ownershipDir), `${JSON.stringify(journalRecord, null, 2)}\n`, 0o600);
-  applyMutation();
+    writeAtomicFile(getJournalPath(ownershipDir), `${JSON.stringify(journalRecord, null, 2)}\n`, 0o600);
+    applyMutation();
 
-  const baseManifest =
-    recovered.manifestState.status === "valid" ? recovered.manifestState.manifest : createEmptyManifest(now);
-  const nextEntries = { ...baseManifest.entries };
-  if (params.op === "remove" || !plannedEntry) {
-    delete nextEntries[params.entryKey];
-  } else {
-    nextEntries[params.entryKey] = plannedEntry;
-  }
-  writeManifestAtomic(ownershipDir, { ...baseManifest, entries: nextEntries });
-  rmSync(getJournalPath(ownershipDir), { force: true });
+    const baseManifest =
+      recovered.manifestState.status === "valid" ? recovered.manifestState.manifest : createEmptyManifest(now);
+    const nextEntries = { ...baseManifest.entries };
+    if (params.op === "remove" || !plannedEntry) {
+      delete nextEntries[params.entryKey];
+    } else {
+      nextEntries[params.entryKey] = plannedEntry;
+    }
+    writeManifestAtomic(ownershipDir, { ...baseManifest, entries: nextEntries });
+    rmSync(getJournalPath(ownershipDir), { force: true });
 
-  return {
-    status: "none",
-    journalPath: getJournalPath(ownershipDir),
-    manifestState: {
-      status: "valid",
-      manifest: { ...baseManifest, entries: nextEntries, updatedAt: new Date().toISOString() },
-    },
-  };
+    return {
+      status: "none",
+      journalPath: getJournalPath(ownershipDir),
+      manifestState: {
+        status: "valid",
+        manifest: { ...baseManifest, entries: nextEntries, updatedAt: new Date().toISOString() },
+      },
+    };
+  });
 }
 
 /**
@@ -634,6 +794,7 @@ export function verifyTargetForInstall(
   entryKey: string,
   kind: OwnershipKind,
   manifestState: ManifestReadResult,
+  platform: NodeJS.Platform = process.platform,
 ): InstallTargetCheck {
   if (manifestState.status === "corrupt") {
     return { allowed: false, reason: `Asis install manifest is corrupt (${manifestState.reason})` };
@@ -641,13 +802,9 @@ export function verifyTargetForInstall(
 
   let stat: ReturnType<typeof lstatSync> | null = null;
   try {
-    stat = lstatSync(targetPath);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
-      stat = null;
-    } else {
-      return { allowed: false, reason: `could not inspect ${targetPath}` };
-    }
+    stat = lstatOrNull(targetPath);
+  } catch {
+    return { allowed: false, reason: `could not inspect ${targetPath}` };
   }
 
   if (!stat) {
@@ -666,7 +823,7 @@ export function verifyTargetForInstall(
     return {
       allowed: true,
       origin: existingEntry?.origin ?? "shared",
-      previousState: capturePreviousFileState(targetPath, kind),
+      previousState: capturePreviousFileState(targetPath, kind, platform),
     };
   }
 
@@ -693,21 +850,28 @@ export function verifyTargetForInstall(
     };
   }
 
+  if (hasModeDrift(stat, entry.mode, platform)) {
+    return {
+      allowed: false,
+      reason: `${targetPath} permissions were modified after install`,
+    };
+  }
+
   if (kind === "skill") {
     if (!stat.isDirectory()) {
       return { allowed: false, reason: `${targetPath} is not a directory` };
     }
-    const snap = snapshotSkillDirectory(targetPath);
+    const snap = snapshotSkillDirectory(targetPath, platform);
     if (snap.hasSymlink) {
       return { allowed: false, reason: `${targetPath} contains an unexpected symlink` };
     }
-    if (entry.sha256 && snap.sha256 !== entry.sha256) {
+    if (snap.sha256 !== entry.sha256) {
       return { allowed: false, reason: `${targetPath} was modified after install` };
     }
     return {
       allowed: true,
       origin: entry.origin,
-      previousState: capturePreviousFileState(targetPath, kind),
+      previousState: capturePreviousFileState(targetPath, kind, platform),
     };
   }
 
@@ -715,35 +879,35 @@ export function verifyTargetForInstall(
     return { allowed: false, reason: `${targetPath} is not a regular file` };
   }
   const currentHash = sha256File(targetPath);
-  if (entry.sha256 && currentHash !== entry.sha256) {
+  if (currentHash !== entry.sha256) {
     return { allowed: false, reason: `${targetPath} was modified after install` };
   }
   return {
     allowed: true,
     origin: entry.origin,
-    previousState: capturePreviousFileState(targetPath, kind),
+    previousState: capturePreviousFileState(targetPath, kind, platform),
   };
 }
 
 /**
  * Verify whether an existing path can be removed during `asis uninstall`.
- * Shared between `--dry-run` and real execution so both compute the same plan.
+ * Never deletes unrecorded files or proceeds with missing/corrupt manifests.
  */
 export function verifyTargetForUninstall(
   targetPath: string,
   entryKey: string | undefined,
   expectedKind: OwnershipKind,
   manifestState: ManifestReadResult,
-  options: { readonly allowUnrecordedRegular?: boolean } = {},
+  platform: NodeJS.Platform = process.platform,
 ): OwnershipVerification {
-  let stat: ReturnType<typeof lstatSync>;
+  let stat: ReturnType<typeof lstatSync> | null;
   try {
-    stat = lstatSync(targetPath);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
-      return { decision: "missing" };
-    }
+    stat = lstatOrNull(targetPath);
+  } catch {
     return { decision: "preserve", reason: `could not inspect ${targetPath}` };
+  }
+  if (!stat) {
+    return { decision: "missing" };
   }
 
   // Asis never installs symlinks; any symlink at an owned path is unexpected and preserved.
@@ -751,90 +915,263 @@ export function verifyTargetForUninstall(
     return { decision: "preserve", reason: "unexpected symlink" };
   }
 
-  const findEntry = (): OwnershipEntry | undefined => {
-    if (manifestState.status !== "valid") return undefined;
-    if (entryKey && manifestState.manifest.entries[entryKey]) {
-      return manifestState.manifest.entries[entryKey];
-    }
-    const resolved = resolve(targetPath);
-    const canonical = canonicalizePath(targetPath);
-    return Object.values(manifestState.manifest.entries).find(
-      (entry) => resolve(entry.path) === resolved || entry.canonicalPath === canonical,
+  if (manifestState.status !== "valid") {
+    return {
+      decision: "preserve",
+      reason: manifestState.status === "corrupt" ? "corrupt Asis install manifest" : "no Asis install manifest",
+    };
+  }
+
+  const resolved = resolve(targetPath);
+  const canonical = canonicalizePath(targetPath);
+  const entry =
+    (entryKey ? manifestState.manifest.entries[entryKey] : undefined) ??
+    Object.values(manifestState.manifest.entries).find(
+      (candidate) => resolve(candidate.path) === resolved || candidate.canonicalPath === canonical,
     );
-  };
 
-  if (manifestState.status === "valid") {
-    const entry = findEntry();
-    if (!entry) {
-      return {
-        decision: "preserve",
-        reason: "not recorded in Asis install manifest",
-      };
-    }
-    if (entry.origin === "shared" && expectedKind !== "shared-config") {
-      return {
-        decision: "preserve",
-        reason: "shared file not created solely by Asis",
-        entry,
-      };
-    }
-    if (canonicalizePath(targetPath) !== entry.canonicalPath) {
-      return {
-        decision: "preserve",
-        reason: "canonical path mismatch",
-        entry,
-      };
-    }
-    if (entry.kind === "skill") {
-      if (!stat.isDirectory()) {
-        return { decision: "preserve", reason: "expected directory", entry };
-      }
-      const snap = snapshotSkillDirectory(targetPath);
-      if (snap.hasSymlink) {
-        return { decision: "preserve", reason: "contains unexpected symlink", entry };
-      }
-      if (entry.sha256 && snap.sha256 !== entry.sha256) {
-        return { decision: "preserve", reason: "modified by user after install", entry };
-      }
-      return { decision: "remove", reason: "verified in Asis install manifest", entry };
-    }
+  if (!entry) {
+    return {
+      decision: "preserve",
+      reason: "not recorded in Asis install manifest",
+    };
+  }
+  if (entry.origin === "shared" && expectedKind !== "shared-config") {
+    return {
+      decision: "preserve",
+      reason: "shared file not created solely by Asis",
+      entry,
+    };
+  }
+  if (canonical !== entry.canonicalPath) {
+    return {
+      decision: "preserve",
+      reason: "canonical path mismatch",
+      entry,
+    };
+  }
+  if (hasModeDrift(stat, entry.mode, platform)) {
+    return {
+      decision: "preserve",
+      reason: "permissions modified after install",
+      entry,
+    };
+  }
 
-    if (entry.origin === "shared") {
-      return {
-        decision: "preserve",
-        reason: "shared configuration file",
-        entry,
-      };
+  if (entry.kind === "skill") {
+    if (!stat.isDirectory()) {
+      return { decision: "preserve", reason: "expected directory", entry };
     }
-
-    if (!stat.isFile()) {
-      return { decision: "preserve", reason: "expected regular file", entry };
+    const snap = snapshotSkillDirectory(targetPath, platform);
+    if (snap.hasSymlink) {
+      return { decision: "preserve", reason: "contains unexpected symlink", entry };
     }
-    if (entry.sha256 && sha256File(targetPath) !== entry.sha256) {
+    if (snap.sha256 !== entry.sha256) {
       return { decision: "preserve", reason: "modified by user after install", entry };
     }
     return { decision: "remove", reason: "verified in Asis install manifest", entry };
   }
 
-  // Manifest missing or corrupt: only unambiguously Asis-branded regular artifacts
-  // explicitly opted in by the caller may be removed; all ambiguous files stay intact.
-  if (options.allowUnrecordedRegular) {
-    if (expectedKind === "skill" && stat.isDirectory()) {
-      const snap = snapshotSkillDirectory(targetPath);
-      if (snap.hasSymlink) {
-        return { decision: "preserve", reason: "contains unexpected symlink" };
-      }
-      return { decision: "remove", reason: "unambiguous Asis skill directory" };
-    }
-    if (expectedKind !== "skill" && stat.isFile()) {
-      return { decision: "remove", reason: "unambiguous Asis artifact" };
-    }
+  if (entry.origin === "shared") {
+    return {
+      decision: "preserve",
+      reason: "shared configuration file",
+      entry,
+    };
   }
 
-  return {
-    decision: "preserve",
-    reason: manifestState.status === "corrupt" ? "corrupt Asis install manifest" : "no Asis install manifest",
+  if (!stat.isFile()) {
+    return { decision: "preserve", reason: "expected regular file", entry };
+  }
+  if (sha256File(targetPath) !== entry.sha256) {
+    return { decision: "preserve", reason: "modified by user after install", entry };
+  }
+  return { decision: "remove", reason: "verified in Asis install manifest", entry };
+}
+
+export interface RevertTargetResult {
+  readonly reverted: boolean;
+  readonly reason: string;
+}
+
+/**
+ * Safely revert an owned target back to its pre-Asis state (removing created
+ * artifacts or restoring verified previous content). Refuses when the target is
+ * unrecorded, tampered with, permissions drifted, symlinked, or when an expected
+ * absent target reappeared with foreign bytes.
+ */
+export function revertOwnedTarget(
+  ownershipDir: string,
+  entryKey: string,
+  options: {
+    readonly expectedCurrentState?: "matches-entry" | "absent";
+    readonly backupPath?: string;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): RevertTargetResult {
+  const platform = options.platform ?? process.platform;
+  const expectedCurrentState = options.expectedCurrentState ?? "matches-entry";
+  return withOwnershipLock(ownershipDir, () => {
+    const recovered = recoverOwnershipJournalUnlocked(ownershipDir, platform);
+    if (recovered.manifestState.status !== "valid") {
+      return {
+        reverted: false,
+        reason:
+          recovered.manifestState.status === "corrupt"
+            ? `corrupt Asis install manifest (${recovered.manifestState.reason})`
+            : "no Asis install manifest",
+      };
+    }
+
+    const entry = recovered.manifestState.manifest.entries[entryKey];
+    if (!entry) {
+      return { reverted: false, reason: "entry not recorded in Asis install manifest" };
+    }
+
+    let currentStat: ReturnType<typeof lstatSync> | null;
+    try {
+      currentStat = lstatOrNull(entry.path);
+    } catch {
+      return { reverted: false, reason: `could not inspect ${entry.path}` };
+    }
+
+    if (currentStat?.isSymbolicLink()) {
+      return { reverted: false, reason: "unexpected symlink" };
+    }
+
+    if (expectedCurrentState === "absent") {
+      // Never overwrite a file that reappeared after deletion with foreign identity/content.
+      if (currentStat !== null) {
+        return {
+          reverted: false,
+          reason: "target reappeared on disk with foreign content; refusing to overwrite",
+        };
+      }
+    } else {
+      if (!currentStat) {
+        return { reverted: false, reason: "owned target is missing from disk" };
+      }
+      if (canonicalizePath(entry.path) !== entry.canonicalPath) {
+        return { reverted: false, reason: "canonical path mismatch" };
+      }
+      if (hasModeDrift(currentStat, entry.mode, platform)) {
+        return { reverted: false, reason: "permissions modified after install" };
+      }
+      if (entry.kind === "skill") {
+        if (!currentStat.isDirectory()) return { reverted: false, reason: "expected directory" };
+        const snap = snapshotSkillDirectory(entry.path, platform);
+        if (snap.hasSymlink) return { reverted: false, reason: "contains unexpected symlink" };
+        if (snap.sha256 !== entry.sha256) return { reverted: false, reason: "modified by user after install" };
+      } else {
+        if (!currentStat.isFile()) return { reverted: false, reason: "expected regular file" };
+        if (sha256File(entry.path) !== entry.sha256) {
+          return { reverted: false, reason: "modified by user after install" };
+        }
+      }
+    }
+
+    const prev = entry.previousState;
+    if (!prev || !prev.existed) {
+      if (currentStat !== null) {
+        executeWithJournalUnlocked(
+          ownershipDir,
+          recovered.manifestState.manifest,
+          {
+            op: "revert",
+            entryKey,
+            kind: entry.kind,
+            origin: entry.origin,
+            targetPath: entry.path,
+            platform,
+            plannedEntry: null,
+          },
+          () => rmSync(entry.path, { recursive: entry.kind === "skill", force: false }),
+        );
+      } else {
+        removeManifestEntriesUnlocked(ownershipDir, [entryKey], platform);
+      }
+      return { reverted: true, reason: "removed Asis-created artifact" };
+    }
+
+    if (prev.isSymlink) {
+      return { reverted: false, reason: "previous state was a symlink; refusing automatic restore" };
+    }
+
+    let restoreBytes: Buffer | null = null;
+    if (prev.content !== undefined) {
+      restoreBytes = Buffer.from(prev.content, "utf8");
+    } else if (options.backupPath) {
+      const backupStat = lstatOrNull(options.backupPath);
+      if (backupStat && !backupStat.isSymbolicLink() && backupStat.isFile()) {
+        restoreBytes = readFileSync(options.backupPath);
+      }
+    }
+
+    if (!restoreBytes || (prev.sha256 && sha256Buffer(restoreBytes) !== prev.sha256)) {
+      return {
+        reverted: false,
+        reason: "cannot verify original content against recorded sha256",
+      };
+    }
+
+    const restoreMode = prev.mode ?? 0o644;
+    executeWithJournalUnlocked(
+      ownershipDir,
+      recovered.manifestState.manifest,
+      {
+        op: "revert",
+        entryKey,
+        kind: entry.kind,
+        origin: entry.origin,
+        targetPath: entry.path,
+        platform,
+        plannedEntry: null,
+      },
+      () => writeAtomicFile(entry.path, restoreBytes, restoreMode),
+    );
+    return { reverted: true, reason: "restored verified pre-Asis content" };
+  });
+}
+
+function executeWithJournalUnlocked(
+  ownershipDir: string,
+  baseManifest: AsisInstallManifest,
+  params: {
+    readonly op: "install" | "update" | "remove" | "revert";
+    readonly entryKey: string;
+    readonly kind: OwnershipKind;
+    readonly origin: OwnershipOrigin;
+    readonly targetPath: string;
+    readonly platform: NodeJS.Platform;
+    readonly plannedEntry: OwnershipEntry | null;
+  },
+  applyMutation: () => void,
+): void {
+  const now = new Date().toISOString();
+  const preState = capturePreviousFileState(params.targetPath, params.kind, params.platform);
+  const journalRecord: OwnershipJournalRecord = {
+    version: 1,
+    id: randomUUID(),
+    op: params.op,
+    entryKey: params.entryKey,
+    targetPath: resolve(params.targetPath),
+    canonicalPath: canonicalizePath(params.targetPath),
+    kind: params.kind,
+    origin: params.origin,
+    preState,
+    plannedEntry: params.plannedEntry,
+    createdAt: now,
   };
+  writeAtomicFile(getJournalPath(ownershipDir), `${JSON.stringify(journalRecord, null, 2)}\n`, 0o600);
+  applyMutation();
+  const nextEntries = { ...baseManifest.entries };
+  if (params.op === "remove" || params.op === "revert" || !params.plannedEntry) {
+    delete nextEntries[params.entryKey];
+  } else {
+    nextEntries[params.entryKey] = params.plannedEntry;
+  }
+  writeManifestAtomic(ownershipDir, { ...baseManifest, entries: nextEntries });
+  rmSync(getJournalPath(ownershipDir), { force: true });
 }
 
 /** Build an OwnershipEntry for a file or skill directory currently on disk. */
@@ -847,13 +1184,15 @@ export function buildEntryFromDisk(params: {
   readonly command?: string;
   readonly previousState?: PreviousFileState;
   readonly now?: string;
+  readonly platform?: NodeJS.Platform;
 }): OwnershipEntry {
   const now = params.now ?? new Date().toISOString();
+  const platform = params.platform ?? process.platform;
   const resolved = resolve(params.path);
   const canonicalPath = canonicalizePath(resolved);
 
   if (params.kind === "skill" && existsSync(resolved) && lstatSync(resolved).isDirectory()) {
-    const snap = snapshotSkillDirectory(resolved);
+    const snap = snapshotSkillDirectory(resolved, platform);
     return {
       key: params.key,
       product: "asis",
@@ -879,7 +1218,7 @@ export function buildEntryFromDisk(params: {
     path: resolved,
     canonicalPath,
     origin: params.origin,
-    sha256: isRegularFile ? sha256File(resolved) : params.command ? sha256Buffer(params.command) : undefined,
+    sha256: isRegularFile ? sha256File(resolved) : sha256Buffer(params.command ?? ""),
     mode: stat ? stat.mode & 0o777 : undefined,
     matcher: params.matcher,
     command: params.command,
@@ -889,9 +1228,13 @@ export function buildEntryFromDisk(params: {
   };
 }
 
-export function removeManifestEntries(ownershipDir: string, keys: readonly string[]): void {
+function removeManifestEntriesUnlocked(
+  ownershipDir: string,
+  keys: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): void {
   if (keys.length === 0) return;
-  const recovered = recoverOwnershipJournal(ownershipDir);
+  const recovered = recoverOwnershipJournalUnlocked(ownershipDir, platform);
   if (recovered.manifestState.status !== "valid") return;
   const nextEntries = { ...recovered.manifestState.manifest.entries };
   let changed = false;
@@ -909,14 +1252,28 @@ export function removeManifestEntries(ownershipDir: string, keys: readonly strin
   }
 }
 
-export function unlinkManifestFileIfEmpty(ownershipDir: string): void {
-  const recovered = recoverOwnershipJournal(ownershipDir);
-  if (recovered.manifestState.status !== "valid") return;
-  if (Object.keys(recovered.manifestState.manifest.entries).length === 0) {
-    try {
-      unlinkSync(getManifestPath(ownershipDir));
-    } catch {
-      // Ignore if already gone.
+export function removeManifestEntries(
+  ownershipDir: string,
+  keys: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (keys.length === 0) return;
+  withOwnershipLock(ownershipDir, () => removeManifestEntriesUnlocked(ownershipDir, keys, platform));
+}
+
+export function unlinkManifestFileIfEmpty(
+  ownershipDir: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  withOwnershipLock(ownershipDir, () => {
+    const recovered = recoverOwnershipJournalUnlocked(ownershipDir, platform);
+    if (recovered.manifestState.status !== "valid") return;
+    if (Object.keys(recovered.manifestState.manifest.entries).length === 0) {
+      try {
+        unlinkSync(getManifestPath(ownershipDir));
+      } catch {
+        // Ignore if already gone.
+      }
     }
-  }
+  });
 }

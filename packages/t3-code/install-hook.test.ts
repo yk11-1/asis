@@ -193,11 +193,20 @@ test("isolates asis and plannotator T3 hooks and backups (.asis-t3.bak vs .plann
   expect(afterPlannotatorRemove.hooks.PreToolUse).toHaveLength(1);
   expect(parseT3HookCommand(afterPlannotatorRemove.hooks.PreToolUse[0].hooks[0].command)).toEqual({ executable: resolve(asisWinExec) });
 
-  // Product-scoped overlap check
-  afterPlannotatorRemove.hooks.PermissionRequest = [{ matcher: "ExitPlanMode", hooks: [{ type: "command", command: "plannotator" }] }];
+  // Product-scoped overlap check ignores parent folder names like asis-dev
+  afterPlannotatorRemove.hooks.PermissionRequest = [
+    { matcher: "ExitPlanMode", hooks: [{ type: "command", command: "/tmp/asis-dev/bin/plannotator" }] },
+  ];
   writeFileSync(file, JSON.stringify(afterPlannotatorRemove));
   expect(hasPlanHookOverlap(file, "plannotator")).toBe(true);
   expect(hasPlanHookOverlap(file, "asis")).toBe(false);
   expect(hasPlanHookOverlap(file)).toBe(true);
+
+  // Custom non-standard executable name defaults consistently to Asis backup + ASIS_DATA_DIR
+  const customExec = join(root, "bin", "custom-helper");
+  expect(configureT3Hook(file, customExec, asisData, true)).toBe(true);
+  expect(existsSync(file + ".asis-t3.bak")).toBe(true);
+  const customHooks = JSON.parse(readFileSync(file, "utf8")).hooks.PreToolUse;
+  expect(customHooks[customHooks.length - 1].hooks[0].command).toContain("ASIS_DATA_DIR=");
   expect(dataDir).toBeTruthy();
 });

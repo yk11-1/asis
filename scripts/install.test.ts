@@ -9,13 +9,16 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -93,7 +96,10 @@ describe("install.sh", () => {
     }
     expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$CLAUDE_SKILLS_DIR" asis');
     expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$AGENTS_SKILLS_DIR" asis');
-    expect(script).not.toContain("install_asis_skill apps/skills/extra/plannotator-compound");
+    // Extras are only installed under the extras_choice == "yes" gate, never by default.
+    const extrasIdx = script.indexOf('install_asis_skill apps/skills/extra/plannotator-compound "$CLAUDE_SKILLS_DIR" asis-compound');
+    expect(extrasIdx).toBeGreaterThan(0);
+    expect(script.slice(Math.max(0, extrasIdx - 160), extrasIdx)).toContain('if [ "$extras_choice" = "yes" ]');
     expect(script).not.toContain('cp -r apps/skills/* "$CLAUDE_SKILLS_DIR/"');
     expect(script).toContain("Error: git is required to install Asis's skills and slash commands.");
     expect(script).toContain("Install git, then run this installer again.");
@@ -122,7 +128,8 @@ describe("install.sh", () => {
     expect(script).toContain("ask_yes_no");
     expect(script).toContain("select_skills_checkbox");
     expect(script).toContain('PREFS_FILE="$_asis_state_dir/install-prefs"');
-    expect(script).toContain("npx skills add backnotprop/plannotator/apps/skills/extra --global < /dev/tty");
+    expect(script).not.toContain("npx skills add backnotprop/plannotator");
+    expect(script).toContain('install_asis_skill apps/skills/extra/plannotator-setup-goal "$CLAUDE_SKILLS_DIR" asis-setup-goal');
     expect(script).toContain("grep -v '^disable-model-invocation: true$'");
     expect(script).toContain("allow_implicit_invocation: true");
   });
@@ -183,9 +190,10 @@ describe("install.sh", () => {
     expect(script).not.toContain("INSTALL_VIBE");
   });
 
-  test("suggests installing extras via npx skills add", () => {
+  test("suggests installing extras via --extras without invoking upstream npx skills add", () => {
     expect(script).toContain("Optional skills (compound planning, setup-goal, visual explainer):");
-    expect(script).toContain("npx skills add backnotprop/plannotator/apps/skills/extra --global");
+    expect(script).toContain("--extras to install asis-compound, asis-setup-goal, and asis-visual-explainer");
+    expect(script).not.toContain("npx skills add backnotprop/plannotator");
   });
 
   test("no longer installs core skills to ~/.codex/skills", () => {
@@ -372,7 +380,7 @@ describe("install.sh", () => {
       script.slice(bannerGateIdx, readyIdx),
     ).toContain("commands are NOT installed");
     expect(script).toContain(
-      'if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ] && [ "$extras_present" -eq 0 ]; then',
+      'if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ]; then',
     );
     expect(script).toContain(
       'if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choice" != "none" ]; then',
@@ -1136,7 +1144,6 @@ describe("install shared behavior", () => {
 
   test("every extras install command uses global scope", () => {
     const files = [
-      "scripts/install.sh",
       "scripts/install.ps1",
       "scripts/install.cmd",
       // The repository map (with the extras install line) moved out of the
@@ -4976,6 +4983,89 @@ describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh
       "disable-model-invocation: true",
     );
   });
+
+  test("no Qwen folder: nothing Qwen-related runs or prints, even with qwen on PATH", () => {
+    const q = qwenSandbox({ qwenDir: false });
+    const r = q.run();
+    expect(r.code).toBe(0);
+    expect(q.calls()).toEqual([]);
+    expect(existsSync(q.qwenDir)).toBe(false);
+    expect(r.out).not.toContain("Qwen Code");
+    expect(r.out).not.toContain("QWEN CODE USERS");
+  });
+
+  test("a ~/.qwen the skills CLI made (skills/ only, no qwen command) is not Qwen Code: nothing written or printed", () => {
+    const q = qwenSandbox({ marker: null, qwenCli: false });
+    mkdirSync(join(q.home, ".agents", "skills", "other-skill"), { recursive: true });
+    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
+    symlinkSync(join(q.home, ".agents", "skills", "other-skill"), join(q.qwenDir, "skills", "other-skill"));
+    const r = q.run();
+    expect(r.code).toBe(0);
+    expect(readdirSync(join(q.qwenDir, "skills"))).toEqual(["other-skill"]);
+    expect(readdirSync(q.qwenDir)).toEqual(["skills"]);
+    expect(r.out).not.toContain("Qwen Code");
+    expect(r.out).not.toContain("QWEN CODE USERS");
+  });
+
+  test("a ~/.qwen with only skills/ counts once the qwen command is on PATH", () => {
+    const q = qwenSandbox({ marker: null });
+    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
+    const r = q.run();
+    expect(r.code).toBe(0);
+    expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
+    expect(r.out).toContain("  QWEN CODE USERS");
+  });
+
+  for (const marker of ["settings.json", "installation_id", "projects", "extensions"]) {
+    test(`Qwen Code's ${marker} counts as Qwen Code without the qwen command: skills installed`, () => {
+      const q = qwenSandbox({ marker: null, qwenCli: false });
+      if (marker.includes(".") || marker === "installation_id") writeFileSync(join(q.qwenDir, marker), "x\n");
+      else mkdirSync(join(q.qwenDir, marker), { recursive: true });
+      const r = q.run();
+      expect(r.code).toBe(0);
+      expect(existsSync(join(q.qwenDir, "skills", "asis-last", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(q.extension, "qwen-extension.json"))).toBe(false);
+    });
+  }
+
+  for (const version of ["0.13.0", "0.26.2-nightly.20261020", "not a version"]) {
+    test(`Qwen Code reporting "${version}" installs Asis skills`, () => {
+      const q = qwenSandbox();
+      const r = q.run([], { FAKE_QWEN_VERSION: version });
+      expect(r.code).toBe(0);
+      expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
+    });
+  }
+
+  test("--skip-skills: no qwen --version check and no Qwen skills", () => {
+    const q = qwenSandbox();
+    const r = q.run(["--skip-skills"]);
+    expect(r.code).toBe(0);
+    expect(q.calls()).toEqual([]);
+    expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
+    expect(r.out).toContain("Skills were skipped");
+  });
+
+  test("an unrecorded symlinked ~/.qwen/skills/asis-review is preserved along with what it points to", () => {
+    const q = qwenSandbox();
+    const shared = join(q.home, "elsewhere", "plannotator-review");
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(shared, "SKILL.md"), "shared copy\n");
+    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
+    symlinkSync(shared, join(q.qwenDir, "skills", "asis-review"));
+    expect(q.run().code).toBe(0);
+    expect(lstatSync(join(q.qwenDir, "skills", "asis-review")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(shared, "SKILL.md"), "utf8")).toBe("shared copy\n");
+  });
+
+  test("a hanging qwen --version stops at the time limit without blocking skill installation", () => {
+    const q = qwenSandbox();
+    const started = Date.now();
+    const r = q.run([], { FAKE_QWEN_HANG: "1", PLANNOTATOR_QWEN_EXTENSION_TIMEOUT: "1" });
+    expect(r.code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
+  }, 30_000);
 });
 
 // The Windows installers' Qwen Code steps, driven with the same fake qwen:
@@ -5647,6 +5737,393 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(existsSync(join(stateDir, "install-journal.json"))).toBe(false);
       const manifest = JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8"));
       expect(Object.keys(manifest.entries).length).toBeGreaterThanOrEqual(1);
+    });
+
+    test("--extras installs asis-compound, asis-setup-goal, and asis-visual-explainer with ownership tracking", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      for (const extra of ["plannotator-compound", "plannotator-setup-goal", "plannotator-visual-explainer"]) {
+        mkdirSync(join(skillsSourceDir, "apps", "skills", "extra", extra), { recursive: true });
+        writeFileSync(
+          join(skillsSourceDir, "apps", "skills", "extra", extra, "SKILL.md"),
+          `---\nname: ${extra}\n---\nRun \`plannotator\` command.\n`,
+        );
+      }
+
+      const { code, out } = runInstallSh(
+        sandbox,
+        ["--non-interactive", "--extras"],
+        {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        },
+      );
+      expect(code, out).toBe(0);
+      expect(out).not.toContain("npx skills add");
+      for (const asisExtra of ["asis-compound", "asis-setup-goal", "asis-visual-explainer"]) {
+        const claudeMd = join(sandbox.home, ".claude", "skills", asisExtra, "SKILL.md");
+        const agentsMd = join(sandbox.home, ".agents", "skills", asisExtra, "SKILL.md");
+        expect(existsSync(claudeMd)).toBe(true);
+        expect(existsSync(agentsMd)).toBe(true);
+        expect(readFileSync(claudeMd, "utf8")).toContain(`name: ${asisExtra}`);
+        expect(readFileSync(claudeMd, "utf8")).toContain("`asis`");
+      }
+      const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      expect(manifest.entries[`skill:${join(sandbox.home, ".claude", "skills", "asis-compound")}`]?.kind).toBe("skill");
+      expect(manifest.entries[`skill:${join(sandbox.home, ".agents", "skills", "asis-visual-explainer")}`]?.kind).toBe("skill");
+    });
+
+    test("Kiro integration creates Asis-scoped asis.json with kind 'agent' and preserves plannotator.json", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-review"), { recursive: true });
+      writeFileSync(
+        join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-review", "SKILL.md"),
+        "---\nname: plannotator-review\n---\nReview with plannotator.\n",
+      );
+      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-annotate"), { recursive: true });
+      writeFileSync(
+        join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-annotate", "SKILL.md"),
+        "---\nname: plannotator-annotate\n---\nAnnotate with plannotator.\n",
+      );
+      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "agents"), { recursive: true });
+      cpSync(
+        join(scriptsDir, "..", "apps", "kiro-cli", "agents", "plannotator.json"),
+        join(skillsSourceDir, "apps", "kiro-cli", "agents", "plannotator.json"),
+      );
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-setup-goal"), { recursive: true });
+      writeFileSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-setup-goal", "SKILL.md"), "# setup goal\n");
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-visual-explainer"), { recursive: true });
+      writeFileSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-visual-explainer", "SKILL.md"), "# visual\n");
+
+      mkdirSync(join(sandbox.home, ".kiro", "agents"), { recursive: true });
+      const upstreamAgent = join(sandbox.home, ".kiro", "agents", "plannotator.json");
+      writeFileSync(upstreamAgent, '{"name":"plannotator","custom":true}\n');
+
+      const { code, out } = runInstallSh(
+        sandbox,
+        ["--non-interactive", "--no-extras"],
+        {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        },
+      );
+      expect(code, out).toBe(0);
+      expect(readFileSync(upstreamAgent, "utf8")).toBe('{"name":"plannotator","custom":true}\n');
+
+      const asisAgentPath = join(sandbox.home, ".kiro", "agents", "asis.json");
+      const asisAgent = JSON.parse(readFileSync(asisAgentPath, "utf8"));
+      expect(asisAgent.name).toBe("asis");
+      expect(asisAgent.description).toContain("for Asis");
+      expect(asisAgent.prompt).toContain("You run Asis");
+      expect(asisAgent.prompt).toContain("Each skill runs an `asis` shell command.");
+      expect(asisAgent.toolsSettings.shell.allowedCommands).toEqual(["asis .*"]);
+      expect(asisAgent.resources).toEqual([
+        "skill://.kiro/skills/asis-*/SKILL.md",
+        "skill://~/.kiro/skills/asis-*/SKILL.md",
+      ]);
+
+      const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      const agentEntry = manifest.entries[`agent:${asisAgentPath}`];
+      expect(agentEntry?.kind).toBe("agent");
+      expect(agentEntry?.mode).toBe(0o644);
+    });
+
+    test("Codex hooks.json preserves unquoted space-bearing Plannotator paths, preserves /opt/custom/bin/asis, and aborts on corrupt manifest", () => {
+      // Case 1: unquoted space-bearing upstream Plannotator path is detected & preserved on default run.
+      {
+        const sandbox = setupInstallSandbox();
+        const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+        mkdirSync(join(sandbox.home, ".codex"), { recursive: true });
+        const hooksPath = join(sandbox.home, ".codex", "hooks.json");
+        const spacePlannotator = "/Users/Jane Doe/.local/bin/plannotator --flag";
+        const initial = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: spacePlannotator }] }] } }, null, 2) + "\n";
+        writeFileSync(hooksPath, initial);
+
+        const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        });
+        expect(res.code, res.out).toBe(0);
+        expect(res.out).toContain("Active Plannotator Codex Stop hook found");
+        expect(readFileSync(hooksPath, "utf8")).toBe(initial);
+      }
+
+      // Case 2: custom /opt/custom/bin/asis Stop hook is preserved untouched, never overwritten with ~/.local/bin/asis.
+      {
+        const sandbox = setupInstallSandbox();
+        const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+        mkdirSync(join(sandbox.home, ".codex"), { recursive: true });
+        const hooksPath = join(sandbox.home, ".codex", "hooks.json");
+        const customAsis = "/opt/custom/bin/asis";
+        const initial = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: customAsis, timeout: 60 }] }] } }, null, 2) + "\n";
+        writeFileSync(hooksPath, initial);
+
+        const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        });
+        expect(res.code, res.out).toBe(0);
+        expect(res.out).toContain("Existing custom Codex Asis hook found");
+        expect(readFileSync(hooksPath, "utf8")).toBe(initial);
+      }
+
+      // Case 3: corrupt manifest aborts without overwriting manifest or hooks.json.
+      {
+        const sandbox = setupInstallSandbox();
+        const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+        const stateDir = join(sandbox.home, ".local", "state", "asis");
+        mkdirSync(stateDir, { recursive: true });
+        mkdirSync(join(sandbox.home, ".codex"), { recursive: true });
+        const manifestPath = join(stateDir, "install-manifest.json");
+        const hooksPath = join(sandbox.home, ".codex", "hooks.json");
+        writeFileSync(manifestPath, "{corrupt json");
+        writeFileSync(hooksPath, '{"hooks":{"Stop":[]}}\n');
+
+        const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        });
+        expect(res.code).not.toBe(0);
+        expect(readFileSync(manifestPath, "utf8")).toBe("{corrupt json");
+        expect(readFileSync(hooksPath, "utf8")).toBe('{"hooks":{"Stop":[]}}\n');
+      }
+    });
+
+    test("enforces mode 755/644 parity with install-ownership.ts (including empty skill subdirs) and preserves chmod-modified targets", async () => {
+      const { snapshotSkillDirectory } = await import("../packages/server/install-ownership");
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      // Include an empty subdir inside a skill to confirm snapshot parity.
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-review", "empty-sub"), { recursive: true });
+
+      const first = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(first.code, first.out).toBe(0);
+
+      const binPath = join(sandbox.home, ".local", "bin", "asis");
+      const skillDir = join(sandbox.home, ".claude", "skills", "asis-review");
+      expect(statSync(binPath).mode & 0o777).toBe(0o755);
+      expect(statSync(skillDir).mode & 0o777).toBe(0o755);
+      expect(existsSync(join(skillDir, "empty-sub"))).toBe(true);
+
+      const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      expect(manifest.entries[`binary:${binPath}`].mode).toBe(0o755);
+      const tsSnap = snapshotSkillDirectory(skillDir);
+      expect(manifest.entries[`skill:${skillDir}`].sha256).toBe(tsSnap.sha256);
+      expect(manifest.entries[`skill:${skillDir}`].dirEntries).toEqual(tsSnap.dirEntries);
+
+      // Re-run cleanly succeeds when nothing drifted.
+      const second = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(second.code, second.out).toBe(0);
+
+      // User chmods binary to 0o750 -> re-install preserves modified permissions.
+      chmodSync(binPath, 0o750);
+      const third = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(third.code).not.toBe(0);
+      expect(third.out).toContain("Preserving user-modified permissions");
+      expect(statSync(binPath).mode & 0o777).toBe(0o750);
+    });
+
+    function createCleanToolPath(sandbox: { home: string; stub: string }, opts: { includePython: boolean }): string {
+      const cleanBin = join(sandbox.home, opts.includePython ? "bin-python-only" : "bin-minimal");
+      mkdirSync(cleanBin, { recursive: true });
+      for (const name of readdirSync(sandbox.stub)) {
+        if (name === "node") continue;
+        symlinkSync(join(sandbox.stub, name), join(cleanBin, name));
+      }
+      const sysTools = [
+        "bash", "sh", "uname", "mkdir", "cat", "sed", "grep", "egrep", "find",
+        "cp", "mv", "rm", "chmod", "stat", "sha256sum", "shasum", "mktemp",
+        "date", "dirname", "basename", "tr", "awk", "cut", "head", "tail",
+        "sort", "ls", "printf", "readlink", "wc", "sleep", "kill", "env",
+        ...(opts.includePython ? ["python3"] : []),
+      ];
+      for (const tool of sysTools) {
+        const found = Bun.which(tool);
+        if (found && !existsSync(join(cleanBin, tool))) {
+          symlinkSync(found, join(cleanBin, tool));
+        }
+      }
+      return cleanBin;
+    }
+
+    test("fails closed when neither node nor python3 is available and target or manifest exists", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      const minimalPath = createCleanToolPath(sandbox, { includePython: false });
+      const binPath = join(sandbox.home, ".local", "bin", "asis");
+      mkdirSync(join(sandbox.home, ".local", "bin"), { recursive: true });
+      writeFileSync(binPath, "#!/bin/sh\necho user-binary\n", { mode: 0o755 });
+
+      const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+        PATH: minimalPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(res.code).not.toBe(0);
+      expect(res.out).toContain("without node or python3");
+      expect(readFileSync(binPath, "utf8")).toBe("#!/bin/sh\necho user-binary\n");
+    });
+
+    test.skipIf(!Bun.which("python3"))("Python-only fallback matches TS snapshot (subdirs/modes), recovers op='remove' & untouched journal", async () => {
+      const { snapshotSkillDirectory } = await import("../packages/server/install-ownership");
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir, binContent, binSha } = setupCoexistenceArtifacts(sandbox);
+      const pythonPath = createCleanToolPath(sandbox, { includePython: true });
+      mkdirSync(join(skillsSourceDir, "apps", "skills", "claude", "plannotator-review", "empty-sub"), { recursive: true });
+
+      const first = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        PATH: pythonPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(first.code, first.out).toBe(0);
+
+      const skillDir = join(sandbox.home, ".claude", "skills", "asis-review");
+      const stateDir = join(sandbox.home, ".local", "state", "asis");
+      const manifest = JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8"));
+      expect(manifest.entries[`skill:${skillDir}`].sha256).toBe(snapshotSkillDirectory(skillDir).sha256);
+
+      // Seed an interrupted op: "remove" for a created broken symlink that was NOT deleted yet -> journal cleaned as untouched!
+      const brokenLink = join(sandbox.home, "dangling-target");
+      symlinkSync(join(sandbox.home, "missing-dest"), brokenLink);
+      const now = new Date().toISOString();
+      const journalPath = join(stateDir, "install-journal.json");
+      writeFileSync(
+        journalPath,
+        JSON.stringify({
+          version: 1,
+          id: "py-remove-pending",
+          op: "remove",
+          entryKey: `hook-file:${brokenLink}`,
+          targetPath: brokenLink,
+          canonicalPath: brokenLink,
+          kind: "hook-file",
+          origin: "created",
+          preState: { existed: true, sha256: "a".repeat(64), mode: 0o644 },
+          plannedEntry: {
+            key: `hook-file:${brokenLink}`,
+            product: "asis",
+            kind: "hook-file",
+            path: brokenLink,
+            canonicalPath: brokenLink,
+            origin: "created",
+            sha256: "a".repeat(64),
+            mode: 0o644,
+          },
+          createdAt: now,
+        }),
+      );
+      // Since brokenLink is a symlink (existed on lstat), op=remove for created target did NOT finish; journal should NOT falsely mark removed.
+      const interrupted = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+        PATH: pythonPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(interrupted.code).not.toBe(0);
+      expect(existsSync(journalPath)).toBe(true);
+
+      // Once brokenLink is actually removed from disk, Python recovery finishes removing entry from manifest!
+      rmSync(brokenLink);
+      const recovered = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills"], {
+        PATH: pythonPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(recovered.code, recovered.out).toBe(0);
+      expect(existsSync(journalPath)).toBe(false);
+      expect(readFileSync(join(sandbox.home, ".local", "bin", "asis"), "utf8")).toBe(binContent);
+      expect(JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8")).entries[`binary:${join(sandbox.home, ".local", "bin", "asis")}`].sha256).toBe(binSha);
+    });
+
+    test("ASIS_DATA_DIR takes precedence over PLANNOTATOR_DATA_DIR for config and --with-t3 backup tracking", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      // Write an executable artifact binary that writes settings & backup cleanly on `t3-hook install`.
+      const t3BinScript = [
+        "#!/bin/sh",
+        'if [ "$1" = "t3-hook" ] && [ "$2" = "install" ]; then',
+        '  shift 2; settings=""',
+        '  while [ $# -gt 0 ]; do',
+        '    case "$1" in --settings) settings="$2"; shift 2;; *) shift 2;; esac',
+        '  done',
+        '  mkdir -p "$(dirname "$settings")"',
+        '  printf "{\\"existing\\":true}\\n" > "${settings}.asis-t3.bak"',
+        '  printf "{\\"dataDir\\":\\"%s\\"}\\n" "$ASIS_DATA_DIR" > "$settings"',
+        '  exit 0',
+        'fi',
+        "exit 0",
+        "",
+      ].join("\n");
+      const binOut = join(artifactsDir, `asis-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch}`);
+      writeFileSync(binOut, t3BinScript, { mode: 0o755 });
+      writeFileSync(
+        `${binOut}.sha256`,
+        `${createHash("sha256").update(t3BinScript).digest("hex")}  asis-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch}\n`,
+      );
+
+      const upstreamData = join(sandbox.home, ".plannotator");
+      const asisData = join(sandbox.home, "asis-data-dir");
+      mkdirSync(upstreamData, { recursive: true });
+      mkdirSync(asisData, { recursive: true });
+      mkdirSync(join(sandbox.home, ".claude"), { recursive: true });
+      writeFileSync(join(sandbox.home, ".claude", "settings.json"), '{"existing":true}\n');
+
+      const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills", "--with-t3"], {
+        PLANNOTATOR_DATA_DIR: upstreamData,
+        ASIS_DATA_DIR: asisData,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(res.code, res.out).toBe(0);
+      const settingsJson = JSON.parse(readFileSync(join(sandbox.home, ".claude", "settings.json"), "utf8"));
+      expect(settingsJson.dataDir).toBe(asisData);
+      const backupPath = join(sandbox.home, ".claude", "settings.json.asis-t3.bak");
+      expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+      const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      expect(manifest.entries[`backup:${backupPath}`]?.kind).toBe("backup");
+      expect(manifest.entries[`backup:${backupPath}`]?.mode).toBe(0o600);
+    });
+
+    test("concurrent install.sh runs serialize via install.lock without corrupting manifest", async () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir, binSha } = setupCoexistenceArtifacts(sandbox);
+      const env = {
+        HOME: sandbox.home,
+        TMPDIR: join(sandbox.home, "tmp"),
+        PATH: `${sandbox.stub}:/usr/bin:/bin`,
+        PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL: "1",
+        PLANNOTATOR_INSTALL_NOTIFY: "0",
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      };
+      const spawnRun = () =>
+        Bun.spawn(["bash", join(scriptsDir, "install.sh"), "--non-interactive", "--no-extras"], {
+          env,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+
+      const p1 = spawnRun();
+      const p2 = spawnRun();
+      const [c1, c2] = await Promise.all([p1.exited, p2.exited]);
+      expect(c1).toBe(0);
+      expect(c2).toBe(0);
+      const stateDir = join(sandbox.home, ".local", "state", "asis");
+      expect(existsSync(join(stateDir, "install.lock"))).toBe(false);
+      expect(existsSync(join(stateDir, "install-journal.json"))).toBe(false);
+      const manifest = JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8"));
+      const binPath = join(sandbox.home, ".local", "bin", "asis");
+      expect(manifest.entries[`binary:${binPath}`]?.sha256).toBe(binSha);
     });
   },
 );

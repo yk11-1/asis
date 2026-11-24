@@ -1,4 +1,4 @@
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, win32 } from "node:path";
 import { simpleShellCommandWords } from "./plannotator-tool";
 
 /** `<settings.json><suffix>`: the copy `t3-hook install` keeps of settings before its first change; uninstall removes it. */
@@ -7,21 +7,34 @@ export const ASIS_T3_SETTINGS_BACKUP_SUFFIX = ".asis-t3.bak";
 
 export type T3HookProduct = "asis" | "plannotator";
 
+function isAbsoluteAnyPlatform(value: string): boolean {
+  return isAbsolute(value) || win32.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value);
+}
+
+function normalizedBasename(executable: string): string {
+  const slash = Math.max(executable.lastIndexOf("/"), executable.lastIndexOf("\\"));
+  return (slash >= 0 ? executable.slice(slash + 1) : basename(executable)).toLowerCase();
+}
+
 export function t3HookProduct(executable: string): T3HookProduct | undefined {
   const trimmed = executable.trim();
-  if (trimmed === "asis" || trimmed === "asis.exe") return "asis";
-  if (trimmed === "plannotator" || trimmed === "plannotator.exe") return "plannotator";
-  if (!isAbsolute(trimmed)) return undefined;
-  const name = basename(trimmed).toLowerCase();
+  const lower = trimmed.toLowerCase();
+  if (lower === "asis" || lower === "asis.exe") return "asis";
+  if (lower === "plannotator" || lower === "plannotator.exe") return "plannotator";
+  if (!isAbsoluteAnyPlatform(trimmed)) return undefined;
+  const name = normalizedBasename(trimmed);
   if (name === "asis" || name === "asis.exe") return "asis";
   if (name === "plannotator" || name === "plannotator.exe") return "plannotator";
   return undefined;
 }
 
-export function t3SettingsBackupSuffix(executable: string): string {
-  return t3HookProduct(executable) === "asis"
-    ? ASIS_T3_SETTINGS_BACKUP_SUFFIX
-    : T3_SETTINGS_BACKUP_SUFFIX;
+export function resolveT3HookProduct(executable: string, fallback: T3HookProduct = "asis"): T3HookProduct {
+  return t3HookProduct(executable) ?? fallback;
+}
+
+export function t3SettingsBackupSuffix(target: T3HookProduct | string = "plannotator"): string {
+  const product = target === "asis" || target === "plannotator" ? target : resolveT3HookProduct(target, "asis");
+  return product === "asis" ? ASIS_T3_SETTINGS_BACKUP_SUFFIX : T3_SETTINGS_BACKUP_SUFFIX;
 }
 
 export function quoteHookWord(value: string): string {
@@ -47,8 +60,9 @@ const T3_HOOK_GATE_OPEN = `case "$CLAUDE_CODE_ENTRYPOINT" in ${T3_ENTRYPOINT_PAT
 const T3_HOOK_GATE_OPEN_SDK_ONLY = 'case "$CLAUDE_CODE_ENTRYPOINT" in sdk*) ';
 const T3_HOOK_GATE_CLOSE = ";; esac";
 
-export function t3HookCommand(executable: string, dataDir: string): string {
-  const envVar = t3HookProduct(executable) === "asis" ? "ASIS_DATA_DIR" : "PLANNOTATOR_DATA_DIR";
+export function t3HookCommand(executable: string, dataDir: string, product?: T3HookProduct): string {
+  const resolvedProduct = product ?? resolveT3HookProduct(executable, "asis");
+  const envVar = resolvedProduct === "asis" ? "ASIS_DATA_DIR" : "PLANNOTATOR_DATA_DIR";
   return `${T3_HOOK_GATE_OPEN}${envVar}=${quoteHookWord(dataDir)} ${quoteHookWord(executable)} t3-hook${T3_HOOK_GATE_CLOSE}`;
 }
 
@@ -58,22 +72,12 @@ export function isAgentSdkEntrypoint(value: string | undefined): boolean {
     && T3_ENTRYPOINT_PATTERNS.some((pattern) => pattern.endsWith("*") ? value.startsWith(pattern.slice(0, -1)) : value === pattern);
 }
 
-const T3_HOOK_EXECUTABLES = new Set(["asis", "plannotator"]);
-const T3_HOOK_BINARY_NAMES = new Set(["asis", "asis.exe", "plannotator", "plannotator.exe"]);
-
-/** Whether `executable` names an `asis` or `plannotator` hook binary (bare or absolute path). */
-function isSupportedT3HookExecutable(executable: string): boolean {
-  if (T3_HOOK_EXECUTABLES.has(executable)) return true;
-  if (!isAbsolute(executable)) return false;
-  return T3_HOOK_BINARY_NAMES.has(basename(executable).toLowerCase());
-}
-
 /**
  * The executable a T3 hook command runs, or undefined when the command is not
  * one. Accepts the gated form `t3HookCommand` writes, the SDK-only gate and
  * the ungated form earlier builds of this integration wrote, so reinstall and
  * uninstall clean up any of them. Supports both `asis` and `plannotator`
- * binaries and `ASIS_DATA_DIR=` / `PLANNOTATOR_DATA_DIR=` prefixes.
+ * binaries (case-insensitive) and `ASIS_DATA_DIR=` / `PLANNOTATOR_DATA_DIR=` prefixes.
  */
 export function parseT3HookCommand(command: string): { executable: string } | undefined {
   let inner = command.trim();
@@ -84,5 +88,5 @@ export function parseT3HookCommand(command: string): { executable: string } | un
   if (words[0]?.startsWith("ASIS_DATA_DIR=") || words[0]?.startsWith("PLANNOTATOR_DATA_DIR=")) words.shift();
   if (words.length !== 2 || words[1] !== "t3-hook") return;
   const executable = words[0]!;
-  if (isSupportedT3HookExecutable(executable)) return { executable };
+  if (t3HookProduct(executable) !== undefined) return { executable };
 }

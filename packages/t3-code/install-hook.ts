@@ -3,11 +3,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { dirname, resolve } from "node:path";
 import {
   parseT3HookCommand,
+  resolveT3HookProduct,
   t3HookCommand,
   t3HookProduct,
   t3SettingsBackupSuffix,
   type T3HookProduct,
 } from "@plannotator/shared/t3-hook-command";
+import { simpleShellCommandWords } from "@plannotator/shared/plannotator-tool";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -32,8 +34,8 @@ function ownedHook(value: unknown, product: T3HookProduct): boolean {
 }
 
 export function configureT3Hook(file: string, executable: string, dataDir: string, enabled: boolean): boolean {
-  const product = t3HookProduct(executable) ?? "asis";
-  const backupSuffix = t3SettingsBackupSuffix(executable);
+  const product = resolveT3HookProduct(executable, "asis");
+  const backupSuffix = t3SettingsBackupSuffix(product);
   const { settings, original, mode } = readSettings(file);
   const hooks = settings.hooks === undefined ? {} : record(settings.hooks);
   if (!hooks) throw new Error("Claude hooks must be an object; existing settings were preserved.");
@@ -52,7 +54,7 @@ export function configureT3Hook(file: string, executable: string, dataDir: strin
     if (retained.length || hasCustomFields) nextEntries.push({ ...entry, hooks: retained });
   }
   if (!enabled && !removed) return false;
-  if (enabled) nextEntries.push({ matcher: "Bash", hooks: [{ type: "command", command: t3HookCommand(resolve(executable), resolve(dataDir)), timeout: 10 }] });
+  if (enabled) nextEntries.push({ matcher: "Bash", hooks: [{ type: "command", command: t3HookCommand(resolve(executable), resolve(dataDir), product), timeout: 10 }] });
   if (nextEntries.length) hooks.PreToolUse = nextEntries;
   else delete hooks.PreToolUse;
   if (Object.keys(hooks).length) settings.hooks = hooks;
@@ -74,15 +76,29 @@ export function configureT3Hook(file: string, executable: string, dataDir: strin
   return true;
 }
 
+function commandMatchesProduct(command: string, product?: T3HookProduct): boolean {
+  const words = simpleShellCommandWords(command.trim());
+  const firstWord = words?.find((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+  if (firstWord) {
+    const detected = t3HookProduct(firstWord);
+    if (detected) return product === undefined || detected === product;
+    const base = firstWord.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    if (base === "asis" || base === "asis.exe") return product === undefined || product === "asis";
+    if (base === "plannotator" || base === "plannotator.exe") return product === undefined || product === "plannotator";
+    return false;
+  }
+  const pattern = product === "asis"
+    ? /(?:^|[\\/\s"'])(?:asis|ASIS)(?:\.exe)?(?=$|[\s"';&|])/i
+    : product === "plannotator"
+      ? /(?:^|[\\/\s"'])(?:plannotator|PLANNOTATOR)(?:\.exe)?(?=$|[\s"';&|])/i
+      : /(?:^|[\\/\s"'])(?:asis|plannotator)(?:\.exe)?(?=$|[\s"';&|])/i;
+  return pattern.test(command);
+}
+
 export function hasPlanHookOverlap(file: string, product?: T3HookProduct): boolean {
   const { settings } = readSettings(file);
   const hooks = record(settings.hooks);
   if (!hooks) return false;
-  const pattern = product === "asis"
-    ? /\basis(?:\.exe)?\b/
-    : product === "plannotator"
-      ? /\bplannotator(?:\.exe)?\b/
-      : /\b(?:asis|plannotator)(?:\.exe)?\b/;
   for (const [event, matcher] of [["PermissionRequest", "ExitPlanMode"], ["PreToolUse", "EnterPlanMode"]]) {
     const entries = hooks[event!];
     if (!Array.isArray(entries)) continue;
@@ -91,7 +107,7 @@ export function hasPlanHookOverlap(file: string, product?: T3HookProduct): boole
       if (entry?.matcher !== matcher || !Array.isArray(entry.hooks)) continue;
       if (entry.hooks.some((value) => {
         const hook = record(value);
-        return hook?.type === "command" && typeof hook.command === "string" && pattern.test(hook.command);
+        return hook?.type === "command" && typeof hook.command === "string" && commandMatchesProduct(hook.command, product);
       })) return true;
     }
   }

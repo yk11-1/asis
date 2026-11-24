@@ -966,6 +966,61 @@ describe("default uninstall", () => {
     expect(readFileSync(configPath, "utf8")).toBe(contents);
   });
 
+  test("removes @asis/opencode from JSONC while preserving comments, @plannotator/opencode, and unrelated plugins", async () => {
+    const fixture = createFixture();
+    const configPath = join(fixture.homeDir, ".config", "opencode", "opencode.jsonc");
+    const contents = [
+      "{",
+      "  // custom JSONC",
+      '  "plugin": [',
+      '    "@plannotator/opencode",',
+      '    "@asis/opencode", // managed',
+      "    // keep this plugin because it configures the user's workflow",
+      '    "keep-plugin",',
+      '    ["@asis/opencode@0.25.1", { "enabled": true }],',
+      "  ],",
+      '  "theme": "keep",',
+      "}",
+      "",
+    ].join("\n");
+    writeText(configPath, contents);
+
+    const result = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    const updated = readFileSync(configPath, "utf8");
+    expect(updated).toContain("// custom JSONC");
+    expect(updated).toContain("// keep this plugin because it configures the user's workflow");
+    expect(updated).toContain('"@plannotator/opencode"');
+    expect(updated).toContain('"keep-plugin"');
+    expect(updated).toContain('"theme": "keep"');
+    expect(updated).not.toContain("@asis/opencode");
+    expect(result.errors).toEqual([]);
+  });
+
+  test("keeps the binary until malformed OpenCode config with @asis/opencode is cleaned manually", async () => {
+    const fixture = createFixture();
+    const binary = join(fixture.homeDir, ".local", "bin", "asis");
+    writeOwnedBinary(fixture, binary);
+    const configPath = join(fixture.homeDir, ".config", "opencode", "opencode.jsonc");
+    const contents = '{ "plugin": ["@asis/opencode", } broken';
+    writeText(configPath, contents);
+
+    const result = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    expect(readFileSync(configPath, "utf8")).toBe(contents);
+    expect(existsSync(binary)).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain(
+      `Preserved ${configPath}: it is not valid JSON or JSONC, so @asis/opencode plugin entries cannot be classified safely.`,
+    );
+    expect(result.errors[0]).toContain("Then rerun `asis uninstall`.");
+
+    writeJson(configPath, { plugin: ["keep-plugin"] });
+    const retry = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+    expect(retry.ok).toBe(true);
+    expect(existsSync(binary)).toBe(false);
+  });
+
   test("preserves a custom Gemini hook sharing the managed matcher", async () => {
     const fixture = createFixture();
     const settingsPath = join(
@@ -1153,7 +1208,7 @@ describe("default uninstall", () => {
     const codexConfig = join(fixture.homeDir, ".codex", "config.toml");
 
     writeText(upstreamBinary, "#!/bin/sh\necho plannotator\n");
-    writeText(asisBinary, "#!/bin/sh\necho asis\n");
+    writeOwnedBinary(fixture, asisBinary, "#!/bin/sh\necho asis\n");
     const hooksContent = `${JSON.stringify({
       hooks: {
         Stop: [
@@ -1190,6 +1245,77 @@ describe("default uninstall", () => {
     expect(existsSync(codexConfig)).toBe(true);
     expect(readFileSync(codexConfig, "utf8")).toBe(configContent);
     expect(existsSync(asisBinary)).toBe(false);
+  });
+
+  test("reverse-order coexistence uninstall: upstream removal before asis, and asis --purge before upstream", async () => {
+    const setupCoexisting = () => {
+      const fixture = createFixture();
+      const upstreamBin = join(fixture.homeDir, ".local", "bin", "plannotator");
+      const asisBin = join(fixture.homeDir, ".local", "bin", "asis");
+      const upstreamSkill = join(fixture.homeDir, ".claude", "skills", "plannotator-review", "SKILL.md");
+      const asisSkill = join(fixture.homeDir, ".claude", "skills", "asis-review");
+      const codexHooks = join(fixture.homeDir, ".codex", "hooks.json");
+      const codexConfig = join(fixture.homeDir, ".codex", "config.toml");
+      const upstreamDataDir = join(fixture.homeDir, ".plannotator");
+
+      writeText(upstreamBin, "#!/bin/sh\necho plannotator\n");
+      writeOwnedBinary(fixture, asisBin, "#!/bin/sh\necho asis\n");
+      writeText(upstreamSkill, "# upstream review\n");
+      writeOwnedSkill(fixture, asisSkill, "# asis review\n");
+      writeText(join(upstreamDataDir, "history", "plan.md"), "# upstream plan\n");
+      writeJson(codexHooks, {
+        hooks: {
+          Stop: [
+            { hooks: [{ type: "command", command: upstreamBin, timeout: 345600 }] },
+            { hooks: [{ type: "command", command: asisBin, timeout: 345600 }] },
+          ],
+        },
+      });
+      recordAsisEntry(fixture, codexHooks, "shared-config", `codex-hooks:${codexHooks}`, { origin: "shared", command: asisBin });
+      writeText(codexConfig, "[features]\nhooks = true\n# Managed by asis\n");
+      recordAsisEntry(fixture, codexConfig, "shared-config", `codex-config:${codexConfig}`, { origin: "shared" });
+
+      const env: UninstallEnvironment = { ...fixture.environment, execPath: asisBin, dataDir: upstreamDataDir };
+      return { fixture, env, upstreamBin, asisBin, upstreamSkill, asisSkill, codexHooks, codexConfig, upstreamDataDir };
+    };
+
+    // Order A: asis uninstall --purge runs FIRST -> upstream artifacts remain 100% intact.
+    {
+      const s = setupCoexisting();
+      const res = await runPlannotatorUninstall({ purge: true, dryRun: false }, s.env);
+      expect(res.ok).toBe(true);
+      expect(existsSync(s.asisBin)).toBe(false);
+      expect(existsSync(s.asisSkill)).toBe(false);
+      expect(existsSync(s.upstreamBin)).toBe(true);
+      expect(existsSync(s.upstreamSkill)).toBe(true);
+      expect(existsSync(join(s.upstreamDataDir, "history", "plan.md"))).toBe(true);
+      const hooksAfterAsis = JSON.parse(readFileSync(s.codexHooks, "utf8"));
+      expect(hooksAfterAsis.hooks.Stop).toEqual([
+        { hooks: [{ type: "command", command: s.upstreamBin, timeout: 345600 }] },
+      ]);
+    }
+
+    // Order B: upstream removal runs FIRST -> asis uninstall --purge afterward still cleans all remaining Asis artifacts.
+    {
+      const s = setupCoexisting();
+      rmSync(s.upstreamBin, { force: true });
+      rmSync(dirname(s.upstreamSkill), { recursive: true, force: true });
+      rmSync(s.upstreamDataDir, { recursive: true, force: true });
+      const parsed = JSON.parse(readFileSync(s.codexHooks, "utf8"));
+      parsed.hooks.Stop = parsed.hooks.Stop.filter(
+        (entry: { hooks: Array<{ command: string }> }) => entry.hooks[0].command !== s.upstreamBin,
+      );
+      writeJson(s.codexHooks, parsed);
+
+      const res = await runPlannotatorUninstall({ purge: true, dryRun: false }, s.env);
+      expect(res.ok).toBe(true);
+      expect(existsSync(s.asisBin)).toBe(false);
+      expect(existsSync(s.asisSkill)).toBe(false);
+      expect(existsSync(s.codexHooks)).toBe(true);
+      const hooksAfterBoth = JSON.parse(readFileSync(s.codexHooks, "utf8"));
+      expect(hooksAfterBoth.hooks?.Stop ?? []).toEqual([]);
+      expect(existsSync(join(getOwnershipDir(s.fixture), "install-manifest.json"))).toBe(false);
+    }
   });
 
   test("requires manual repair for unrelated malformed Gemini settings", async () => {
@@ -1384,13 +1510,132 @@ describe("default uninstall", () => {
     expect(lstatSync(symlinkSkill).isSymbolicLink()).toBe(true);
     expect(existsSync(unrecordedCmd)).toBe(true);
 
-    // Corrupt manifest preserves everything ambiguous too
+    // Corrupt manifest preserves everything ambiguous too (binary, skills, commands, backups, plugins)
     const validOwnedSkill = join(fixture.homeDir, ".agents", "skills", "asis-review");
+    const unrecordedBackup = join(fixture.homeDir, ".claude", "settings.json.asis-t3.bak");
+    const validOwnedBackup = join(fixture.homeDir, ".claude", "custom-backup.asis-t3.bak");
     writeOwnedSkill(fixture, validOwnedSkill);
+    writeText(unrecordedBackup, "user-backup");
+    writeText(validOwnedBackup, "owned-backup");
+    recordAsisEntry(fixture, validOwnedBackup, "backup");
     writeText(getManifestPath(ownershipDir), "{corrupt-json");
     const corruptResult = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
     expect(corruptResult.ok).toBe(true);
+    expect(existsSync(editedBin)).toBe(true);
     expect(existsSync(validOwnedSkill)).toBe(true);
+    expect(existsSync(unrecordedBackup)).toBe(true);
+    expect(existsSync(validOwnedBackup)).toBe(true);
+
+    // Missing manifest also strictly preserves unrecorded asis binary, skills, commands, backups, Kiro agent, Amp plugin
+    rmSync(getManifestPath(ownershipDir), { force: true });
+    const kiroAgent = join(fixture.homeDir, ".kiro", "agents", "asis.json");
+    writeJson(kiroAgent, {
+      name: "asis",
+      description: "Kiro custom agent wiring for Asis",
+      prompt: "Each skill runs an `asis` shell command",
+    });
+    const missingResult = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+    expect(missingResult.ok).toBe(true);
+    expect(existsSync(editedBin)).toBe(true);
+    expect(existsSync(validOwnedSkill)).toBe(true);
+    expect(existsSync(unrecordedBackup)).toBe(true);
+    expect(existsSync(unrecordedCmd)).toBe(true);
+    expect(existsSync(kiroAgent)).toBe(true);
+  });
+
+  test("preserves mode-drifted targets, scopes recorded hooks by file/event/suffix, guards custom shared PLANNOTATOR_DATA_DIR, and matches dry-run across Codex/Gemini/Vibe", async () => {
+    const fixture = createFixture();
+    const ownershipDir = getOwnershipDir(fixture);
+
+    // 1. Permission drift (chmod) preserves owned binary with identical dry-run & real output
+    const chmodBin = join(fixture.homeDir, ".local", "bin", "asis");
+    writeOwnedBinary(fixture, chmodBin, "#!/bin/sh\necho asis\n");
+    chmodSync(chmodBin, 0o600);
+
+    // 2. Empty subdirectory inside owned skill preserves skill
+    const skillWithEmptySubdir = join(fixture.homeDir, ".claude", "skills", "asis-review");
+    writeOwnedSkill(fixture, skillWithEmptySubdir);
+    mkdirSync(join(skillWithEmptySubdir, "extra-empty-dir"));
+
+    // 3. Codex Stop recorded command does NOT authorize matching Claude EnterPlanMode (improve-context)
+    const codexHooks = join(fixture.homeDir, ".codex", "hooks.json");
+    const claudeSettings = join(fixture.homeDir, ".claude", "settings.json");
+    const relocatedBin = join(fixture.root, "custom dir", "asis");
+    writeJson(codexHooks, {
+      hooks: {
+        Other: [],
+        Stop: [{ hooks: [{ type: "command", command: relocatedBin }] }],
+      },
+    });
+    recordAsisEntry(fixture, codexHooks, "shared-config", `codex-hooks:${codexHooks}`, {
+      origin: "shared",
+      command: relocatedBin,
+    });
+    const codexConfig = join(fixture.homeDir, ".codex", "config.toml");
+    writeText(codexConfig, "[features]\nhooks = true\n# Managed by asis\n");
+    recordAsisEntry(fixture, codexConfig, "hook-file", `codex-config:${codexConfig}`, { origin: "created" });
+
+    // Relocated command without event/file registration in claude settings still blocks as remaining reference (EnterPlanMode uses improve-context!)
+    writeJson(claudeSettings, {
+      hooks: {
+        PreToolUse: [{ matcher: "EnterPlanMode", hooks: [{ type: "command", command: relocatedBin }] }],
+      },
+    });
+
+    // 4. Gemini settings created by installer, but user ran chmod -> preserved without falling back to writeJson
+    const geminiSettings = join(fixture.homeDir, ".gemini", "settings.json");
+    writeJson(geminiSettings, {
+      hooks: { BeforeTool: [{ matcher: "exit_plan_mode", hooks: [{ type: "command", command: "asis", timeout: 345600 }] }] },
+      experimental: { plan: true },
+    });
+    recordAsisEntry(fixture, geminiSettings, "hook-file", `gemini-settings:${geminiSettings}`, {
+      origin: "created",
+      command: "asis",
+    });
+    chmodSync(geminiSettings, 0o600);
+
+    // 5. Vibe hooks.toml created solely by Asis, but chmod drifted -> preserved identically in dry-run and real
+    const vibeHooks = join(fixture.homeDir, ".vibe", "hooks.toml");
+    writeText(vibeHooks, '# >>> asis-managed-vibe-hooks\n[[hooks]]\ncommand = "asis"\n# <<< asis-managed-vibe-hooks\n');
+    recordAsisEntry(fixture, vibeHooks, "hook-file", `vibe-hooks:${vibeHooks}`, {
+      origin: "created",
+      command: "asis",
+    });
+    chmodSync(vibeHooks, 0o600);
+
+    const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
+    const real = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    expect(dry.ok).toBe(false);
+    expect(real.ok).toBe(false);
+    expect(dry.planned).toEqual(real.removed);
+    expect(dry.preserved).toEqual(real.preserved);
+    expect(existsSync(chmodBin)).toBe(true);
+    expect(existsSync(skillWithEmptySubdir)).toBe(true);
+    expect(existsSync(geminiSettings)).toBe(true);
+    expect(readFileSync(geminiSettings, "utf8")).toContain("exit_plan_mode");
+    expect(existsSync(vibeHooks)).toBe(true);
+    expect(readFileSync(vibeHooks, "utf8")).toContain("asis-managed-vibe-hooks");
+    expect(existsSync(codexConfig)).toBe(false);
+    expect(readFileSync(claudeSettings, "utf8")).toContain("EnterPlanMode");
+
+    // 6. Custom-named shared PLANNOTATOR_DATA_DIR is protected against --purge when plannotator is on PATH
+    const sharedFixture = createFixture();
+    const sharedCustomDir = join(sharedFixture.root, "custom-shared-store");
+    writeText(join(sharedCustomDir, "plans", "upstream.md"), "# keep\n");
+    const purgeResult = await runPlannotatorUninstall(
+      { purge: true, dryRun: false },
+      {
+        ...sharedFixture.environment,
+        dataDir: sharedCustomDir,
+        env: { PLANNOTATOR_DATA_DIR: sharedCustomDir },
+        which: (cmd) => (cmd === "plannotator" ? "/usr/local/bin/plannotator" : null),
+      },
+    );
+    expect(purgeResult.ok).toBe(true);
+    expect(existsSync(join(sharedCustomDir, "plans", "upstream.md"))).toBe(true);
+    expect(purgeResult.preserved.some((p) => p.includes(sharedCustomDir))).toBe(true);
+    expect(ownershipDir).toBeTruthy();
   });
 
   test("recovers interrupted ownership journal before running uninstall", async () => {
@@ -2634,7 +2879,7 @@ describe("hooks that still run Asis keep the CLI", () => {
 
     const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, environment);
     expect(dry.ok).toBe(true);
-    expect(dry.planned).toContain(`managed Codex Stop hook in ${file}`);
+    expect(dry.planned).toContain(file);
 
     const result = await runPlannotatorUninstall({ purge: false, dryRun: false }, environment);
     expect(result.ok).toBe(true);
@@ -2973,5 +3218,23 @@ describe("Qwen Code", () => {
     expect(result.ok).toBe(true);
     expect(existsSync(join(qwenDir, "skills", "asis-last"))).toBe(false);
     expect(existsSync(join(qwenDir, "extensions", "plannotator", "qwen-extension.json"))).toBe(true);
+  });
+
+  test("removes the leftover qwen-code staging folder in a dedicated Asis data directory while keeping config.json", async () => {
+    const fixture = createFixture();
+    const asisDataDir = join(fixture.homeDir, ".asis");
+    const qwenDir = join(fixture.homeDir, ".qwen");
+    writeQwenInstall(fixture, qwenDir);
+    writeJson(join(asisDataDir, "qwen-code", "extension", "qwen-extension.json"), { name: "asis", version: "1.0.0" });
+    writeText(join(asisDataDir, "config.json"), '{"theme":"dark"}\n');
+
+    const result = await runPlannotatorUninstall(
+      { purge: false, dryRun: false },
+      { ...fixture.environment, dataDir: asisDataDir },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(existsSync(join(asisDataDir, "qwen-code"))).toBe(false);
+    expect(existsSync(join(asisDataDir, "config.json"))).toBe(true);
   });
 });

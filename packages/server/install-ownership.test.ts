@@ -8,15 +8,18 @@ import {
   canonicalizePath,
   executeWithJournal,
   getJournalPath,
+  getLockPath,
   getManifestPath,
   inspectJournalRecovery,
   readManifest,
   recoverOwnershipJournal,
   resolveAsisOwnershipDir,
+  revertOwnedTarget,
   sha256Buffer,
   snapshotSkillDirectory,
   verifyTargetForInstall,
   verifyTargetForUninstall,
+  withOwnershipLock,
   writeAtomicFile,
   type OwnershipJournalRecord,
 } from "./install-ownership";
@@ -273,5 +276,161 @@ describe("Asis install ownership manifest and journal", () => {
     expect(verifyTargetForUninstall(recordedTarget, `binary:${recordedTarget}`, "binary", corruptState).decision).toBe("preserve");
     // Corrupt manifest content remains untouched on disk
     expect(readFileSync(recordedTarget, "utf8")).toContain("edited-by-user");
+  });
+
+  test("enforces mode drift, mandatory sha256, empty subdirs in skills, dangling symlink remove recovery, safe revert, and exclusive lock", () => {
+    const root = createTempDir();
+    const ownershipDir = join(root, "state", "asis");
+
+    // 1. Permission drift (chmod) on regular file preserves it on both install & uninstall
+    const bin = join(root, "bin", "asis");
+    const binBody = "#!/bin/sh\necho asis\n";
+    mkdirSync(join(root, "bin"), { recursive: true });
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `binary:${bin}`,
+        kind: "binary",
+        origin: "created",
+        targetPath: bin,
+        computePlannedEntry: (pre, now) => ({
+          key: `binary:${bin}`,
+          product: "asis",
+          kind: "binary",
+          path: bin,
+          canonicalPath: canonicalizePath(bin),
+          origin: "created",
+          sha256: sha256Buffer(binBody),
+          mode: 0o755,
+          previousState: pre,
+          installedAt: now,
+          updatedAt: now,
+        }),
+      },
+      () => {
+        writeAtomicFile(bin, binBody, 0o755);
+      },
+    );
+    const validAfterBin = readManifest(ownershipDir);
+    expect(verifyTargetForUninstall(bin, `binary:${bin}`, "binary", validAfterBin, "linux").decision).toBe("remove");
+    chmodSync(bin, 0o600);
+    expect(verifyTargetForInstall(bin, `binary:${bin}`, "binary", validAfterBin, "linux").allowed).toBe(false);
+    expect(verifyTargetForUninstall(bin, `binary:${bin}`, "binary", validAfterBin, "linux").decision).toBe("preserve");
+    chmodSync(bin, 0o755);
+
+    // 2. Empty subdirectory added inside skill directory changes snapshot sha256 and triggers preserve
+    const skillDir = join(root, "skills", "asis-review");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "# Review\n", { mode: 0o644 });
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `skill:${skillDir}`,
+        kind: "skill",
+        origin: "created",
+        targetPath: skillDir,
+        computePlannedEntry: (pre, now) =>
+          buildEntryFromDisk({
+            key: `skill:${skillDir}`,
+            kind: "skill",
+            path: skillDir,
+            origin: "created",
+            previousState: pre,
+            now,
+          }),
+      },
+      () => {},
+    );
+    const skillState = readManifest(ownershipDir);
+    mkdirSync(join(skillDir, "user-empty-subdir"));
+    expect(verifyTargetForUninstall(skillDir, `skill:${skillDir}`, "skill", skillState, "linux").decision).toBe("preserve");
+    rmSync(join(skillDir, "user-empty-subdir"), { recursive: true, force: true });
+    chmodSync(join(skillDir, "SKILL.md"), 0o600);
+    expect(verifyTargetForUninstall(skillDir, `skill:${skillDir}`, "skill", skillState, "linux").decision).toBe("preserve");
+    chmodSync(join(skillDir, "SKILL.md"), 0o644);
+
+    // 3. Broken symlink on op: "remove" must count as STILL present on disk (never committed as removed)
+    const danglingLink = join(root, "dangling-asis");
+    symlinkSync(join(root, "does-not-exist"), danglingLink);
+    const removeDanglingJournal: OwnershipJournalRecord = {
+      version: 1,
+      id: "remove-dangling",
+      op: "remove",
+      entryKey: `hook-file:${danglingLink}`,
+      targetPath: danglingLink,
+      canonicalPath: canonicalizePath(danglingLink),
+      kind: "hook-file",
+      origin: "created",
+      preState: { existed: true, isSymlink: false, sha256: sha256Buffer("old") },
+      plannedEntry: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    writeAtomicFile(getJournalPath(ownershipDir), JSON.stringify(removeDanglingJournal, null, 2), 0o600);
+    expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("discard-unwritten");
+    recoverOwnershipJournal(ownershipDir, "linux");
+    expect(readFileSync(bin, "utf8")).toContain("echo asis");
+
+    // 4. Mandatory sha256: manifest entry missing sha256 is rejected as corrupt
+    const manifestNoSha = JSON.parse(readFileSync(getManifestPath(ownershipDir), "utf8"));
+    delete manifestNoSha.entries[`binary:${bin}`].sha256;
+    const savedValidManifest = readFileSync(getManifestPath(ownershipDir), "utf8");
+    writeFileSync(getManifestPath(ownershipDir), JSON.stringify(manifestNoSha, null, 2));
+    expect(readManifest(ownershipDir).status).toBe("corrupt");
+    writeFileSync(getManifestPath(ownershipDir), savedValidManifest);
+
+    // 5. revertOwnedTarget: refuses to overwrite file that reappeared on disk with foreign content
+    const revertTarget = join(root, "revert.json");
+    const origContent = '{"user":"keep"}\n';
+    const asisContent = '{"user":"asis"}\n';
+    writeFileSync(revertTarget, origContent, { mode: 0o640 });
+    chmodSync(revertTarget, 0o640);
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `hook-file:${revertTarget}`,
+        kind: "hook-file",
+        origin: "created",
+        targetPath: revertTarget,
+        computePlannedEntry: (pre, now) => ({
+          key: `hook-file:${revertTarget}`,
+          product: "asis",
+          kind: "hook-file",
+          path: revertTarget,
+          canonicalPath: canonicalizePath(revertTarget),
+          origin: "created",
+          sha256: sha256Buffer(asisContent),
+          mode: 0o640,
+          previousState: { ...pre, content: origContent },
+          installedAt: now,
+          updatedAt: now,
+        }),
+      },
+      () => {
+        writeAtomicFile(revertTarget, asisContent, 0o640);
+      },
+    );
+    // Simulate target reappearing with foreign bytes when expected absent
+    writeFileSync(revertTarget, '{"foreign":true}\n');
+    const refusedForeign = revertOwnedTarget(ownershipDir, `hook-file:${revertTarget}`, {
+      expectedCurrentState: "absent",
+    });
+    expect(refusedForeign.reverted).toBe(false);
+    expect(readFileSync(revertTarget, "utf8")).toBe('{"foreign":true}\n');
+
+    // Restore expected Asis content -> revert cleanly restores original content & mode
+    writeAtomicFile(revertTarget, asisContent, 0o640);
+    const reverted = revertOwnedTarget(ownershipDir, `hook-file:${revertTarget}`);
+    expect(reverted.reverted).toBe(true);
+    expect(readFileSync(revertTarget, "utf8")).toBe(origContent);
+
+    // 6. Exclusive lock rejects concurrent lock holder after bounded timeout and unlocks cleanly afterwards
+    writeAtomicFile(getLockPath(ownershipDir), '{"pid":999999}\n', 0o600);
+    expect(() => withOwnershipLock(ownershipDir, () => "never", 40)).toThrow(/ownership lock/);
+    rmSync(getLockPath(ownershipDir), { force: true });
+    expect(withOwnershipLock(ownershipDir, () => "acquired", 100)).toBe("acquired");
+    expect(existsSync(getLockPath(ownershipDir))).toBe(false);
   });
 });
