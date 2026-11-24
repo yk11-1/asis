@@ -189,14 +189,18 @@ async function probeRealBridgeRestoration(
       });
     }
     postToBridge({ type: "plannotator-bridge-report-unanchored" });
-    await Bun.sleep(60);
+    const reportDeadline = Date.now() + 2_000;
+    while (unanchoredReports.length === 0 && Date.now() < reportDeadline) {
+      await Bun.sleep(10);
+    }
+    expect(unanchoredReports.length).toBeGreaterThan(0);
 
     for (const ann of annotations) {
       postToBridge({ type: "plannotator-bridge-scroll-to", id: ann.id });
     }
     await Bun.sleep(20);
 
-    const bridgeUnanchoredIds = unanchoredReports.at(-1) ?? [];
+    const bridgeUnanchoredIds = unanchoredReports.at(-1)!;
     const mergedUnanchoredIds = mergeUnanchoredIds({
       bridgeIds: bridgeUnanchoredIds,
       annotations,
@@ -445,7 +449,9 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
     expect(parsedStdout1).toEqual({ decision: "annotated", feedback: feedbackA });
     const receipt1Raw = readFileSync(receipt1Path, "utf8");
     expect(receipt1Raw).toBe(exit1.stdout);
-    expect(statSync(receipt1Path).mode & 0o077).toBe(0);
+    if (process.platform !== "win32") {
+      expect(statSync(receipt1Path).mode & 0o077).toBe(0);
+    }
 
     // --- Real persistent ledger (`AnnotateContinuityLedger`) on disk ---
     const ledgerBeforeCrash = new AnnotateContinuityLedger(ledgerPath);
@@ -469,7 +475,9 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
     });
     expect(interrupted.outcome).toBe("interrupted_before_ack");
     expect(ledgerBeforeCrash.get(canonicalHtml, 1, "sug-A")?.status).toBe("recibida");
-    expect(statSync(ledgerPath).mode & 0o077).toBe(0);
+    if (process.platform !== "win32") {
+      expect(statSync(ledgerPath).mode & 0o077).toBe(0);
+    }
 
     // Simulate process restart with a brand new ledger instance reading only from disk:
     const ledgerRecovered = new AnnotateContinuityLedger(ledgerPath);
@@ -574,7 +582,9 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
     const parsedStdout2 = JSON.parse(exit2.stdout.trim()) as StrictAnnotateDecision;
     expect(parsedStdout2).toEqual({ decision: "annotated", feedback: feedbackB });
     expect(readFileSync(receipt2Path, "utf8")).toBe(exit2.stdout);
-    expect(statSync(receipt2Path).mode & 0o077).toBe(0);
+    if (process.platform !== "win32") {
+      expect(statSync(receipt2Path).mode & 0o077).toBe(0);
+    }
     expect(readFileSync(receipt1Path, "utf8")).toBe(receipt1Raw);
 
     const applyB = ledgerReplay.applyIdempotent({
@@ -618,7 +628,9 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
     expect(exit3.exitCode).toBe(0);
     expect(JSON.parse(exit3.stdout.trim())).toEqual({ decision: "approved" });
     expect(readFileSync(receipt3ApprovePath, "utf8")).toBe(exit3.stdout);
-    expect(statSync(receipt3ApprovePath).mode & 0o077).toBe(0);
+    if (process.platform !== "win32") {
+      expect(statSync(receipt3ApprovePath).mode & 0o077).toBe(0);
+    }
     expect(
       ledgerReplay.canCloseRound({
         resultFilePath: receipt3ApprovePath,
@@ -1132,6 +1144,21 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
       ledger.canCloseRound({ resultFilePath: dismissedReceipt, receiptRound: 1, expectedRound: 2 }),
     ).toBe(false);
 
+    // Also verify a VALID receipt (annotated with feedback, or approved) from round 1 cannot close round 2:
+    const validRound1Annotated = join(root, "valid-r1-annotated.json");
+    const validRound1Approved = join(root, "valid-r1-approved.json");
+    writeFileSync(validRound1Annotated, '{"decision":"annotated","feedback":"Cambio valido ronda 1"}\n', "utf8");
+    writeFileSync(validRound1Approved, '{"decision":"approved"}\n', "utf8");
+    expect(
+      ledger.canCloseRound({ resultFilePath: validRound1Annotated, receiptRound: 1, expectedRound: 2 }),
+    ).toBe(false);
+    expect(
+      ledger.canCloseRound({ resultFilePath: validRound1Approved, receiptRound: 1, expectedRound: 2 }),
+    ).toBe(false);
+    expect(
+      ledger.canCloseRound({ resultFilePath: validRound1Annotated, receiptRound: 1, expectedRound: 1 }),
+    ).toBe(true);
+
     // 4) Real CLI: HTTP 200 ack of /api/feedback when CLI dies before publishing result file -> no receipt on disk, round stays open.
     const abortedReceipt = join(root, "aborted-receipt.json");
     const cliAbort = await spawnCliAnnotate([
@@ -1173,4 +1200,117 @@ describe("annotate HTML continuity, strict receipts, persistent ledger, and conc
       }),
     ).toBe(false);
   }, 40_000);
+
+  test("ledger regressions: truncated JSONL recovery, monotonic aplicada across shared instances, literal $ replacement, empty targetOriginal, and malformed receipts", () => {
+    const htmlPath = join(workspaceDir, "ledger-regressions.html");
+    const initial = buildSampleHtml({ heroText: "Texto base $", footerText: "Pie $" });
+    writeFileSync(htmlPath, initial, "utf8");
+    const canonicalPath = realpathSync(htmlPath);
+    const ledgerPath = join(dataDir, "continuity", "regression-ledger.jsonl");
+    mkdirSync(join(dataDir, "continuity"), { recursive: true });
+
+    // 1) Truncated line without trailing '\n' does not corrupt the next appended event:
+    writeFileSync(ledgerPath, '{"ts":1,"type":"recibida","canonicalPath":', "utf8");
+
+    const ledgerA = new AnnotateContinuityLedger(ledgerPath);
+    const ledgerB = new AnnotateContinuityLedger(ledgerPath);
+
+    // 2) Literal replacement with $&, $$, $', $` is never interpreted as RegExp replacement patterns:
+    const dollarReplacement = "Precio $& $$ $' $` literal";
+    const applied = ledgerA.applyIdempotent({
+      filePath: canonicalPath,
+      round: 1,
+      suggestionId: "dollar-1",
+      baseHash: sha256Hex(initial),
+      feedback: "Mantener simbolos $ literales",
+      targetOriginal: "Texto base $",
+      replacement: dollarReplacement,
+    });
+    expect(applied.outcome).toBe("applied");
+    expect(readFileSync(canonicalPath, "utf8")).toContain(dollarReplacement);
+
+    // Second instance sharing the same ledgerPath sees `aplicada` and returns noop_already_applied:
+    const replayB = ledgerB.applyIdempotent({
+      filePath: canonicalPath,
+      round: 1,
+      suggestionId: "dollar-1",
+      baseHash: sha256Hex(initial),
+      feedback: "Mantener simbolos $ literales",
+      targetOriginal: "Texto base $",
+      replacement: "NO DEBE APLICAR",
+    });
+    expect(replayB.outcome).toBe("noop_already_applied");
+
+    // 3) Monotonic `aplicada`: even if a stale/out-of-order `recibida` or `conflict_pending_reconcile` line is present, reload keeps `aplicada`:
+    writeFileSync(
+      ledgerPath,
+      `${readFileSync(ledgerPath, "utf8")}${JSON.stringify({
+        ts: Date.now(),
+        type: "recibida",
+        canonicalPath,
+        round: 1,
+        suggestionId: "dollar-1",
+        baseHash: "stale",
+        feedback: "stale",
+        targetOriginal: "x",
+        replacement: "y",
+      })}\n${JSON.stringify({
+        ts: Date.now(),
+        type: "conflict_pending_reconcile",
+        canonicalPath,
+        round: 1,
+        suggestionId: "dollar-1",
+        observedHash: "stale-conflict",
+      })}\n`,
+      "utf8",
+    );
+    const ledgerAfterStaleEvents = new AnnotateContinuityLedger(ledgerPath);
+    expect(ledgerAfterStaleEvents.get(canonicalPath, 1, "dollar-1")?.status).toBe("aplicada");
+
+    // 4) Empty `targetOriginal: ""` must never edit the file, and repeated conflicts with same observedHash are deduplicated:
+    const currentHash = sha256Hex(readFileSync(canonicalPath, "utf8"));
+    const emptyTarget1 = ledgerA.applyIdempotent({
+      filePath: canonicalPath,
+      round: 2,
+      suggestionId: "empty-target",
+      baseHash: currentHash,
+      feedback: "No editar con target vacio",
+      targetOriginal: "",
+      replacement: "INYECTADO",
+    });
+    expect(emptyTarget1.outcome).toBe("conflict");
+    expect(readFileSync(canonicalPath, "utf8")).not.toContain("INYECTADO");
+    const linesAfterFirstConflict = readFileSync(ledgerPath, "utf8").trim().split("\n").length;
+
+    const emptyTarget2 = ledgerA.applyIdempotent({
+      filePath: canonicalPath,
+      round: 2,
+      suggestionId: "empty-target",
+      baseHash: currentHash,
+      feedback: "No editar con target vacio",
+      targetOriginal: "",
+      replacement: "INYECTADO",
+    });
+    expect(emptyTarget2.outcome).toBe("conflict");
+    expect(readFileSync(ledgerPath, "utf8").trim().split("\n").length).toBe(linesAfterFirstConflict);
+
+    // 5) Malformed JSON, non-object JSON, and non-string feedback in canCloseRound fail closed without throwing:
+    const badJson = join(root, "bad.json");
+    const nonObjectJson = join(root, "array.json");
+    const nonStringFeedbackJson = join(root, "non-string-feedback.json");
+    writeFileSync(badJson, "{not-json", "utf8");
+    writeFileSync(nonObjectJson, '["annotated"]', "utf8");
+    writeFileSync(nonStringFeedbackJson, '{"decision":"annotated","feedback":123}', "utf8");
+
+    expect(ledgerA.canCloseRound({ resultFilePath: badJson, receiptRound: 1, expectedRound: 1 })).toBe(false);
+    expect(ledgerA.canCloseRound({ resultFilePath: nonObjectJson, receiptRound: 1, expectedRound: 1 })).toBe(false);
+    expect(ledgerA.canCloseRound({ resultFilePath: nonStringFeedbackJson, receiptRound: 1, expectedRound: 1 })).toBe(false);
+    expect(
+      ledgerA.canCloseRound({
+        decision: { decision: "annotated", feedback: 123 as unknown as string },
+        receiptRound: 1,
+        expectedRound: 1,
+      }),
+    ).toBe(false);
+  });
 });
