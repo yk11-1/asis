@@ -1,0 +1,15 @@
+asis
+Copyright 2026 asis contributors
+
+This product is a modified fork of Plannotator (v0.29.3),
+Copyright 2025-2026 backnotprop, dual-licensed under Apache-2.0 OR MIT.
+See LICENSE-APACHE, LICENSE-MIT, packages/vendor-pierre-layouts/NOTICE,
+packages/ui/components/frame/THIRD_PARTY_NOTICES.md, and
+packages/shared/shape/THIRD_PARTY_NOTICES.md for original attributions.
+
+Key modifications in asis:
+- Removed upstream GitHub Actions workflows and dependency bots.
+- Disabled upstream auto-updater, telemetry pings, and external endpoints.
+- Added ASIS_* environment variable compatibility with PLANNOTATOR_* fallback.
+- Bundled Papel Puro high-contrast monochrome theme as built-in default.
+- Rebranded user-facing UI, CLI metadata, and favicons to asis.
