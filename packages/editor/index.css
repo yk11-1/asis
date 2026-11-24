@@ -15,6 +15,7 @@
 @source "./components/**/*.tsx";
 
 @import "../ui/theme.css";
+@import "./styles/asis-shell.css";
 
 /* Keep xterm's scrollback layer aligned with the host app terminal palette. */
 [data-annotate-agent-terminal="true"] .webtui-shell {
