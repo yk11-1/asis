@@ -287,7 +287,7 @@ describe('theme registry', () => {
     });
 
     expect(normalizeThemePair(undefined)).toEqual({
-      mode: 'dark',
+      mode: 'light',
       light: DEFAULT_COLOR_THEME,
       dark: DEFAULT_COLOR_THEME,
     });
@@ -323,6 +323,7 @@ describe('ThemeProvider', () => {
       originalMatchMediaDescriptor = undefined;
     }
     configStore.resetServerSync();
+    resetDefaultThemePair();
     if (originalFetch) {
       globalThis.fetch = originalFetch;
       originalFetch = null;
@@ -458,11 +459,11 @@ describe('ThemeProvider', () => {
     installMatchMedia(true);
 
     await mountTheme();
-    expect(themeState().mode).toBe('dark');
+    expect(themeState().mode).toBe('light');
     expect(themeState().lightTheme).toBe(DEFAULT_COLOR_THEME);
     expect(themeState().darkTheme).toBe('andromeeda');
-    expect(themeState().resolvedMode).toBe('dark');
-    expect(stored.get('plannotator-theme')).toBe('dark');
+    expect(themeState().resolvedMode).toBe('light');
+    expect(stored.get('plannotator-theme')).toBe('light');
   });
 
   test.skipIf(!hasDom)('assigns one half at a time from its own grid', async () => {
@@ -622,7 +623,7 @@ describe('ThemeProvider', () => {
       const dots = Array.from(palette('Instrument').querySelectorAll<HTMLElement>('.rounded-full')).map(dot => hex(dot.style.backgroundColor));
       expect(dots).toEqual([swatch.primary, swatch.secondary, swatch.accent, swatch.background, swatch.foreground]);
 
-      await act(async () => clickButton(palette('Plannotator')));
+      await act(async () => clickButton(palette('Papel Puro')));
       expect(themeState().darkTheme).toBe(DEFAULT_COLOR_THEME);
       await act(async () => clickButton(palette('Instrument')));
       expect(themeState().darkTheme).toBe('instrument');
@@ -665,6 +666,7 @@ describe('ThemeProvider server write-back', () => {
       originalMatchMediaDescriptor = undefined;
     }
     configStore.resetServerSync();
+    resetDefaultThemePair();
     if (originalFetch) {
       globalThis.fetch = originalFetch;
       originalFetch = null;
@@ -699,7 +701,7 @@ describe('ThemeProvider server write-back', () => {
 
     expect(posts.length).toBe(1);
     expect(JSON.parse(posts[0]!)).toEqual({
-      theme: { mode: 'dark', light: DEFAULT_COLOR_THEME, dark: 'vesper' },
+      theme: { mode: 'light', light: DEFAULT_COLOR_THEME, dark: 'vesper' },
     });
   });
 

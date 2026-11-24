@@ -39,7 +39,7 @@ describe('custom themes in the registry', () => {
   });
 
   test('without it (removed since), the same pair falls back to the default palette', () => {
-    expect(normalizeThemePair({ mode: 'dark', light: 'instrument', dark: 'instrument' })).toMatchObject({ light: 'plannotator', dark: 'plannotator' });
+    expect(normalizeThemePair({ mode: 'dark', light: 'instrument', dark: 'instrument' })).toMatchObject({ light: 'papel-puro', dark: 'papel-puro' });
   });
 
   test('a one-half theme is offered and drawn only for its half', () => {
@@ -48,7 +48,7 @@ describe('custom themes in the registry', () => {
     expect(themeSupportsHalf('monokai-classic', 'light')).toBe(false);
     expect(themesForHalf(getAllThemes(), 'light').some((t) => t.id === 'monokai-classic')).toBe(false);
     expect(themesForHalf(getAllThemes(), 'dark')[0]!.id).toBe('monokai-classic');
-    expect(normalizeThemePair({ mode: 'light', light: 'monokai-classic', dark: 'monokai-classic' })).toMatchObject({ light: 'plannotator', dark: 'monokai-classic' });
+    expect(normalizeThemePair({ mode: 'light', light: 'monokai-classic', dark: 'monokai-classic' })).toMatchObject({ light: 'papel-puro', dark: 'monokai-classic' });
   });
 
   test('malformed or forged entries are dropped', () => {

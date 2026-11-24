@@ -3,6 +3,7 @@
 @import "katex/dist/katex.min.css";
 
 /* Theme files — each defines .theme-{name} (dark) and .theme-{name}.light */
+@import "./themes/papel-puro.css";
 @import "./themes/plannotator.css";
 @import "./themes/plannotator-graphite.css";
 @import "./themes/plannotator-modern.css";

@@ -25,6 +25,16 @@ export interface ThemeInfo {
 
 export const BUILT_IN_THEMES: ThemeInfo[] = [
   {
+    id: 'papel-puro',
+    name: 'Papel Puro',
+    builtIn: true,
+    modeSupport: 'both',
+    colors: {
+      dark: { primary: '#f5f5f5', secondary: '#262626', accent: '#2b2b2b', background: '#0a0a0a', foreground: '#f5f5f5' },
+      light: { primary: '#0a0a0a', secondary: '#e8e8e8', accent: '#e5e5e5', background: '#ffffff', foreground: '#0a0a0a' },
+    },
+  },
+  {
     id: 'plannotator',
     name: 'Plannotator',
     builtIn: true,
@@ -757,10 +767,10 @@ export interface ThemePair {
 }
 
 /** The palette every fresh install starts on, in both halves. */
-export const DEFAULT_COLOR_THEME = 'plannotator';
+export const DEFAULT_COLOR_THEME = 'papel-puro';
 
 export const DEFAULT_THEME_PAIR: ThemePair = {
-  mode: 'dark',
+  mode: 'light',
   light: DEFAULT_COLOR_THEME,
   dark: DEFAULT_COLOR_THEME,
 };

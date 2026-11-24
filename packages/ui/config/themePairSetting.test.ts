@@ -25,7 +25,7 @@ describe('theme pair setting', () => {
 
     expect(SETTINGS.themePair.fromCookie()).toBeUndefined();
     expect(SETTINGS.themePair.defaultValue()).toEqual({
-      mode: 'dark',
+      mode: 'light',
       light: DEFAULT_COLOR_THEME,
       dark: DEFAULT_COLOR_THEME,
     });
@@ -105,7 +105,7 @@ describe('theme pair setting', () => {
 
     // A hand-edited config.json is repaired, not trusted.
     expect(SETTINGS.themePair.fromServer({ theme: { mode: 'sepia', light: 'vesper' } })).toEqual({
-      mode: 'dark',
+      mode: 'light',
       light: DEFAULT_COLOR_THEME,
       dark: DEFAULT_COLOR_THEME,
     });

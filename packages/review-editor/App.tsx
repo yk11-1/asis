@@ -5904,7 +5904,7 @@ const ReviewApp: React.FC = () => {
 
   if (diffLoadFailure !== null) {
     return (
-      <ThemeProvider defaultTheme="dark" manageFavicon>
+      <ThemeProvider defaultTheme="light" manageFavicon>
         <ReviewLoadError
           failure={diffLoadFailure}
           retrying={isRetryingDiffLoad}
@@ -5922,7 +5922,7 @@ const ReviewApp: React.FC = () => {
 
   if (isLoading) {
     return (
-      <ThemeProvider defaultTheme="dark" manageFavicon>
+      <ThemeProvider defaultTheme="light" manageFavicon>
         <div className="pn-app-viewport flex items-center justify-center bg-background">
           <div className="text-muted-foreground text-sm">Loading diff...</div>
         </div>
@@ -5932,7 +5932,7 @@ const ReviewApp: React.FC = () => {
 
   return (
     <CompactLayoutQueryProvider value={PHONE_REVIEW_LAYOUT_MEDIA_QUERY}>
-    <ThemeProvider defaultTheme="dark" manageFavicon>
+    <ThemeProvider defaultTheme="light" manageFavicon>
       <TooltipProvider>
       <ReviewStateProvider value={reviewStateValue}>
       <JobLogsProvider value={jobLogsValue}>

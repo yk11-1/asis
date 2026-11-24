@@ -7544,14 +7544,14 @@ const App: React.FC = () => {
   const gridDiffPaperFillsView = gridEnabled && !isHtmlSurface;
   if (isLoading && !isSharedSession) {
     return (
-      <ThemeProvider defaultTheme="dark" manageFavicon>
+      <ThemeProvider defaultTheme="light" manageFavicon>
         <div className="pn-app-viewport bg-background" />
       </ThemeProvider>
     );
   }
 
   return (
-    <ThemeProvider defaultTheme="dark" manageFavicon>
+    <ThemeProvider defaultTheme="light" manageFavicon>
       <TooltipProvider disableHoverableContent>
       <div
         ref={refCardRootRef}
@@ -8509,24 +8509,19 @@ const App: React.FC = () => {
           onDismiss={dismissLookAndFeelAnnouncement}
         />
 
-        {/* One-time Plannotator TUI + Herdr Annotate announcement, shared with
-            the code review editor. Renders only once the look-and-feel chooser
-            and the setup flows are done, so the first-run dialogs never stack. */}
-        {shouldShowTerminalToolsAnnouncement && (
+        {/* Disabled in asis: upstream announcement dialogs fetch media from plannotator.ai/assets. */}
+        {false && shouldShowTerminalToolsAnnouncement && (
           <TerminalToolsAnnouncementDialog
             isOpen
             onDismiss={dismissTerminalToolsAnnouncement}
           />
         )}
 
-        {/* One-time Plannotator Inbox announcement, shared with the code
-            review editor; after terminal tools, before "Ask this session". */}
-        {showInboxAnnouncement && (
+        {false && showInboxAnnouncement && (
           <InboxAnnouncementDialog isOpen onDismiss={dismissInboxAnnouncement} />
         )}
 
-        {/* One-time "Ask this session" announcement, last in the chain. */}
-        {showAskSessionAnnouncement && askSessionAgent && (
+        {false && showAskSessionAnnouncement && askSessionAgent && (
           <AskSessionAnnouncementDialog
             isOpen
             agent={askSessionAgent}

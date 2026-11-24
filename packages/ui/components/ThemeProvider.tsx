@@ -184,8 +184,8 @@ interface ThemeProviderProps {
 
 export function ThemeProvider({
   children,
-  defaultTheme = 'dark',
-  defaultColorTheme = 'plannotator',
+  defaultTheme = 'light',
+  defaultColorTheme = 'papel-puro',
   storageKey = 'plannotator-theme',
   colorThemeStorageKey = 'plannotator-color-theme',
   manageFavicon = false,
