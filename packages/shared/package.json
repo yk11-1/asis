@@ -8,6 +8,7 @@
     "./child-env": "./child-env.ts",
     "./annotatable": "./annotatable.ts",
     "./annotate-bundle": "./annotate-bundle.ts",
+    "./annotate-continuity-ledger": "./annotate-continuity-ledger.ts",
     "./diff-files": "./diff-files.ts",
     "./direct-edits": "./direct-edits.ts",
     "./stack-layers": "./stack-layers.ts",
