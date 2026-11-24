@@ -298,6 +298,7 @@ export function createIconSetFetcher(options: {
   fetch?: typeof fetch;
   classify?: (hostname: string) => Promise<HostKind>;
   now?: () => number;
+  env?: Record<string, string | undefined>;
   /** Tests: shorter waits before an unreachable icon is tried again. */
   retryWaitsMs?: readonly number[];
 }): IconSetFetcher {
@@ -365,6 +366,7 @@ export function createIconSetFetcher(options: {
 
   const readOffered = async (): Promise<void> => {
     if (!pointer) return;
+    if (isUpstreamIconSetUrl(pointer) && (options.env ?? process.env).ASIS_ALLOW_UPSTREAM_ICONS !== "1") return;
     if (offered && now() - offered.at < (offered.ok ? POINTER_FRESH_MS : POINTER_MISSING_MS)) return;
     if (reading) return reading;
     reading = (async () => {
@@ -580,10 +582,26 @@ export function createIconSetFetcher(options: {
   };
 }
 
-/** The pointer's address: `PLANNOTATOR_ICON_SETS_URL` when set (empty or `off`: none), else the default. */
+function isUpstreamIconSetUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    return (host === "plannotator.ai" || host.endsWith(".plannotator.ai")) && url.pathname.startsWith("/assets/icon-sets");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The pointer's address: disabled by default in asis unless `ASIS_ALLOW_UPSTREAM_ICONS=1`
+ * or a custom non-upstream `PLANNOTATOR_ICON_SETS_URL` is configured.
+ */
 export function iconSetsPointer(env: Record<string, string | undefined> = process.env): string | null {
+  const allowUpstream = env.ASIS_ALLOW_UPSTREAM_ICONS === "1";
   const given = env.PLANNOTATOR_ICON_SETS_URL;
-  if (given === undefined) return INBOX_ICON_SETS_POINTER_DEFAULT;
+  if (given === undefined) return allowUpstream ? INBOX_ICON_SETS_POINTER_DEFAULT : null;
   const value = given.trim();
-  return value === "" || value.toLowerCase() === "off" ? null : value;
+  if (value === "" || value.toLowerCase() === "off") return null;
+  if (isUpstreamIconSetUrl(value) && !allowUpstream) return null;
+  return value;
 }

@@ -37,7 +37,7 @@ test("the site's pointer offers one set the Inbox can get in one click, its mirr
   }) as unknown as typeof fetch;
   const dir = join(realpathSync(mkdtempSync(join(tmpdir(), "pn-icon-set-site-"))), "icon-sets");
   roots.push(dir);
-  const fetcher = createIconSetFetcher({ dir, pointer: INBOX_ICON_SETS_POINTER_DEFAULT, builtIn: new Set(), fetch: stand, classify: async () => "public" });
+  const fetcher = createIconSetFetcher({ dir, pointer: INBOX_ICON_SETS_POINTER_DEFAULT, builtIn: new Set(), fetch: stand, classify: async () => "public", env: { ASIS_ALLOW_UPSTREAM_ICONS: "1" } });
   const offered = await fetcher.list(true);
   expect(offered).toHaveLength(1);
   expect(offered[0]).toMatchObject({ id: "pokemon", count: 1025, kind: "fetchable", get: { state: "none", have: 0 } });

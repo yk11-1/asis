@@ -171,8 +171,25 @@ export interface InboxRelayFile {
   secret: string;
 }
 
+function isUpstreamRelayUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase() === "relay.plannotator.ai";
+  } catch {
+    return false;
+  }
+}
+
+function isUpstreamRelayAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ASIS_ALLOW_UPSTREAM_RELAY === "1";
+}
+
 export function relayUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return (env.PLANNOTATOR_RELAY_URL?.trim() || DEFAULT_RELAY_URL).replace(/\/+$/, "");
+  const override = env.PLANNOTATOR_RELAY_URL?.trim();
+  if (override) {
+    const clean = override.replace(/\/+$/, "");
+    return isUpstreamRelayUrl(clean) && !isUpstreamRelayAllowed(env) ? "" : clean;
+  }
+  return isUpstreamRelayAllowed(env) ? DEFAULT_RELAY_URL : "";
 }
 
 export function readRelayFile(dataDir: string): InboxRelayFile | null {
@@ -291,7 +308,8 @@ export function createInboxRelay(context: InboxRelayContext) {
   const isAgent = (deviceId: string) => devices.get(deviceId)?.platform === AGENT_PLATFORM;
   const applied = context.agents ? createInboxAgentRelayApplied(context.dataDir) : null;
   const served = () => devices.list().filter((device) => (device.platform === AGENT_PLATFORM ? context.agents !== undefined : phonesOn));
-  let mailbox = readRelayFile(context.dataDir);
+  const storedMailbox = readRelayFile(context.dataDir);
+  let mailbox = storedMailbox && (!isUpstreamRelayUrl(storedMailbox.url) || isUpstreamRelayAllowed()) ? storedMailbox : null;
   let making: Promise<InboxRelayFile | null> | null = null;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -317,19 +335,28 @@ export function createInboxRelay(context: InboxRelayContext) {
   /** Frames are handled one at a time, in arrival order, across reconnects too: a command handed over again waits for the first to finish. */
   let frames: Promise<void> = Promise.resolve();
 
-  const call = (method: string, path: string, bearer: string | null, body?: unknown, url = mailbox?.url): Promise<Response> =>
-    fetch(`${url}${path}`, {
+  const call = (method: string, path: string, bearer: string | null, body?: unknown, url = mailbox?.url): Promise<Response> => {
+    if (!url || (isUpstreamRelayUrl(url) && !isUpstreamRelayAllowed())) {
+      return Promise.reject(new Error("upstream relay is disabled in asis"));
+    }
+    return fetch(`${url}${path}`, {
       method,
       headers: { ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(RELAY_REQUEST_MS),
     });
+  };
 
   /** The mailbox, made on the first call that needs one. Null when the relay cannot be reached. */
   const ensureMailbox = (): Promise<InboxRelayFile | null> => {
     if (mailbox) return Promise.resolve(mailbox);
     making ??= (async () => {
       const url = context.url ?? relayUrl();
+      if (!url || (isUpstreamRelayUrl(url) && !isUpstreamRelayAllowed())) {
+        log("upstream relay is disabled in asis (set ASIS_ALLOW_UPSTREAM_RELAY=1 to opt in)");
+        reachable = false;
+        return null;
+      }
       const secret = randomBytes(32).toString("base64url");
       try {
         const answer = await call("POST", "/v1/mailboxes", null, { secret_sha256: sha256Hex(secret) }, url);
@@ -615,7 +642,7 @@ export function createInboxRelay(context: InboxRelayContext) {
 
   /** The one socket, open while the mailbox has a paired device; it reconnects when it drops. */
   const connect = () => {
-    if (stopped || socket || retry || !mailbox || served().length === 0) return;
+    if (stopped || socket || retry || !mailbox || !mailbox.url || (isUpstreamRelayUrl(mailbox.url) && !isUpstreamRelayAllowed()) || served().length === 0) return;
     const url = `${mailbox.url.replace(/^http/, "ws")}${mailboxPath("/socket")}`;
     // Bun's WebSocket takes headers: the Inbox's bearer goes in Authorization, never in the URL.
     const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${mailbox.secret}` } } as unknown as string[]) as RelaySocket;

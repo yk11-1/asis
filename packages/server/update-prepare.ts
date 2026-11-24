@@ -1,38 +1,7 @@
 /**
- * Safe updates, step 1 (owner-approved, .product/approved/safe-updates-step1/).
- *
- * Why: the update wrapper used to download install.sh with the system `curl`,
- * and on macOS that curl still trusts the root certificates whose keys leaked
- * in the eMudhra incident, so anyone holding them could serve a different
- * install script or binary. This module is the part the running Plannotator
- * does with its OWN fetch (Bun 1.4.4 blocks those keys) before anything runs:
- *
- *   1. download the install script (https://plannotator.ai/install.sh, or the
- *      PLANNOTATOR_INSTALL_SCRIPT_URL test/mirror knob) and the `.sha256` of
- *      the binary install.sh will pick on this machine (required), plus the
- *      other CPU type's when it can be read (optional);
- *   2. write the script and `expected-sha256` into a private temp dir (0700,
- *      files 0600) and print that dir.
- *
- * The POSIX update wrapper (auto-update.ts) runs it as `plannotator
- * update-prepare <version>`, then runs the saved script with
- * PLANNOTATOR_EXPECTED_SHA256, which install.sh compares its own download
- * against before it replaces anything (exit UPDATE_CHECKSUM_MISMATCH on a
- * mismatch, the old binary kept). Any failure here means nothing runs and nothing changes: exit
- * UPDATE_PREPARE_FAILED, an `update:` line on stderr (update.log), and a
- * later retry. There is never a fallback to downloading the script with curl:
- * anyone holding a leaked key could force that fallback, and macOS curl
- * accepts their chain.
- *
- * A network that inspects HTTPS with its own root (a company proxy) fails
- * Bun's built-in roots. That root is in this computer's store, which curl
- * used, so after a certificate error each download is tried once more with
- * Bun's roots plus this computer's (systemTrustedCa). Bun still refuses the
- * compromised eMudhra keys there (CERT_REVOKED, whatever the roots), so the
- * protection holds.
- *
- * Windows is unchanged: Windows blocks the leaked keys in its own store, which
- * the PowerShell wrapper's Invoke-WebRequest uses.
+ * Update preparation (`asis update-prepare`): disabled in local `asis` builds.
+ * Keeps exported types and helper utilities intact while refusing all
+ * upstream script/binary downloads.
  */
 
 import { X509Certificate } from "node:crypto";
@@ -48,11 +17,7 @@ export { UPDATE_CHECKSUM_MISMATCH, UPDATE_PREPARE_FAILED } from "./auto-update";
 
 export const UPDATE_DIR_PREFIX = "plannotator-update-";
 export const UPDATE_PREPARE_TIMEOUT_MS = 30_000;
-/** A script larger than this is not ours (install.sh is about 125 KB). */
-const MAX_SCRIPT_BYTES = 4 * 1024 * 1024;
-/** Present in every install.sh: a page that lacks it (a proxy's error page) is never run. */
-const SCRIPT_MARKER = 'REPO="backnotprop/plannotator"';
-const DEFAULT_RELEASE_DOWNLOAD_URL = "https://github.com/backnotprop/plannotator/releases/download";
+const DEFAULT_RELEASE_DOWNLOAD_URL = "";
 /** emSign ECC Root CA - G3 (SHA-256). Bun 1.4.4 dropped it; the certificate retry never takes it back from this computer's store. */
 const EMSIGN_ECC_G3_SHA256 = "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B";
 
@@ -227,10 +192,9 @@ export function nativeAsset(platform: NodeJS.Platform, arch: string): string | n
   return `plannotator-${platform === "darwin" ? "darwin" : "linux"}-${arch}`;
 }
 
-/** Where release assets download from: PLANNOTATOR_RELEASE_DOWNLOAD_URL (`https:` or loopback `http:`), else GitHub. */
-export function releaseDownloadUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.PLANNOTATOR_RELEASE_DOWNLOAD_URL?.trim().replace(/\/+$/, "");
-  return raw && isAllowedOverrideUrl(raw) ? raw : DEFAULT_RELEASE_DOWNLOAD_URL;
+/** Disabled in asis: never returns an upstream GitHub release download URL. */
+export function releaseDownloadUrl(_env: NodeJS.ProcessEnv = process.env): string {
+  return DEFAULT_RELEASE_DOWNLOAD_URL;
 }
 
 export type PrepareResult =
@@ -308,79 +272,10 @@ async function fetchText(
 }
 
 /**
- * Download and stage. Never throws; on any failure nothing is left on disk.
+ * Disabled in asis: never downloads or stages upstream installers or checksums.
  */
-export async function prepareUpdate(deps: PrepareDeps): Promise<PrepareResult> {
-  const env = deps.env ?? process.env;
-  const f = deps.fetchImpl ?? fetch;
-  const timeoutMs = deps.timeoutMs ?? UPDATE_PREPARE_TIMEOUT_MS;
-  const tag = normalizeReleaseTag(deps.version);
-  if (!tag) return { ok: false, error: `not a release version: ${deps.version}` };
-  if (deps.platform === "win32") return { ok: false, error: "Windows updates do not use this step" };
-
-  const native = nativeAsset(deps.platform, deps.arch ?? process.arch);
-  if (!native) return { ok: false, error: `no Plannotator build for this CPU type (${deps.arch ?? process.arch})` };
-  // The native first: it is required. The other CPU type's checksum is only
-  // pinned when it can be read, so a release that stops shipping one CPU type
-  // never stops updates for the other.
-  const assets = [native, ...candidateAssets(deps.platform).filter((a) => a !== native)];
-  const base = releaseDownloadUrl(env);
-  // Read once, and only when a certificate error asks for it.
-  let roots: string[] | null | undefined;
-  const systemCa = () => (roots === undefined ? (roots = deps.systemCa ? deps.systemCa() : systemTrustedCa(undefined, env)) : roots);
-  const sumUrl = (asset: string) => `${base}/${tag}/${asset}.sha256`;
-  const stopOptional = new AbortController();
-  const optional = assets.slice(1).map((a) => fetchText(sumUrl(a), f, timeoutMs, systemCa, stopOptional.signal));
-  const [script, nativeSum] = await Promise.all([
-    fetchText(installScriptUrl(deps.platform, env), f, timeoutMs, systemCa),
-    fetchText(sumUrl(native), f, timeoutMs, systemCa),
-  ]);
-  // The required downloads are in (or failed): the optional checksum gets a
-  // short grace, then is skipped, so it never holds up the update.
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
-  const graceOver = new Promise<void>((done) => {
-    graceTimer = setTimeout(done, script.ok && nativeSum.ok ? (deps.optionalGraceMs ?? OPTIONAL_CHECKSUM_GRACE_MS) : 0);
-  });
-  await Promise.race([Promise.all(optional), graceOver]);
-  clearTimeout(graceTimer);
-  stopOptional.abort();
-  const late = (r: Fetched): Fetched =>
-    !r.ok && stopOptional.signal.aborted && /abort/i.test(r.error) ? { ok: false, error: "no answer in time" } : r;
-  const sums = [nativeSum, ...(await Promise.all(optional)).map(late)];
-  if (!script!.ok) return { ok: false, error: `install script: ${script!.error}`, ...(script!.tls && { tls: script!.tls }) };
-  const body = script!.text;
-  if (!body.startsWith("#!") || !body.includes(SCRIPT_MARKER) || body.length > MAX_SCRIPT_BYTES) {
-    return { ok: false, error: "install script: the download is not Plannotator's install script" };
-  }
-  const pairs: string[] = [];
-  const notes: string[] = [];
-  for (let i = 0; i < assets.length; i++) {
-    const r = sums[i]!;
-    const m = r.ok ? /^([0-9a-fA-F]{64})(?:\s|$)/.exec(r.text) : null;
-    if (m) {
-      pairs.push(`${assets[i]}=${m[1]!.toLowerCase()}`);
-      continue;
-    }
-    const reason = `${assets[i]}.sha256: ${r.ok ? "not a SHA-256 checksum" : r.error}`;
-    if (assets[i] === native) return { ok: false, error: reason, ...(!r.ok && r.tls && { tls: r.tls }) };
-    notes.push(`${reason} (not this machine's CPU type; skipped)`);
-  }
-
-  // Absolute even under a relative TMPDIR: the wrapper only uses an absolute dir.
-  const root = resolve(deps.tmpRoot ?? tmpdir());
-  let dir: string | null = null;
-  try {
-    dir = mkdtempSync(join(root, UPDATE_DIR_PREFIX));
-    chmodSync(dir, 0o700);
-    writeFileSync(join(dir, "install.sh"), body, { mode: 0o600 });
-    writeFileSync(join(dir, "expected-sha256"), pairs.join(" "), { mode: 0o600 });
-    const bundle = curlBundleWithExtraCa(env, deps.caStore);
-    if (bundle) writeFileSync(join(dir, CURL_BUNDLE_FILE), bundle, { mode: 0o600 });
-    return { ok: true, dir, expected: pairs.join(" "), scriptChecksPin: body.includes("PLANNOTATOR_EXPECTED_SHA256"), notes };
-  } catch (err) {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    return { ok: false, staging: true, error: stagingReason(err, root) };
-  }
+export async function prepareUpdate(_deps: PrepareDeps): Promise<PrepareResult> {
+  return { ok: false, error: "Updates are disabled in this local asis build." };
 }
 
 /** Plain words for a temp folder the update could not be saved in. */
@@ -474,32 +369,17 @@ export interface UpdatePrepareCommandDeps extends Omit<PrepareDeps, "version"> {
 }
 
 /**
- * `plannotator update-prepare <version>` (internal; the POSIX update wrapper
- * runs it). Prints the staged dir on stdout, and nothing else; reasons go to
- * stderr. Exit 0, or UPDATE_PREPARE_FAILED.
+ * `asis update-prepare <version>`: disabled in local `asis` builds.
+ * Always writes a clear message to stderr and returns UPDATE_PREPARE_FAILED.
  */
 export async function runUpdatePrepareCommand(args: string[], deps: UpdatePrepareCommandDeps): Promise<number> {
-  const out = deps.out ?? ((t: string) => process.stdout.write(t));
   const err = deps.err ?? ((t: string) => process.stderr.write(t));
   const version = args[0];
   if (!version || args.length !== 1) {
-    err("update: usage: plannotator update-prepare <version>\n");
+    err("update: usage: asis update-prepare <version>\n");
     return UPDATE_PREPARE_FAILED;
   }
-  sweepStaleUpdateDirs(resolve(deps.tmpRoot ?? tmpdir()), (deps.now ?? Date.now)());
-  const result = await prepareUpdate({ ...deps, version });
-  if (!result.ok) {
-    if (result.staging) {
-      err(`${UPDATE_STAGING_PREFIX}${result.error}; nothing was changed\n`);
-      return UPDATE_PREPARE_FAILED;
-    }
-    err(`update: could not download the update (${result.error}); nothing was changed\n`);
-    if (result.tls) err(`${UPDATE_TLS_HINT[result.tls]}\n`);
-    return UPDATE_PREPARE_FAILED;
-  }
-  for (const note of result.notes) err(`update: ${note}\n`);
-  if (!result.scriptChecksPin) err(`${UPDATE_OLD_SCRIPT_NOTE}\n`);
-  out(`${result.dir}\n`);
-  return 0;
+  err("update: updates are disabled in this local asis build; nothing was changed\n");
+  return UPDATE_PREPARE_FAILED;
 }
 

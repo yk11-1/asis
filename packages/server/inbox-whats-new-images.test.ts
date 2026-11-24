@@ -336,9 +336,12 @@ describe("the What's new page and its image route", () => {
   test("the page lists the stored images and the route serves them with the image headers", async () => {
     routes["/user-attachments/assets/a"] = () => new Response(png(4, 5));
     writeNotes(`Notes.\n\n![a](${asset("a")})\n\n![gone](${asset("gone")})`);
+    await fetchReleaseImagesFor({ version: "0.28.12", dataDir, enabled: () => true });
+    const fetchedCount = requests.length;
     const server = await start();
     const page = (await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=0.28.12`)).json()) as { images: string[] };
     expect(page.images).toEqual([asset("a")]);
+    expect(requests.length).toBe(fetchedCount);
 
     const res = await fetch(url(server, asset("a")));
     expect(res.status).toBe(200);
@@ -366,6 +369,7 @@ describe("the What's new page and its image route", () => {
   test("a stored file that no longer matches its name is not served", async () => {
     routes["/user-attachments/assets/a"] = () => new Response(png(4, 5));
     writeNotes(`![a](${asset("a")})`);
+    await fetchReleaseImagesFor({ version: "0.28.12", dataDir, enabled: () => true });
     const server = await start();
     await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=0.28.12`);
     const entry = readReleaseImages("0.28.12", dataDir)[asset("a")]!;

@@ -39,6 +39,8 @@ export interface ShareGuideOptions {
   readonly viewer: GuideShareViewer;
   /** Injected for tests; defaults to the global fetch. */
   readonly fetch?: typeof fetch;
+  /** Optional env override (defaults to process.env when available). */
+  readonly env?: Record<string, string | undefined>;
 }
 
 export interface ShareGuideResult {
@@ -118,12 +120,35 @@ function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
+function isUpstreamGuideShareUrl(serviceUrl: string): boolean {
+  try {
+    const host = new URL(serviceUrl).hostname.toLowerCase();
+    return host === "guides.show" || host.endsWith(".guides.show");
+  } catch {
+    return false;
+  }
+}
+
+function runtimeEnv(explicit?: Record<string, string | undefined>): Record<string, string | undefined> | undefined {
+  if (explicit) return explicit;
+  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+}
+
+function assertGuideShareAllowed(serviceUrl: string, env?: Record<string, string | undefined>): void {
+  if (isUpstreamGuideShareUrl(serviceUrl) && runtimeEnv(env)?.ASIS_ALLOW_UPSTREAM_SHARE !== "1") {
+    throw new GuideShareError(
+      "Upstream guide sharing (guides.show) is disabled in this local asis build. Set ASIS_ALLOW_UPSTREAM_SHARE=1 or configure a custom guide share URL to opt in.",
+    );
+  }
+}
+
 /**
  * Upload a guide snapshot. Encrypted by default: the host stores ciphertext,
  * the returned `url` carries the key in its fragment. Throws `GuideShareError`
  * on any failure — never returns a half result.
  */
 export async function shareGuide(snapshot: GuideSnapshot, opts: ShareGuideOptions): Promise<ShareGuideResult> {
+  assertGuideShareAllowed(opts.serviceUrl, opts.env);
   const doFetch = opts.fetch ?? fetch;
   let data: string;
   let key: string | undefined;
@@ -171,6 +196,7 @@ export async function shareGuide(snapshot: GuideSnapshot, opts: ShareGuideOption
 export interface UnshareGuideOptions {
   readonly serviceUrl: string;
   readonly fetch?: typeof fetch;
+  readonly env?: Record<string, string | undefined>;
 }
 
 /**
@@ -180,6 +206,7 @@ export interface UnshareGuideOptions {
  * the host is unreachable.
  */
 export async function unshareGuide(id: string, deleteToken: string, opts: UnshareGuideOptions): Promise<void> {
+  assertGuideShareAllowed(opts.serviceUrl, opts.env);
   const doFetch = opts.fetch ?? fetch;
   const res = await callService(
     doFetch,

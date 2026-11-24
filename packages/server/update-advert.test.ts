@@ -47,52 +47,25 @@ afterEach(() => {
 
 const planPayload = async (url: string) => (await (await fetch(`${url}/api/plan`)).json()) as Record<string, unknown>;
 
-describe("updateAvailable on the payloads", () => {
-  test("plan, annotate and review carry it from the cache when the compiled CLI runs", async () => {
+describe("updateAvailable and updateCheckFailing disabled on payloads in asis", () => {
+  test("plan, annotate and review never advertise updateAvailable even with CLI version and cached release", async () => {
     setCliNoticeVersionForTests("0.28.10");
     const plan = await startPlannotatorServer({ plan: "# Plan", origin: "claude-code", htmlContent: MINIMAL_HTML });
     const annotate = await startAnnotateServer({ markdown: "# T", filePath: join(dataDir, "t.md"), htmlContent: MINIMAL_HTML, origin: "claude-code" });
     const review = await startReviewServer({ rawPatch: PATCH, gitRef: "HEAD", htmlContent: MINIMAL_HTML, origin: "claude-code" });
     try {
       for (const url of [plan.url, annotate.url]) {
-        expect((await planPayload(url)).updateAvailable).toMatchObject({ version: "0.28.12", current: "0.28.10", releaseUrl: expect.stringContaining("v0.28.12") });
+        const p = await planPayload(url);
+        expect(p.updateAvailable).toBeUndefined();
+        expect(p.updateCheckFailing).toBeUndefined();
       }
       const diff = (await (await fetch(`${review.url}/api/diff`)).json()) as Record<string, unknown>;
-      expect(diff.updateAvailable).toMatchObject({ version: "0.28.12" });
+      expect(diff.updateAvailable).toBeUndefined();
+      expect(diff.updateCheckFailing).toBeUndefined();
     } finally {
       plan.stop();
       annotate.stop();
       review.stop();
-    }
-  });
-
-  test("nothing when checks are off, when up to date, or outside the compiled CLI", async () => {
-    const server = await startPlannotatorServer({ plan: "# Plan", origin: "claude-code", htmlContent: MINIMAL_HTML });
-    try {
-      setCliNoticeVersionForTests(undefined);
-      expect((await planPayload(server.url)).updateAvailable).toBeUndefined();
-      setCliNoticeVersionForTests("0.28.12");
-      expect((await planPayload(server.url)).updateAvailable).toBeUndefined();
-      setCliNoticeVersionForTests("0.28.10");
-      saveConfig({ updateCheck: false });
-      expect((await planPayload(server.url)).updateAvailable).toBeUndefined();
-      saveConfig({ updateCheck: true });
-      process.env.PLANNOTATOR_UPDATE_CHECK = "0";
-      expect((await planPayload(server.url)).updateAvailable).toBeUndefined();
-    } finally {
-      server.stop();
-    }
-  });
-
-  test("the action follows the host: OpenCode copies the install command; an unmanaged binary copies it too", async () => {
-    setCliNoticeVersionForTests("0.28.10");
-    const server = await startPlannotatorServer({ plan: "# Plan", origin: "opencode", htmlContent: MINIMAL_HTML });
-    try {
-      const advert = (await planPayload(server.url)).updateAvailable as Record<string, string>;
-      expect(advert.action).toBe("opencode");
-      expect(advert.command).toContain("plannotator.ai/install");
-    } finally {
-      server.stop();
     }
     expect(updateActionFor("claude-code", true)).toBe("script");
     expect(updateActionFor("claude-code", false)).toBe("copy");
@@ -101,39 +74,18 @@ describe("updateAvailable on the payloads", () => {
 });
 
 describe("POST /api/update", () => {
-  test("cross-origin is refused; a dev build and an unmanaged binary cannot update", async () => {
+  test("preserves cross-origin guard and returns 409 update_disabled without touching update.lock", async () => {
     const server = await startReviewServer({ rawPatch: PATCH, gitRef: "HEAD", htmlContent: MINIMAL_HTML });
     try {
       setCliNoticeVersionForTests("0.28.10");
       const forged = await fetch(`${server.url}/api/update`, { method: "POST", headers: { "Content-Type": "text/plain", Origin: "https://evil.example" }, body: "{}" });
       expect(forged.status).toBe(403);
-      const unmanaged = await fetch(`${server.url}/api/update`, { method: "POST", body: "{}" });
-      expect(unmanaged.status).toBe(409);
-      expect((await unmanaged.json()).code).toBe("update_unmanaged");
-      setCliNoticeVersionForTests(undefined);
-      expect((await (await fetch(`${server.url}/api/update`, { method: "POST", body: "{}" })).json()).code).toBe("update_dev_build");
+      const disabled = await fetch(`${server.url}/api/update`, { method: "POST", body: "{}" });
+      expect(disabled.status).toBe(409);
+      expect((await disabled.json()).code).toBe("update_disabled");
+      expect(existsSync(join(dataDir, "update.lock"))).toBe(false);
     } finally {
       server.stop();
-    }
-  });
-
-  test("a managed binary while an update runs: refused, nothing started (once, under update.lock)", async () => {
-    // HOME whose ~/.local/bin/plannotator is this bun: the running binary counts as the install script's.
-    const home = mkdtempSync(join(tmpdir(), "plannotator-update-advert-home-"));
-    mkdirSync(join(home, ".local", "bin"), { recursive: true });
-    symlinkSync(realpathSync(process.execPath), join(home, ".local", "bin", "plannotator"));
-    process.env.HOME = home;
-    writeFileSync(join(dataDir, "update.lock"), "1");
-    setCliNoticeVersionForTests("0.28.10");
-    const server = await startAnnotateServer({ markdown: "# T", filePath: join(dataDir, "t.md"), htmlContent: MINIMAL_HTML });
-    try {
-      expect((await planPayload(server.url)).updateAvailable).toMatchObject({ action: "script" });
-      const res = await fetch(`${server.url}/api/update`, { method: "POST", body: "{}" });
-      expect(res.status).toBe(409);
-      expect((await res.json()).code).toBe("update_locked");
-    } finally {
-      server.stop();
-      rmSync(home, { recursive: true, force: true });
     }
   });
 });
@@ -184,7 +136,7 @@ describe("POST /api/update answers only this computer, and only for a session no
       const local = await rawPost(port, `localhost:${port}`);
       expect([local.status, local.body.code]).toEqual([403, "update_exposed"]);
       const diff = (await (await fetch(`http://127.0.0.1:${port}/api/diff`)).json()) as Record<string, unknown>;
-      expect(diff.updateAvailable).toMatchObject({ action: "copy" });
+      expect(diff.updateAvailable).toBeUndefined();
       expect(existsSync(join(dataDir, "update.lock"))).toBe(false);
     } finally {
       server.stop();
@@ -192,12 +144,11 @@ describe("POST /api/update answers only this computer, and only for a session no
     }
   });
 
-  test("--tailscale: the advert shows the command, and Update is refused even on loopback", async () => {
+  test("--tailscale: Update is refused on loopback", async () => {
     const home = managedHome();
     setCliNoticeVersionForTests("0.28.10");
     const server = await startAnnotateServer({ markdown: "# T", filePath: join(dataDir, "t.md"), htmlContent: MINIMAL_HTML, origin: "claude-code", tailnetPublished: true });
     try {
-      expect((await planPayload(server.url)).updateAvailable).toMatchObject({ action: "copy" });
       const res = await fetch(`${server.url}/api/update`, { method: "POST", body: "{}" });
       expect([res.status, (await res.json()).code]).toEqual([403, "update_exposed"]);
       expect(existsSync(join(dataDir, "update.lock"))).toBe(false);
@@ -218,43 +169,6 @@ describe("POST /api/update answers only this computer, and only for a session no
     } finally {
       server.stop();
       rmSync(home, { recursive: true, force: true });
-    }
-  });
-});
-
-
-describe("updateCheckFailing on the payloads (checking has failed for hours)", () => {
-  test("plan, annotate and review say so, with the install command; never beside updateAvailable", async () => {
-    setCliNoticeVersionForTests("0.28.12");
-    const since = Date.now() - 4 * 60 * 60_000;
-    writeUpdateState(
-      { latestRelease: { tag: "0.28.12", fetchedAt: since - 60_000 }, releaseCheck: { attemptedAt: Date.now(), failedAt: Date.now(), failingSince: since, error: "page: HTTP 200" } },
-      dataDir,
-    );
-    const plan = await startPlannotatorServer({ plan: "# Plan", origin: "claude-code", htmlContent: MINIMAL_HTML });
-    const annotate = await startAnnotateServer({ markdown: "# T", filePath: join(dataDir, "t.md"), htmlContent: MINIMAL_HTML, origin: "claude-code" });
-    const review = await startReviewServer({ rawPatch: PATCH, gitRef: "HEAD", htmlContent: MINIMAL_HTML, origin: "claude-code" });
-    try {
-      const expected = { since: new Date(since).toISOString(), error: "release page didn't answer as expected", command: expect.stringContaining("plannotator.ai/install.") };
-      for (const url of [plan.url, annotate.url]) {
-        const payload = await planPayload(url);
-        expect(payload.updateCheckFailing).toMatchObject(expected);
-        expect(payload.updateAvailable).toBeUndefined();
-      }
-      expect(((await (await fetch(`${review.url}/api/diff`)).json()) as Record<string, unknown>).updateCheckFailing).toMatchObject(expected);
-      // A newer release known: the advert, not the failing line.
-      setCliNoticeVersionForTests("0.28.10");
-      const payload = await planPayload(plan.url);
-      expect(payload.updateAvailable).toMatchObject({ version: "0.28.12" });
-      expect(payload.updateCheckFailing).toBeUndefined();
-      // Checks off (the person's choice): nothing.
-      setCliNoticeVersionForTests("0.28.12");
-      process.env.PLANNOTATOR_UPDATE_CHECK = "0";
-      expect((await planPayload(plan.url)).updateCheckFailing).toBeUndefined();
-    } finally {
-      plan.stop();
-      annotate.stop();
-      review.stop();
     }
   });
 });

@@ -217,10 +217,13 @@ describe("the routes, through a running Inbox", () => {
 });
 
 describe("a fetchable set", () => {
-  test("the pointer: the default address, or none when set off; never read without the picker asking", async () => {
-    expect(iconSetsPointer({})).toBe(INBOX_ICON_SETS_POINTER_DEFAULT);
+  test("the pointer: disabled by default, enabled when ASIS_ALLOW_UPSTREAM_ICONS=1 or overridden cleanly", async () => {
+    expect(iconSetsPointer({})).toBeNull();
+    expect(iconSetsPointer({ ASIS_ALLOW_UPSTREAM_ICONS: "1" })).toBe(INBOX_ICON_SETS_POINTER_DEFAULT);
     expect(iconSetsPointer({ PLANNOTATOR_ICON_SETS_URL: "" })).toBeNull();
     expect(iconSetsPointer({ PLANNOTATOR_ICON_SETS_URL: "off" })).toBeNull();
+    expect(iconSetsPointer({ PLANNOTATOR_ICON_SETS_URL: INBOX_ICON_SETS_POINTER_DEFAULT })).toBeNull();
+    expect(iconSetsPointer({ PLANNOTATOR_ICON_SETS_URL: INBOX_ICON_SETS_POINTER_DEFAULT, ASIS_ALLOW_UPSTREAM_ICONS: "1" })).toBe(INBOX_ICON_SETS_POINTER_DEFAULT);
     expect(iconSetsPointer({ PLANNOTATOR_ICON_SETS_URL: "http://127.0.0.1:1/x.json" })).toBe("http://127.0.0.1:1/x.json");
     let asked = 0;
     const counting = (async () => {
@@ -228,12 +231,14 @@ describe("a fetchable set", () => {
       return new Response("{}", { status: 404 });
     }) as unknown as typeof fetch;
     const dir = join(scratch("pn-icon-set-pointer-"), "icon-sets");
-    // The default pointer (which does not exist yet): listing, getting and resuming without the picker ask nothing.
-    const quiet = fetcherAt(dir, INBOX_ICON_SETS_POINTER_DEFAULT, { fetch: counting, classify: async () => "public" });
+    const blocked = fetcherAt(dir, INBOX_ICON_SETS_POINTER_DEFAULT, { fetch: counting, classify: async () => "public" });
+    expect(await blocked.list(true)).toEqual([]);
+    expect(asked).toBe(0);
+    // Custom pointer only asks when picker asks.
+    const quiet = fetcherAt(dir, "http://127.0.0.1:1/x.json", { fetch: counting, classify: async () => "public" });
     quiet.resume();
     expect(await quiet.list(false)).toEqual([]);
     expect(asked).toBe(0);
-    // The picker asks: one read, a missing pointer offers nothing, and is not asked again at once.
     expect(await quiet.list(true)).toEqual([]);
     expect(await quiet.list(true)).toEqual([]);
     expect(asked).toBe(1);

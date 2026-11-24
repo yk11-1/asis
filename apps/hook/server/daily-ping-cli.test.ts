@@ -1,11 +1,10 @@
 /**
- * The CLI's daily ping wiring (registerCliSession in index.ts) as a real
- * process: `plannotator annotate` from source with a release __CLI_VERSION__,
- * under the test sandbox, sends its tool's ping to a loopback receiver (never
- * the live host). The tool mapping itself is cliDailyPingTool's test.
+ * Verifies that the compiled/source CLI sends zero daily telemetry pings and
+ * creates no `ping.json` even when run with a release `__CLI_VERSION__` and
+ * a loopback telemetry receiver.
  */
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeStubbedHtml, stubHookDistHtml } from "../../../tests/helpers/hook-dist-stub";
@@ -17,18 +16,16 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-test("plannotator annotate sends the annotate ping, with the favicon config.json sets, once its session starts", async () => {
+test("asis annotate sends zero pings and never creates ping.json when a session starts", async () => {
   const stubs = stubHookDistHtml();
   cleanups.push(() => removeStubbedHtml(stubs));
-  const root = mkdtempSync(join(tmpdir(), "plannotator-cli-ping-"));
+  const root = mkdtempSync(join(tmpdir(), "asis-cli-ping-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const dataDir = join(root, "data");
   const home = join(root, "home");
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(dataDir, "ping.json"), JSON.stringify({ firstWeek: "2026-01-05" }));
   writeFileSync(join(root, "doc.md"), "# Doc\n");
-  // The favicon set in Settings rides the ping: config.json in the data dir.
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({ favicon: "glass" }));
 
   const bodies: string[] = [];
@@ -49,7 +46,6 @@ test("plannotator annotate sends the annotate ping, with the favicon config.json
       HOME: home,
       TMPDIR: tmpdir(),
       PLANNOTATOR_DATA_DIR: dataDir,
-      // The sandbox: the ping goes only to this loopback receiver.
       PLANNOTATOR_TEST_SANDBOX: root,
       PLANNOTATOR_TELEMETRY_URL: `http://127.0.0.1:${receiver.port}`,
       PLANNOTATOR_BROWSER: NO_BROWSER,
@@ -71,15 +67,7 @@ test("plannotator annotate sends the annotate ping, with the favicon config.json
     await proc.exited;
   });
 
-  const sent = () => {
-    try {
-      return (JSON.parse(readFileSync(join(dataDir, "ping.json"), "utf8")).sent ?? []) as string[];
-    } catch {
-      return [];
-    }
-  };
-  const end = Date.now() + 15_000;
-  while (!sent().includes("annotate") && Date.now() < end) await Bun.sleep(50);
-  expect(bodies).toEqual(['POST /ping {"version":"0.28.46","age_week":4,"tool":"annotate","first":1,"favicon":"glass"}']);
-  expect(sent()).toEqual(["annotate"]);
-}, 30_000);
+  await Bun.sleep(1000);
+  expect(bodies).toEqual([]);
+  expect(existsSync(join(dataDir, "ping.json"))).toBe(false);
+}, 15_000);

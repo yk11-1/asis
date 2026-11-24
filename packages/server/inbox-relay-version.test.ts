@@ -20,7 +20,7 @@ import type { ServerWebSocket } from "bun";
 import { decryptWithKey, deriveRelayKeys, encryptWithKey } from "@plannotator/core/crypto";
 import { InboxDevices } from "@plannotator/shared/inbox/devices";
 import { InboxStore } from "@plannotator/shared/inbox/store";
-import { commandTimeRefusal, createInboxRelay } from "./inbox-relay";
+import { commandTimeRefusal, createInboxRelay, DEFAULT_RELAY_URL, relayUrl } from "./inbox-relay";
 
 const PHONE = "dev_01M4H6G73M9H3Z32T859E72DPY";
 const AGENT = { kind: "agent" as const, host: "claude-code", session: "ses_a", name: null };
@@ -145,4 +145,11 @@ test("not_after that is not a time refuses the command rather than guess; a few 
   expect(commandTimeRefusal("2026-11-18T10:00:00.000Z", Date.parse("2026-11-18T10:00:05.001Z"))).toMatchObject({ status: 410, body: { now: "2026-11-18T10:00:05.001Z" } });
   expect(commandTimeRefusal("2026-11-18T10:00:00.000Z", Date.parse("2026-11-18T10:00:05.000Z"))).toBeNull();
   expect(commandTimeRefusal("2026-11-18T10:00:00.000Z", Date.parse("2026-11-18T10:00:00.000Z"))).toBeNull();
+});
+
+test("relayUrl disables upstream relay.plannotator.ai by default unless ASIS_ALLOW_UPSTREAM_RELAY=1", () => {
+  expect(relayUrl({})).toBe("");
+  expect(relayUrl({ PLANNOTATOR_RELAY_URL: DEFAULT_RELAY_URL })).toBe("");
+  expect(relayUrl({ ASIS_ALLOW_UPSTREAM_RELAY: "1" })).toBe(DEFAULT_RELAY_URL);
+  expect(relayUrl({ PLANNOTATOR_RELAY_URL: "http://127.0.0.1:8787" })).toBe("http://127.0.0.1:8787");
 });

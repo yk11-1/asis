@@ -19,10 +19,11 @@
  * them in step).
  */
 
-/** The feedback Worker's one route. The owner's deploy; swap the backend here. */
-export const PRODUCT_FEEDBACK_URL = "https://plannotator-feedback.plannotator.workers.dev/feedback";
-/** Overrides PRODUCT_FEEDBACK_URL (an http or https URL). Tests point it at a local server. */
+/** Upstream feedback endpoint is disabled in asis. */
+export const PRODUCT_FEEDBACK_URL = "";
+/** Overrides PRODUCT_FEEDBACK_URL (an http or https URL). */
 export const PRODUCT_FEEDBACK_URL_ENV = "PLANNOTATOR_FEEDBACK_URL";
+export const FEEDBACK_DISABLED_MESSAGE = "Upstream feedback is disabled in this local asis build.";
 
 export const FEEDBACK_MESSAGE_MAX = 4000;
 export const FEEDBACK_CONTACT_MAX = 200;
@@ -177,62 +178,13 @@ export function productFeedbackPayload(
   };
 }
 
-/** A Worker deployed before `agents` existed refuses the field by name (its strict validation). */
-function refusedAgentsField(status: number, error: unknown): boolean {
-  return status === 400 && typeof error === "string" && error.startsWith("Unknown field: agents");
-}
-
 export interface SendProductFeedbackOptions {
   url: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
 
-/** POSTs one submission. No cookies, no credentials, no redirects; the answer's body is never read beyond its error. */
-export async function sendProductFeedback(payload: ProductFeedbackPayload, options: SendProductFeedbackOptions): Promise<ProductFeedbackResult> {
-  // One deadline for the whole exchange: the resend gets only the time the first try left.
-  const deadline = Date.now() + (options.timeoutMs ?? FEEDBACK_TIMEOUT_MS);
-  const result = await sendOnce(payload, options);
-  // Fails open: a Worker older than the agent names refuses them, and the feedback goes again without them.
-  if ("reason" in result && payload.agents && refusedAgentsField(result.status ?? 0, result.reason)) {
-    const left = deadline - Date.now();
-    // Too little time to resend: nothing was saved (the refusal wrote nothing), and the person reads exactly that.
-    if (left < FEEDBACK_RESEND_MIN_MS) return { ok: false, reason: FEEDBACK_UNAVAILABLE, status: result.status, unavailable: true };
-    const { agents: _agents, ...without } = payload;
-    return sendOnce(without, { ...options, timeoutMs: left });
-  }
-  return result;
-}
-
-async function sendOnce(payload: ProductFeedbackPayload, options: SendProductFeedbackOptions): Promise<ProductFeedbackResult> {
-  const doFetch = options.fetch ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? FEEDBACK_TIMEOUT_MS);
-  try {
-    const res = await doFetch(options.url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      credentials: "omit",
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (res.ok) return { ok: true };
-    // A refusal is the Worker's 4xx with its JSON error (bad input, too big, too many). A 404 or 405 is
-    // a URL with no Worker on it (not deployed); a 5xx or anything else is the service failing.
-    if (res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 405) {
-      try {
-        const body = (await res.json()) as { error?: unknown };
-        if (typeof body.error === "string" && body.error) return { ok: false, reason: body.error.slice(0, 200), status: res.status, unavailable: false };
-      } catch {
-        // Not the Worker's JSON: unavailable, below.
-      }
-    }
-    return { ok: false, reason: FEEDBACK_UNAVAILABLE, status: res.status, unavailable: true };
-  } catch {
-    // Unreachable (DNS, refused, TLS), a redirect, or past the time limit: one plain line, no detail.
-    return { ok: false, reason: FEEDBACK_UNAVAILABLE, unavailable: true };
-  } finally {
-    clearTimeout(timer);
-  }
+/** Disabled in asis: never sends HTTP requests to upstream feedback workers. */
+export async function sendProductFeedback(_payload: ProductFeedbackPayload, _options: SendProductFeedbackOptions): Promise<ProductFeedbackResult> {
+  return { ok: false, reason: FEEDBACK_DISABLED_MESSAGE, unavailable: false };
 }

@@ -134,72 +134,10 @@ export type ReleaseListOutcome =
   | { outcome: "failed"; error: string };
 
 /**
- * Ask for the newest releases when it is time, cache the list and save the
- * notes it brings (see the header). Never throws.
+ * Disabled in asis: never fetches release lists from upstream.
  */
-export async function refreshReleaseList(deps: ReleaseListDeps): Promise<ReleaseListOutcome> {
-  if (!deps.enabled()) return { outcome: "disabled" };
-  const now = (deps.now ?? Date.now)();
-  const before = readReleaseList(deps.dataDir);
-  if (!deps.force && !isReleaseListDue(before, now)) return { outcome: "not-due" };
-  const keep = before?.releases ?? [];
-  try {
-    writeReleaseList({ ...(before ?? { releases: [] }), attemptedAt: now, releases: keep }, deps.dataDir);
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    updateLog(`could not write ${releaseListPath(deps.dataDir)}: ${error}`, deps.dataDir, "whats-new");
-    return { outcome: "failed", error };
-  }
-  const result = await (deps.fetchList ?? (() => fetchReleaseList()))();
-  if (!result.ok) {
-    const wait = result.rateLimited
-      ? Math.min(Math.max(result.retryAfterMs ?? RELEASE_LIST_RETRY_MS, RELEASE_LIST_RETRY_MS), RELEASE_LIST_RATE_LIMITED_MAX_MS)
-      : RELEASE_LIST_RETRY_MS;
-    try {
-      writeReleaseList(
-        {
-          attemptedAt: now,
-          ...(before?.fetchedAt !== undefined && { fetchedAt: before.fetchedAt }),
-          failedAt: now,
-          error: result.error.slice(0, 200),
-          ...(result.rateLimited && { retryAt: now + wait }),
-          releases: keep,
-        },
-        deps.dataDir,
-      );
-    } catch {}
-    // One line per run of failures, not one per hour.
-    if (!releaseListFailing(before) || before?.error !== result.error.slice(0, 200)) {
-      updateLog(`could not read the release list (${result.error}); next try in ${Math.round(wait / 60_000)}m`, deps.dataDir, "whats-new");
-    }
-    return { outcome: "failed", error: result.error };
-  }
-  const written: string[] = [];
-  const releases: ReleaseListCache["releases"] = [];
-  for (const release of result.releases) {
-    const version = normalizeStableVersion(release.tag);
-    if (!version || releases.some((r) => r.version === version)) continue;
-    const fresh = releaseNotesFrom(version, release);
-    releases.push({ version, ...(release.publishedAt && { publishedAt: release.publishedAt }), stamp: fresh.stamp });
-    if (!fresh.notes) continue; // GitHub's generated body (the written notes come later): nothing to read yet.
-    const saved = readReleaseNotes(version, deps.dataDir);
-    const missing = !hasReleaseNotesContent(saved);
-    // Saved without a TL;DR, from another body than this one: written again, once (the stamps then match).
-    const backfilled = !missing && (saved.tldr?.length ?? 0) === 0 && saved.stamp !== fresh.stamp;
-    if (!missing && !backfilled) continue;
-    try {
-      writeReleaseNotes(fresh, deps.dataDir);
-      written.push(version);
-    } catch (err) {
-      updateLog(`could not save the release notes for ${version}: ${err instanceof Error ? err.message : String(err)}`, deps.dataDir, "whats-new");
-    }
-  }
-  releases.sort((a, b) => compareStableVersions(b.version, a.version) ?? 0);
-  try {
-    writeReleaseList({ attemptedAt: now, fetchedAt: now, releases }, deps.dataDir);
-  } catch {}
-  if (releaseListFailing(before)) updateLog(`the release list answered again (${releases.length} releases)`, deps.dataDir, "whats-new");
-  return { outcome: "fetched", versions: releases.map((r) => r.version), written };
+export async function refreshReleaseList(_deps: ReleaseListDeps): Promise<ReleaseListOutcome> {
+  return { outcome: "disabled" };
 }
 
 /** One release in the panel (GET /api/inbox/whats-new/releases). */

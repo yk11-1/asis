@@ -62,4 +62,36 @@ describe("generateRemoteShareUrl", () => {
     expect(stderr).toContain("Payload too large (max 5 MB encrypted)");
     expect(stderr).toContain("HTML sharing uses the paste service");
   });
+
+  test("disables upstream share.plannotator.ai and workers.dev by default, allowing opt-in via ASIS_ALLOW_UPSTREAM_SHARE=1", async () => {
+    const fetchImpl = mock(async () =>
+      new Response(JSON.stringify({ id: "opt123" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    ) as typeof fetch;
+
+    await expect(
+      generateRemoteShareUrl("# Plan", undefined, { env: {} }),
+    ).rejects.toThrow("Upstream sharing (share.plannotator.ai) is disabled");
+
+    await expect(
+      generateRemoteShareUrl("# Plan", "https://share.plannotator.ai", { env: {} }),
+    ).rejects.toThrow("Upstream sharing (share.plannotator.ai) is disabled");
+
+    await expect(
+      generateRemoteShareUrl("", "https://share.example.test", {
+        rawHtml: "<!doctype html><h1>Hello</h1>",
+        pasteApiUrl: "https://plannotator-paste.plannotator.workers.dev",
+        fetchImpl,
+        env: {},
+      }),
+    ).rejects.toThrow("Upstream paste sharing is disabled");
+    expect(fetchImpl).toHaveBeenCalledTimes(0);
+
+    const optedIn = await generateRemoteShareUrl("# Plan", undefined, {
+      env: { ASIS_ALLOW_UPSTREAM_SHARE: "1" },
+    });
+    expect(optedIn.startsWith("https://share.plannotator.ai/#")).toBe(true);
+  });
 });

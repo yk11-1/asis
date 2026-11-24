@@ -120,493 +120,93 @@ const post = (server: InboxServer, path: string, body: unknown = {}, headers: Re
     body: JSON.stringify(body),
   });
 
-describe("the sidebar button", () => {
-  test("appears as soon as an update is AVAILABLE (a newer release, nothing installed), from one check", async () => {
+describe("updates disabled in local asis build", () => {
+  test("the Inbox never fetches releases, never offers an update button, and never exposes upgrade command", async () => {
+    writeUpdateState({ latestRelease: { tag: "0.28.12", fetchedAt: NOW - 1000 } }, dataDir);
     const server = await start();
-    const update = await waitFor(() => health(server), (u) => u !== null);
-    expect(update).toMatchObject({ available: true, state: "available", version: "0.28.12", current: "0.28.10", action: "script" });
-    // Many health ticks later, GitHub was asked once.
-    await Bun.sleep(200);
-    expect(fetches).toBe(1);
-    // The list model carries the same, for the page's first paint.
-    const list = await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/threads`)).json();
-    expect(list.update).toMatchObject({ state: "available", version: "0.28.12" });
-  });
-
-  test("off (config): no request, no button", async () => {
-    saveConfig({ updateCheck: false });
-    const server = await start();
-    await Bun.sleep(200);
-    expect(await health(server)).toBeNull();
-    expect(fetches).toBe(0);
-  });
-
-  test("off (env) wins over config", async () => {
-    saveConfig({ updateCheck: true });
-    process.env.PLANNOTATOR_UPDATE_CHECK = "0";
-    const server = await start();
-    await Bun.sleep(200);
-    expect(await health(server)).toBeNull();
-    expect(fetches).toBe(0);
-  });
-
-  test("a dev build shows nothing and asks nobody", async () => {
-    const server = await start({ version: "dev" });
-    await Bun.sleep(200);
-    expect(await health(server)).toBeNull();
-    expect(fetches).toBe(0);
-  });
-
-  test("a binary the install script does not manage: available, with the command instead of Update now", async () => {
-    const server = await start({
-      updates: { fetchRelease: latest(), isManaged: () => false, listSessions: () => [], launchInstaller: (l) => void launches.push(l) },
-    });
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ state: "available", action: "copy" });
-    const refused = await post(server, "/api/inbox/update");
-    expect(refused.status).toBe(409);
-    expect((await refused.json()).code).toBe("update_unmanaged");
-    expect(launches).toHaveLength(0);
-  });
-});
-
-describe("when the Inbox asks (the release page, minutes after a release)", () => {
-  const page = (versions: () => string): (() => Promise<FetchReleaseResult>) => async () => {
-    fetches++;
-    return { ok: true, release: { tag: versions() } };
-  };
-  const noApi = async (): Promise<FetchReleaseResult> => {
-    throw new Error("the API is never asked while the page answers");
-  };
-
-  test("every start asks, though the last answer is minutes old: a restart never waits out an old answer", async () => {
-    const minutesAgo = NOW - 5 * 60 * 1000;
-    writeUpdateState({ latestRelease: { tag: "0.28.10", fetchedAt: minutesAgo }, releaseCheck: { attemptedAt: minutesAgo } }, dataDir);
-    const server = await start({
-      updates: { fetchReleasePage: page(() => "0.28.12"), fetchRelease: noApi, fetchReleaseTag: tagged(), isManaged: () => true, listSessions: () => [] },
-    });
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ state: "available", version: "0.28.12" });
-    await Bun.sleep(200);
-    expect(fetches).toBe(1);
-    expect(readUpdateState(dataDir).releaseCheck?.source).toBe("page");
-  });
-
-  test("a page load asks when the answer is over a minute old, never more often", async () => {
-    let clock = NOW;
-    let version = "0.28.10";
-    const server = await start({
-      updates: {
-        now: () => clock,
-        fetchReleasePage: page(() => version),
-        fetchRelease: noApi,
-        fetchReleaseTag: tagged(),
-        isManaged: () => true,
-        listSessions: () => [],
-      },
-    });
-    await waitFor(async () => fetches, (n) => n === 1);
-    expect(await health(server)).toBeNull();
-    version = "0.28.12";
-    // Reloads inside the minute: the cache answers.
-    for (let i = 0; i < 3; i++) await fetch(`http://127.0.0.1:${server.port}/`);
     await Bun.sleep(150);
-    expect(fetches).toBe(1);
-    // A minute later a reload asks, and the button follows.
-    clock += 61_000;
-    await fetch(`http://127.0.0.1:${server.port}/`);
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ state: "available", version: "0.28.12" });
-    expect(fetches).toBe(2);
-  });
+    expect(await health(server)).toBeNull();
+    expect(fetches).toBe(0);
 
-  test("the health tick asks every 10 minutes", async () => {
-    let clock = NOW;
-    let version = "0.28.10";
-    const server = await start({
-      updates: { now: () => clock, fetchReleasePage: page(() => version), fetchRelease: noApi, isManaged: () => true, listSessions: () => [] },
-    });
-    await waitFor(async () => fetches, (n) => n === 1);
-    version = "0.28.12";
-    clock += 9 * 60 * 1000;
-    await Bun.sleep(200);
-    expect(fetches).toBe(1);
-    clock += 60 * 1000;
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ version: "0.28.12" });
-    expect(fetches).toBe(2);
-  });
+    const list = await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/threads`)).json();
+    expect(list.update).toBeNull();
+    expect(list.updated).toBeNull();
 
-  test("the redirect carries no notes: the dialog's summary is fetched by the release's tag", async () => {
-    const server = await start({
-      updates: { fetchReleasePage: page(() => "0.28.12"), fetchRelease: noApi, fetchReleaseTag: tagged(), isManaged: () => true, listSessions: () => [] },
-    });
-    await waitFor(() => health(server), (u) => u !== null);
-    const details = await waitFor(
-      async () => (await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/update`)).json()) as { summary: string },
-      (d) => d.summary !== "",
-    );
-    expect(details.summary).toBe("Notes for 0.28.12.");
-  });
-
-  test("the dialog's open reviews leave out OpenCode's in-process ones (they keep no binary open)", async () => {
-    const open = (mode: "plan" | "review", host?: "opencode") => ({
-      pid: 4242, port: 1, url: "http://localhost:1", mode, project: "p", startedAt: "2026-10-01T00:00:00Z", label: mode, ...(host ? { host } : {}),
-    });
-    const server = await start({
-      updates: { fetchRelease: latest(), fetchReleaseTag: tagged(), isManaged: () => true, listSessions: () => [open("plan"), open("review", "opencode")] },
-    });
-    await waitFor(() => health(server), (u) => u !== null);
-    const details = (await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/update`)).json()) as { sessions: { mode: string }[] };
-    expect(details.sessions.map((s) => s.mode)).toEqual(["plan"]);
-  });
-
-  test("an API locked out by its rate limit never hides a release the page names", async () => {
-    writeUpdateState({ releaseCheck: { attemptedAt: NOW - 20 * 60 * 1000, apiAttemptedAt: NOW - 20 * 60 * 1000, apiRetryAt: NOW + 5 * 60 * 60 * 1000 } }, dataDir);
-    const server = await start({
-      updates: { fetchReleasePage: page(() => "0.28.12"), fetchRelease: noApi, isManaged: () => true, listSessions: () => [] },
-    });
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ state: "available", version: "0.28.12" });
-  });
-});
-
-describe("Update now", () => {
-  test("runs the install script once; a second press while it runs is refused", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    const first = await post(server, "/api/inbox/update");
-    expect(first.status).toBe(200);
-    expect((await first.json()).update).toMatchObject({ state: "updating", version: "0.28.12" });
-    const second = await post(server, "/api/inbox/update");
-    expect(second.status).toBe(409);
-    expect((await second.json()).code).toBe("update_locked");
-    expect(launches.map((l) => l.version)).toEqual(["v0.28.12"]);
-    expect(readUpdateState(dataDir).pending).toMatchObject({ version: "0.28.12", by: "person" });
-  });
-
-  test("the installer gets the login shell's PATH once the Inbox has read it (claude and nvm's node outside its own PATH)", async () => {
-    // A sandboxed Inbox's login shell is PLANNOTATOR_TEST_LAUNCH_PATH (inbox.ts), never the person's.
-    const saved = { sandbox: process.env.PLANNOTATOR_TEST_SANDBOX, path: process.env.PLANNOTATOR_TEST_LAUNCH_PATH };
-    process.env.PLANNOTATOR_TEST_SANDBOX = "1";
-    process.env.PLANNOTATOR_TEST_LAUNCH_PATH = "/opt/login-shell/bin:/usr/bin";
-    try {
-      const server = await start();
-      await waitFor(() => health(server), (u) => u !== null);
-      // New message's sessions read is what reads the login shell.
-      await fetch(`http://127.0.0.1:${server.port}/api/inbox/sessions`);
-      await Bun.sleep(100);
-      expect((await post(server, "/api/inbox/update")).status).toBe(200);
-      expect(launches).toHaveLength(1);
-      expect(launches[0]!.extraPath).toEqual(["/opt/login-shell/bin", "/usr/bin"]);
-    } finally {
-      if (saved.sandbox === undefined) delete process.env.PLANNOTATOR_TEST_SANDBOX;
-      else process.env.PLANNOTATOR_TEST_SANDBOX = saved.sandbox;
-      if (saved.path === undefined) delete process.env.PLANNOTATOR_TEST_LAUNCH_PATH;
-      else process.env.PLANNOTATOR_TEST_LAUNCH_PATH = saved.path;
-    }
-  });
-
-  test("a tab left open on an older Inbox (another serverSession) gets 409 and starts nothing", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    for (const path of ["/api/inbox/update", "/api/inbox/update/snooze", "/api/inbox/update/check"]) {
-      const res = await post(server, path, { serverSession: "0".repeat(32) });
-      expect([path, res.status, (await res.json()).code]).toEqual([path, 409, "session_mismatch"]);
-    }
-    expect(launches).toHaveLength(0);
-    expect(readUpdateState(dataDir).snooze).toBeUndefined();
-  });
-
-  test("a cross-site page cannot start it", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    expect((await post(server, "/api/inbox/update", {}, { Origin: "https://evil.example" })).status).toBe(403);
-    expect(launches).toHaveLength(0);
-  });
-
-  test("an install the person started that failed shows Update failed; a background one does not", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.12", fetchedAt: NOW }, pending: { version: "0.28.12", fromVersion: "0.28.10", startedAt: NOW } }, dataDir);
-    writeFileSync(join(dataDir, "update-result.json"), JSON.stringify({ version: "v0.28.12", exitCode: 1 }));
-    const background = await start();
-    expect(await waitFor(() => health(background), (u) => u !== null)).toMatchObject({ state: "available" });
-    background.stop();
-    writeUpdateState({ ...readUpdateState(dataDir), pending: { version: "0.28.12", fromVersion: "0.28.10", startedAt: NOW, by: "person" } }, dataDir);
-    const person = await start();
-    expect(await waitFor(() => health(person), (u) => u !== null)).toMatchObject({ state: "failed", version: "0.28.12" });
-    const details = await (await fetch(`http://127.0.0.1:${person.port}/api/inbox/update`)).json();
-    expect(details.failure).toMatchObject({ exit_code: 1 });
-  });
-
-  // The failure dialog's way out depends on why the download failed: the
-  // last run's lines in update.log carry update-prepare's certificate hint.
-  test("a download refused at TLS says so in the failure details (75 only, the last run only)", async () => {
-    writeUpdateState(
-      { latestRelease: { tag: "0.28.12", fetchedAt: NOW }, pending: { version: "0.28.12", fromVersion: "0.28.10", startedAt: NOW, by: "person" } },
-      dataDir,
-    );
-    writeFileSync(join(dataDir, "update-result.json"), JSON.stringify({ version: "v0.28.12", exitCode: 75 }));
-    writeFileSync(
-      join(dataDir, "update.log"),
-      `update: could not download the update (install script: offline); nothing was changed\n[2026-10-26T00:00:00Z] update: install.sh exited 75\n` +
-        `update: could not download the update (install script: 127.0.0.1: unable to verify the first certificate); nothing was changed\n${UPDATE_TLS_HINT.untrusted}\n[2026-10-27T00:00:00Z] update: install.sh exited 75\n`,
-    );
-    const server = await start();
-    expect(await waitFor(() => health(server), (u) => u !== null)).toMatchObject({ state: "failed" });
     const details = await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/update`)).json();
-    expect(details.failure).toMatchObject({ exit_code: 75, tls: "untrusted" });
+    expect(details.update).toBeNull();
+    expect(details.updated).toBeNull();
+    expect(details.command).toBe("");
+    expect(details.check).toMatchObject({ on: false, env: false, failing: null });
+    expect(details.auto_update).toEqual({ on: false, env: false, supported: false });
   });
 
-  test("an untrusted certificate puts the release page first on macOS only", () => {
+  test("POST update, check, and snooze are safely rejected without launching anything, while session/origin guards stay intact", async () => {
+    writeUpdateState({ latestRelease: { tag: "0.28.12", fetchedAt: NOW - 1000 } }, dataDir);
+    const server = await start();
+
+    // Session & origin guards remain active before disabled handlers.
+    for (const path of ["/api/inbox/update", "/api/inbox/update/snooze", "/api/inbox/update/check"]) {
+      const stale = await post(server, path, { serverSession: "0".repeat(32) });
+      expect([path, stale.status, (await stale.json()).code]).toEqual([path, 409, "session_mismatch"]);
+    }
+    expect((await post(server, "/api/inbox/update", {}, { Origin: "https://evil.example" })).status).toBe(403);
+
+    const checkRes = await post(server, "/api/inbox/update/check", { serverSession: server.serverSession });
+    expect(checkRes.status).toBe(200);
+    expect(await checkRes.json()).toMatchObject({
+      checked: { ok: false, error: "Updates are disabled in this local asis build." },
+      latest: null,
+      update: null,
+      check: { on: false, env: false },
+    });
+
+    const updateRes = await post(server, "/api/inbox/update", { serverSession: server.serverSession });
+    expect(updateRes.status).toBe(409);
+    expect((await updateRes.json()).code).toBe("update_unmanaged");
+
+    const snoozeRes = await post(server, "/api/inbox/update/snooze", { serverSession: server.serverSession });
+    expect(snoozeRes.status).toBe(409);
+    expect(fetches).toBe(0);
+    expect(launches).toHaveLength(0);
+  });
+
+  test("settings route still persists config flags and rejects invalid types without enabling checks", async () => {
+    const server = await start();
+    const saved = await post(server, "/api/inbox/settings", { serverSession: server.serverSession, auto_update: true });
+    expect(saved.status).toBe(200);
+    expect(loadConfig().autoUpdate).toBe(true);
+    expect((await post(server, "/api/inbox/settings", { serverSession: server.serverSession, auto_update: "yes" })).status).toBe(422);
+    expect((await post(server, "/api/inbox/settings", { serverSession: server.serverSession, update_check: false })).status).toBe(200);
+    expect(loadConfig().updateCheck).toBe(false);
+    expect(await health(server)).toBeNull();
+    expect(fetches).toBe(0);
+  });
+
+  test("What's new reads only locally saved release notes and never triggers upstream fetches", async () => {
+    writeReleaseNotes({ version: "0.28.10", notes: "Saved locally.", highlights: [] }, dataDir);
+    const server = await start();
+    const hit = await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=0.28.10`);
+    expect(hit.status).toBe(200);
+    expect(await hit.json()).toMatchObject({ version: "0.28.10", current: "0.28.10", notes: "Saved locally.", since: null, skipped: [] });
+
+    const missing = await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=0.28.12`);
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).code).toBe("notes_not_found");
+    expect((await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=../x`)).status).toBe(404);
+    expect(fetches).toBe(0);
+  });
+
+  test("pure failureDetails classifies TLS and staging reasons from update.log", () => {
     const log = join(dataDir, "update.log");
     writeFileSync(log, `${UPDATE_TLS_HINT.untrusted}\n[2026-10-27T00:00:00Z] update: install.sh exited 75\n`);
     expect(failureDetails(75, log, "darwin")).toEqual({ exit_code: 75, log, tls: "untrusted", release_first: true });
     expect(failureDetails(75, log, "linux")).toEqual({ exit_code: 75, log, tls: "untrusted" });
     writeFileSync(log, `${UPDATE_TLS_HINT.revoked}\n[2026-10-27T00:00:00Z] update: install.sh exited 75\n`);
     expect(failureDetails(75, log, "darwin")).toEqual({ exit_code: 75, log, tls: "revoked" });
-  });
 
-  test("a 75 whose run could not stage the update carries the plain reason, not a download failure", () => {
-    const log = join(dataDir, "update.log");
     writeFileSync(log, `${UPDATE_STAGING_PREFIX}the temp folder /tmp is full (ENOSPC); nothing was changed\n[t] update: install.sh exited 75\n`);
     expect(failureDetails(75, log, "linux")).toEqual({ exit_code: 75, log, prepare: "the temp folder /tmp is full (ENOSPC)" });
     expect(failureDetails(1, log, "linux")).toEqual({ exit_code: 1, log });
-  });
-});
-
-describe("Remind me tomorrow, Settings, What's new", () => {
-  test("Remind me tomorrow hides the button for this version, server-side", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    expect((await post(server, "/api/inbox/update/snooze")).status).toBe(200);
-    expect(await health(server)).toBeNull();
-    expect(readUpdateState(dataDir).snooze?.version).toBe("0.28.12");
-  });
-
-  test("the dialog's checkbox writes autoUpdate to config.json; the notices switch writes updateCheck", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    const saved = await post(server, "/api/inbox/settings", { auto_update: true });
-    expect(saved.status).toBe(200);
-    expect((await saved.json()).updates.auto_update).toEqual({ on: true, env: null });
-    expect(loadConfig().autoUpdate).toBe(true);
-    expect((await post(server, "/api/inbox/settings", { auto_update: "yes" })).status).toBe(422);
-    expect((await post(server, "/api/inbox/settings", { update_check: false })).status).toBe(200);
-    expect(loadConfig().updateCheck).toBe(false);
-    // Off stops the automatic checks only: the release already known stays one click away.
-    expect((await health(server))?.state).toBe("available");
-  });
-
-  test("What's new: the notes, and the releases skipped in between", async () => {
-    const server = await start();
-    await waitFor(() => health(server), (u) => u !== null);
-    const notes = await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=0.28.12`)).json();
-    expect(notes).toMatchObject({ version: "0.28.12", current: "0.28.10", notes: "A patch release for the Inbox." });
-    expect(notes.skipped.map((h: { version: string }) => h.version)).toEqual(["0.28.11"]);
-    expect((await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=../x`)).status).toBe(404);
-  });
-
-  test("the first start on a newer version than the last one offers What's new for that run", async () => {
-    writeUpdateState({ inboxVersion: "0.28.9" }, dataDir);
-    const server = await start();
-    const list = await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/threads`)).json();
-    expect(list.updated).toBe("0.28.10");
-    server.stop();
-    const again = await start();
-    expect((await (await fetch(`http://127.0.0.1:${again.port}/api/inbox/threads`)).json()).updated).toBeNull();
-  });
-
-  test("the releases skipped before an update are still listed after it, across restarts", async () => {
-    // The Inbox ran 0.28.7; this run is 0.28.10. The notes for 0.28.10 list 0.28.8 and 0.28.9.
-    writeUpdateState({ inboxVersion: "0.28.7" }, dataDir);
-    writeReleaseNotes(
-      {
-        version: "0.28.10",
-        notes: "Notes for 0.28.10.",
-        highlights: [
-          { version: "0.28.9", text: "Nine" },
-          { version: "0.28.8", text: "Eight" },
-          { version: "0.28.7", text: "Seven" },
-        ],
-      },
-      dataDir,
-    );
-    const whatsNew = async (server: InboxServer, version: string) =>
-      (await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=${version}`)).json()) as {
-        current: string;
-        since: string | null;
-        skipped: { version: string }[];
-      };
-    const first = await start();
-    const page = await whatsNew(first, "0.28.10");
-    expect(page.current).toBe("0.28.10");
-    expect(page.since).toBe("0.28.7");
-    expect(page.skipped.map((h) => h.version)).toEqual(["0.28.9", "0.28.8"]);
-    const state = readUpdateState(dataDir);
-    expect(state.inboxVersion).toBe("0.28.10");
-    expect(state.inboxPreviousVersion).toBe("0.28.7");
-    // A newer release still counts from the version this Inbox runs.
-    expect((await whatsNew(first, "0.28.12")).since).toBe("0.28.10");
-    first.stop();
-
-    // A restart on the same version keeps it.
-    const again = await start();
-    const kept = await whatsNew(again, "0.28.10");
-    expect(kept.since).toBe("0.28.7");
-    expect(kept.skipped.map((h) => h.version)).toEqual(["0.28.9", "0.28.8"]);
-    again.stop();
-
-    // A downgrade forgets it: there is no update to count from.
-    const older = await start({ version: "0.28.9" });
-    expect(readUpdateState(dataDir).inboxPreviousVersion).toBeUndefined();
-    expect((await whatsNew(older, "0.28.10")).since).toBe("0.28.9");
-  });
-});
-
-describe("What's new for a version installed outside the Inbox (no notes saved)", () => {
-  // A fake release API on loopback, reached the way the Inbox reaches GitHub
-  // (PLANNOTATOR_UPDATE_API_URL), so the default tag fetch runs for real.
-  let api: ReturnType<typeof Bun.serve>;
-  let tagRequests: string[];
-  let answer: (version: string) => Response | Promise<Response>;
-  let savedUrl: string | undefined;
-
-  beforeEach(() => {
-    tagRequests = [];
-    answer = (version) =>
-      Response.json({ tag_name: `v${version}`, body: `## What's New in v${version}\n\nWhat ${version} brings.\n\n## Install / Update\n` });
-    api = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        const m = /\/releases\/tags\/v(\d+\.\d+\.\d+)$/.exec(path);
-        if (!m) return new Response("not found", { status: 404 });
-        tagRequests.push(m[1]!);
-        return answer(m[1]!);
-      },
-    });
-    savedUrl = process.env.PLANNOTATOR_UPDATE_API_URL;
-    process.env.PLANNOTATOR_UPDATE_API_URL = `http://127.0.0.1:${api.port}/releases/latest`;
-    // The Inbox ran 0.28.9 before; this run is 0.28.10, installed by the script run by hand.
-    writeUpdateState({ inboxVersion: "0.28.9" }, dataDir);
-  });
-
-  afterEach(() => {
-    api.stop(true);
-    if (savedUrl === undefined) delete process.env.PLANNOTATOR_UPDATE_API_URL;
-    else process.env.PLANNOTATOR_UPDATE_API_URL = savedUrl;
-  });
-
-  /** The real tag fetch (no fetchReleaseTag stub). */
-  const startReal = (extra: { whatsNewWaitMs?: number } = {}) =>
-    start({
-      updates: { fetchRelease: latest(), isManaged: () => true, listSessions: () => [], launchInstaller: () => {}, ...extra },
-    });
-  const listUpdated = async (server: InboxServer) =>
-    ((await (await fetch(`http://127.0.0.1:${server.port}/api/inbox/threads`)).json()) as { updated: string | null }).updated;
-  const whatsNew = (server: InboxServer, version: string) =>
-    fetch(`http://127.0.0.1:${server.port}/api/inbox/whats-new?version=${version}`);
-
-  test("the link shows, and the page gets the notes fetched by the release's tag, asked once", async () => {
-    const server = await startReal();
-    expect(await listUpdated(server)).toBe("0.28.10");
-    const res = await whatsNew(server, "0.28.10");
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ version: "0.28.10", current: "0.28.10", notes: "What 0.28.10 brings." });
-    expect((await whatsNew(server, "0.28.10")).status).toBe(200);
-    expect(tagRequests).toEqual(["0.28.10"]);
-    expect(await listUpdated(server)).toBe("0.28.10");
-  });
-
-  test("update checks off and no notes saved: no link, no request", async () => {
-    process.env.PLANNOTATOR_UPDATE_CHECK = "0";
-    const server = await startReal();
-    expect(await listUpdated(server)).toBeNull();
-    const res = await whatsNew(server, "0.28.10");
-    expect(res.status).toBe(404);
-    expect((await res.json()).code).toBe("notes_not_found");
-    await Bun.sleep(150); // a few health ticks
-    expect(tagRequests).toEqual([]);
-  });
-
-  test("update checks off but the notes are saved: the link shows", async () => {
-    process.env.PLANNOTATOR_UPDATE_CHECK = "0";
-    writeReleaseNotes({ version: "0.28.10", notes: "Saved before.", highlights: [] }, dataDir);
-    const server = await startReal();
-    expect(await listUpdated(server)).toBe("0.28.10");
-    expect((await (await whatsNew(server, "0.28.10")).json()).notes).toBe("Saved before.");
-    expect(tagRequests).toEqual([]);
-  });
-
-  test("the fetch fails: the link goes away and the page is not asked to wait for nothing", async () => {
-    answer = () => new Response("rate limited", { status: 403 });
-    const server = await startReal();
-    expect(await waitFor(() => listUpdated(server), (v) => v === null)).toBeNull();
-    expect((await whatsNew(server, "0.28.10")).status).toBe(404);
-    // One attempt, then the notes' 6 h back-off: the tick and the route ask no more.
-    await Bun.sleep(150);
-    expect(tagRequests).toEqual(["0.28.10"]);
-  });
-
-  test("a slow answer: the route says notes_loading, and the next ask gets the notes", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    answer = async (version) => {
-      await gate;
-      return Response.json({ tag_name: `v${version}`, body: `## What's New in v${version}\n\nLate notes.\n` });
-    };
-    const server = await startReal({ whatsNewWaitMs: 50 });
-    const first = await whatsNew(server, "0.28.10");
-    expect(first.status).toBe(503);
-    expect(first.headers.get("retry-after")).toBe("1");
-    expect((await first.json()).code).toBe("notes_loading");
-    release();
-    const later = await waitFor(
-      async () => (await whatsNew(server, "0.28.10")).status,
-      (status) => status === 200,
-    );
-    expect(later).toBe(200);
-    expect(tagRequests).toEqual(["0.28.10"]);
-  });
-
-  test("notes saved without a What's New part (before the release body was edited) are fetched again", async () => {
-    writeReleaseNotes({ version: "0.28.10", notes: "", highlights: [] }, dataDir);
-    const server = await startReal();
-    expect(await listUpdated(server)).toBe("0.28.10");
-    expect((await (await whatsNew(server, "0.28.10")).json()).notes).toBe("What 0.28.10 brings.");
-    expect(tagRequests).toEqual(["0.28.10"]);
-  });
-
-  // The 0.28.37 bug: the Inbox started on the new version while the release
-  // still carried GitHub's generated body; the written notes replaced it 39 s
-  // later, and the link stayed hidden for the whole run (a 24 h back-off).
-  test("asked before the release notes were written: the link shows once the 15-minute retry saves them, without a restart", async () => {
-    let clock = Date.now();
-    const publishedAt = new Date(clock - 60_000).toISOString();
-    let written = false;
-    answer = (version) =>
-      Response.json({
-        tag_name: `v${version}`,
-        published_at: publishedAt,
-        body: written ? `## What's New in v${version}\n\nWhat ${version} brings.\n\n## Install / Update\n` : "## What's Changed\n\n* a PR\n",
-      });
-    const server = await start({
-      updates: { fetchRelease: latest(), now: () => clock, isManaged: () => true, listSessions: () => [], launchInstaller: () => {} },
-    });
-    // The generated body saved no notes: the link goes, and the ticks ask no more for now.
-    expect(await waitFor(() => listUpdated(server), (v) => v === null)).toBeNull();
-    await Bun.sleep(150); // a few health ticks
-    expect(tagRequests).toEqual(["0.28.10"]);
-
-    written = true;
-    clock += RELEASE_NOTES_PENDING_RETRY_MS;
-    // The next health tick asks again, saves the notes, and the list (and the event stream) carry the link.
-    expect(await waitFor(() => listUpdated(server), (v) => v === "0.28.10")).toBe("0.28.10");
-    expect(tagRequests).toEqual(["0.28.10", "0.28.10"]);
-    expect((await (await whatsNew(server, "0.28.10")).json()).notes).toBe("What 0.28.10 brings.");
-  });
-
-  test("a version this Inbox has no reason to show is never fetched", async () => {
-    const server = await startReal();
-    expect((await whatsNew(server, "0.27.1")).status).toBe(404);
-    await whatsNew(server, "0.28.10");
-    expect(tagRequests).toEqual(["0.28.10"]);
   });
 });
 
@@ -755,7 +355,7 @@ describe("the sound (config.json inboxSound)", () => {
     expect(await claim(first)).toBe(false);
     first.stop();
     const updated = await start({ version: "0.28.12" });
-    expect((await (await fetch(`http://127.0.0.1:${updated.port}/api/inbox/threads`)).json()).updated).toBe("0.28.12");
+    expect((await (await fetch(`http://127.0.0.1:${updated.port}/api/inbox/threads`)).json()).updated).toBeNull();
     expect(await claim(updated)).toBe(false);
     expect(loadConfig().inboxSound).toEqual({ dialogShownFor: "0.28.10" });
   });

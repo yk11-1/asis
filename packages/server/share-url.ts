@@ -11,31 +11,49 @@ import { encrypt } from "@plannotator/shared/crypto";
 const DEFAULT_SHARE_BASE = "https://share.plannotator.ai";
 const DEFAULT_PASTE_API = "https://plannotator-paste.plannotator.workers.dev";
 
+function isUpstreamShareUrl(raw: string): boolean {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "share.plannotator.ai" || host === "plannotator-paste.plannotator.workers.dev";
+  } catch {
+    return false;
+  }
+}
+
 export interface RemoteShareOptions {
   rawHtml?: string;
   pasteApiUrl?: string;
   fetchImpl?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
  * Generate a share URL from plan markdown content.
  *
- * Returns the full hash-based URL. For remote sessions, this lets the
- * user open the plan in their local browser without any backend needed.
+ * Upstream sharing (share.plannotator.ai / workers.dev) is disabled by default
+ * in asis unless ASIS_ALLOW_UPSTREAM_SHARE=1 or custom share/paste URLs are configured.
  */
 export async function generateRemoteShareUrl(
   plan: string,
   shareBaseUrl?: string,
   options: RemoteShareOptions = {},
 ): Promise<string> {
-  const base = shareBaseUrl || DEFAULT_SHARE_BASE;
+  const allowUpstream = (options.env ?? process.env).ASIS_ALLOW_UPSTREAM_SHARE === "1";
+  const base = shareBaseUrl?.trim() || (allowUpstream ? DEFAULT_SHARE_BASE : "");
+  if (!base || (isUpstreamShareUrl(base) && !allowUpstream)) {
+    throw new Error("Upstream sharing (share.plannotator.ai) is disabled in this local asis build. Set ASIS_ALLOW_UPSTREAM_SHARE=1 to opt in.");
+  }
   if (options.rawHtml) {
+    const pasteApi = options.pasteApiUrl?.trim() || (allowUpstream ? DEFAULT_PASTE_API : "");
+    if (!pasteApi || (isUpstreamShareUrl(pasteApi) && !allowUpstream)) {
+      throw new Error("Upstream paste sharing is disabled in this local asis build. Set ASIS_ALLOW_UPSTREAM_SHARE=1 to opt in.");
+    }
     // Callers that start from a local file should pass self-contained HTML
     // so sibling assets keep working after the payload leaves the machine.
     return generateRemotePasteShareUrl(
       { p: plan, a: [], h: options.rawHtml, r: "html" },
       base,
-      options.pasteApiUrl,
+      pasteApi,
       options.fetchImpl,
     );
   }
@@ -119,12 +137,13 @@ export async function writeRemoteShareLink(
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const pasteHint = options.rawHtml
+    const disabled = reason.includes("disabled in this local asis build");
+    const pasteHint = !disabled && options.rawHtml
       ? " HTML sharing uses the paste service; check PLANNOTATOR_PASTE_URL or try a smaller/self-contained HTML file."
       : "";
     process.stderr.write(
       `\n  Warning: could not create remote share link for ${noun}.\n` +
-      `  ${reason}.${pasteHint}\n\n`
+      `  ${reason}${reason.endsWith(".") ? "" : "."}${pasteHint}\n\n`
     );
   }
 }

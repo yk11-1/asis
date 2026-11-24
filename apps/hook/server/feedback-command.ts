@@ -21,13 +21,9 @@
 
 import {
   FEEDBACK_CATEGORIES,
+  FEEDBACK_DISABLED_MESSAGE,
   FEEDBACK_HEREDOC_END,
-  FEEDBACK_UNAVAILABLE,
   feedbackInputError,
-  feedbackOsName,
-  productFeedbackPayload,
-  productFeedbackUrl,
-  sendProductFeedback,
   type FeedbackCategory,
 } from "@plannotator/core/product-feedback";
 import { FEEDBACK_COMMAND_USAGE } from "./cli";
@@ -86,24 +82,6 @@ export function parseFeedbackCommand(argv: readonly string[]): ParsedFeedbackCom
   return { ok: true, help: false, stdin, message, category, contact };
 }
 
-/** Reads stdin up to FEEDBACK_STDIN_MAX_BYTES as UTF-8; null when there is more. */
-async function readStdin(stream: ReadableStream<Uint8Array>): Promise<string | null> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > FEEDBACK_STDIN_MAX_BYTES) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks));
-}
-
 /** The heredoc's one closing newline goes; any other whitespace is the person's. */
 export function stdinMessage(text: string): string {
   return text.endsWith("\r\n") ? text.slice(0, -2) : text.endsWith("\n") ? text.slice(0, -1) : text;
@@ -127,42 +105,11 @@ export interface FeedbackCommandDeps {
 export async function runFeedbackCommand(argv: readonly string[], deps: FeedbackCommandDeps): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
   const err = deps.err ?? ((line: string) => console.error(line));
-  const usage = (error: string) => {
-    err(error);
-    err("Run 'plannotator feedback --help' for usage.");
-    return 2;
-  };
   const parsed = parseFeedbackCommand(argv);
-  if (!parsed.ok) return usage(parsed.error);
-  if (parsed.help) {
+  if (parsed.ok && parsed.help) {
     out(FEEDBACK_COMMAND_USAGE);
     return 0;
   }
-  let message = parsed.message;
-  if (parsed.stdin) {
-    if (deps.stdinIsTTY ?? process.stdin.isTTY === true) return usage(`--stdin reads the message from a pipe or heredoc. ${USAGE_HINT}`);
-    const text = await readStdin(deps.stdin ?? (Bun.stdin.stream() as ReadableStream<Uint8Array>)).catch(() => "");
-    if (text === null) return usage("The message on stdin is too long: keep it under 4,000 characters.");
-    message = stdinMessage(text);
-    const invalid = feedbackInputError({ message, category: parsed.category, contact: parsed.contact });
-    if (invalid) return usage(invalid === "Write your feedback first." ? `stdin was empty. ${USAGE_HINT}` : invalid);
-  }
-  let result: Awaited<ReturnType<typeof sendProductFeedback>>;
-  try {
-    const payload = productFeedbackPayload(
-      { message, category: parsed.category, contact: parsed.contact },
-      { version: deps.version, os: feedbackOsName(deps.platform ?? process.platform), surface: "cli" },
-    );
-    result = await sendProductFeedback(payload, { url: productFeedbackUrl(deps.env), fetch: deps.fetch, timeoutMs: deps.timeoutMs });
-  } catch {
-    // Never a stack trace: anything unexpected reads as the service being unavailable.
-    result = { ok: false, reason: FEEDBACK_UNAVAILABLE, unavailable: true };
-  }
-  if (!result.ok) {
-    // Unavailable: the plain line as it is. A refusal: the Worker's words.
-    err(result.unavailable ? result.reason : `Not sent: ${result.reason}`);
-    return 1;
-  }
-  out("Sent");
-  return 0;
+  err(FEEDBACK_DISABLED_MESSAGE);
+  return 1;
 }

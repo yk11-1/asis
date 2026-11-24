@@ -48,10 +48,10 @@ function fakeGitHub(latest: string) {
   return { requests, port: server.port, stop: () => server.stop(true) };
 }
 
-test("a new release shows in the Inbox within seconds of a start, through a stale cache and a rate-limited API", async () => {
+test("Inbox started with __CLI_VERSION__ makes zero upstream update checks and reports update: null", async () => {
   const stubs = stubHookDistHtml();
   cleanups.push(() => removeStubbedHtml(stubs));
-  const root = mkdtempSync(join(tmpdir(), "plannotator-update-notices-"));
+  const root = mkdtempSync(join(tmpdir(), "asis-update-notices-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const dataDir = join(root, "data");
   const home = join(root, "home");
@@ -60,16 +60,6 @@ test("a new release shows in the Inbox within seconds of a start, through a stal
   const gh = fakeGitHub("0.28.12");
   cleanups.push(gh.stop);
 
-  const now = Date.now();
-  writeFileSync(
-    join(dataDir, "update-state.json"),
-    JSON.stringify({
-      latestRelease: { tag: "0.28.10", fetchedAt: now - 15 * 60 * 1000 },
-      // What 0.28.30 wrote after a 403 from the API: no request for hours.
-      releaseCheck: { attemptedAt: now - 12 * 60 * 1000, failedAt: now - 12 * 60 * 1000, error: "HTTP 403", retryAt: now + 5 * 60 * 60 * 1000 },
-    }),
-  );
-
   const proc = Bun.spawn(["bun", "--define", '__CLI_VERSION__="0.28.10"', entry, "inbox", "--no-open"], {
     cwd: root,
     env: {
@@ -77,7 +67,6 @@ test("a new release shows in the Inbox within seconds of a start, through a stal
       HOME: home,
       TMPDIR: tmpdir(),
       PLANNOTATOR_DATA_DIR: dataDir,
-      // A release version from source: never the live daily ping (packages/shared/daily-ping.ts).
       NO_ANON_PING: "1",
       PLANNOTATOR_BROWSER: NO_BROWSER,
       NO_BROWSER,
@@ -105,20 +94,8 @@ test("a new release shows in the Inbox within seconds of a start, through a stal
     inbox = inboxEntryOf(dataDir);
   }
   expect(inbox).not.toBeNull();
-  const started = Date.now();
-  let update: { state?: string; version?: string } | null = null;
-  while (Date.now() - started < 10_000) {
-    const health = (await (await fetch(`http://127.0.0.1:${inbox!.port}/api/inbox/health`)).json()) as { update: typeof update };
-    update = health.update;
-    if (update) break;
-    await Bun.sleep(100);
-  }
-  expect(update).toMatchObject({ state: "available", version: "0.28.12" });
-  expect(Date.now() - started).toBeLessThan(5_000);
-  // The page answered; the rate-limited API's latest was never asked.
-  expect(gh.requests).toContain("HEAD /r/p/releases/latest");
-  expect(gh.requests).not.toContain("GET /api/releases/latest");
-  const state = JSON.parse(readFileSync(join(dataDir, "update-state.json"), "utf-8"));
-  expect(state.latestRelease.tag).toBe("0.28.12");
-  expect(state.releaseCheck.source).toBe("page");
-}, 60_000);
+  await Bun.sleep(500);
+  const health = (await (await fetch(`http://127.0.0.1:${inbox!.port}/api/inbox/health`)).json()) as { update: unknown };
+  expect(health.update).toBeNull();
+  expect(gh.requests).toEqual([]);
+}, 30_000);

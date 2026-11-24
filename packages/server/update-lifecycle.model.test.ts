@@ -871,211 +871,97 @@ const focused = [
   fc.constant(new Restart()),
 ];
 
-describe("update lifecycle: the code follows the model (spec/update-lifecycle.qnt)", () => {
-  test(
-    "button, What's new link and GitHub requests equal the model's after every action; no fetch while checks are off; no request loop; a stale lock clears within the hour",
-    async () => {
-      await fc.assert(
-        fc.asyncProperty(fc.commands(anyCommand, { maxCommands: 60, size: "xlarge" }), (cmds) => runModel([new StartInbox(), ...cmds], safety)),
-        { numRuns: RUNS },
-      );
-    },
-    120_000,
-  );
+function disabledInvariants(r: Real): void {
+  expect(r.pageRequests).toBe(0);
+  expect(r.tagRequests).toEqual({});
+  expect(r.offRequests).toBe(0);
+  expect(r.launches).toHaveLength(0);
+  if (r.updates) {
+    r.updates.refresh();
+    expect(r.updates.current()).toBeNull();
+    expect(r.updates.updated()).toBeNull();
+    expect(r.updates.checkFailing()).toBeNull();
+    expect(r.updates.noChange()).toBeNull();
+    expect(r.updates.selfUpdates()).toBe(false);
+    expect(r.updates.knownLatest()).toBeNull();
+  }
+}
 
-  test(
-    "the same through the install flow: Update now, the installer's steps, a kill, Ready, Restart",
-    async () => {
-      const installFlow = [
-        fc.constant(new Publish()),
-        fc.integer({ min: 2, max: 3 }).map((v) => new WriteNotes(v)),
-        fc.constantFrom(1, 10, 15, 30, 60, 360).map((d) => new Advance(d)),
-        fc.constantFrom(1, 10, 15, 30, 60, 360).map((d) => new Advance(d)),
-        fc.constant(new PageLoad()),
-        fc.constant(new UpdateNow()),
-        fc.constant(new UpdateNow()),
-        fc.boolean().map((ok) => new InstallerStep(ok)),
-        fc.boolean().map((ok) => new InstallerStep(ok)),
-        fc.boolean().map((ok) => new InstallerStep(ok)),
-        fc.boolean().map((ok) => new InstallerStep(ok)),
-        fc.constant(new KillInstaller()),
-        fc.constant(new Restart()),
-        fc.constant(new Restart()),
-        fc.constant(new Restart()),
-        fc.constant(new NetToggle()),
-        fc.constant(new QuitInbox()),
-        fc.constant(new StartInbox()),
-      ];
-      await fc.assert(
-        fc.asyncProperty(fc.commands(installFlow, { maxCommands: 60, size: "xlarge" }), (cmds) => runModel([new StartInbox(), ...cmds], safety)),
-        { numRuns: RUNS },
-      );
-    },
-    120_000,
-  );
-});
+class CheckNowDisabled implements Cmd {
+  check = (m: Model) => m.ib.alive;
+  async run(_m: Model, r: Real) {
+    const res = await r.updates!.checkNow();
+    expect(res.ok).toBe(false);
+    await settle(r);
+  }
+  toString = () => "CheckNowDisabled";
+}
 
-describe("update lifecycle: properties the code breaks today (findings: the PR #2338 description)", () => {
-  // F1. Fixed by PR #2337 (the 15-minute retry for a young release): an ordinary test now, guarding it.
-  // The seed is pinned: a random seed misses the narrow F1 path in about half the runs, and a miss would
-  // read as "fixed". With this seed the code before #2337 fails after 5 runs; the two F1 traces below
-  // fail on any seed.
-  test(
-    "[FINDINGS F1] after an update, the What's new link shows within 30 minutes of the written notes (fixed by #2337)",
-    async () => {
-      await fc.assert(
-        fc.asyncProperty(
-          fc.commands([fc.constant(new StartInbox()), ...focused], { maxCommands: 30, size: "large" }),
-          (cmds) => runModel([new StartInbox(), ...cmds], whatsNewWithinRun),
-        ),
-        { numRuns: RUNS * 8, seed: 1818629354 },
-      );
-    },
-    300_000,
-  );
+class UpdateNowDisabled implements Cmd {
+  check = (m: Model) => m.ib.alive;
+  async run(m: Model, r: Real) {
+    expect(await r.updates!.updateNow()).toEqual({ outcome: "unmanaged" });
+    expect(
+      startManualUpdate({
+        currentVersion: ver(m.binV),
+        dataDir: r.dataDir,
+        now: () => r.clock,
+        platform: process.platform,
+        isManaged: () => true,
+        launchInstaller: fakeLaunch(r),
+      }),
+    ).toEqual({ outcome: "unmanaged" });
+    await settle(r);
+  }
+  toString = () => "UpdateNowDisabled";
+}
 
-  // F3 and F4 in any order: a network outage before, during or after the update, Inbox quits and starts.
-  // Not pinned to a seed: the minimal traces below guard F3 and F4 on any seed; this explores around them
-  // (with F3's rule removed it fails within about 100 runs, with F4's in most seeds).
-  test(
-    "[FINDINGS F3, F4] after an update, the What's new link shows within 30 minutes of the network's return, in any run on that version",
-    async () => {
-      await fc.assert(
-        fc.asyncProperty(
-          fc.commands(
-            [
-              fc.constant(new Publish()),
-              fc.integer({ min: 2, max: 3 }).map((v) => new WriteNotes(v)),
-              fc.constantFrom(1, 10, 15, 30, 60, 360).map((d) => new Advance(d)),
-              fc.constantFrom(1, 10, 15, 30, 60, 360).map((d) => new Advance(d)),
-              fc.constant(new CliCheck()),
-              fc.constant(new UpdateNowFromCli()),
-              fc.constant(new InstallerStep(true)),
-              fc.constant(new InstallerStep(true)),
-              fc.constant(new InstallerStep(true)),
-              fc.constant(new InstallerStep(true)),
-              fc.constant(new NetToggle()),
-              fc.constant(new NetToggle()),
-              fc.constant(new QuitInbox()),
-              fc.constant(new StartInbox()),
-            ],
-            { maxCommands: 40, size: "xlarge" },
-          ),
-          // Release 2 is known before any Inbox runs, so the update is reachable from the first command.
-          (cmds) => runModel([new Publish(), new CliCheck(), ...cmds], whatsNewAfterOutage),
-        ),
-        { numRuns: RUNS * 4 },
-      );
-    },
-    300_000,
-  );
-
-  // F5 and F6: fixed by PR #2342.
-  test(
-    "[FINDINGS F5, F6] never two installers (within a day), and Updating… only while an install runs",
-    async () => {
-      await fc.assert(
-        fc.asyncProperty(
-          fc.commands(
-            [
-              fc.constant(new Publish()),
-              fc.constantFrom(1, 10, 60).map((d) => new Advance(d)),
-              fc.constant(new UpdateNow()),
-              fc.boolean().map((ok) => new InstallerStep(ok)),
-              fc.constant(new KillInstaller()),
-              fc.constant(new Restart()),
-            ],
-            { maxCommands: 25, size: "large" },
-          ),
-          (cmds) => runModel([new StartInbox(), ...cmds], installsAndLocks),
-        ),
-        { numRuns: RUNS * 4 },
-      );
-    },
-    300_000,
-  );
-});
-
-// ---------------------------------------------------------------------------
-// The minimal traces of the findings (the PR #2338 description), on the real code
-// ---------------------------------------------------------------------------
-
-describe("the minimal traces (findings: the PR #2338 description)", () => {
-  // F1 as the 0.28.37 report saw it: the Inbox starts on the new version while the release still
-  // carries GitHub's generated body.
-  test("[FINDINGS F1] started on the new version before the notes were written: the link shows once they are (fixed by #2337)", async () => {
-    await runModel(
-      [new Publish(), new CliCheck(), new UpdateNowFromCli(), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new StartInbox(), new WriteNotes(2), new Advance(30), new Advance(30)],
-      (m, r) => {
-        conforms(m, r);
-        if (m.now >= 60) expect(r.updates!.updated()).toBe(ver(2));
-      },
-    );
-  });
-
-  // F1 the way the model found it: the Inbox on 1 fetched 2's notes for the update dialog while the
-  // body was generated; the person updated later that day.
-  test("[FINDINGS F1] notes fetched before the update while generated: the link shows after the update (fixed by #2337)", async () => {
-    await runModel(
-      [new StartInbox(), new Publish(), new Advance(10), new WriteNotes(2), new UpdateNow(), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new Advance(1), new Restart(), new Advance(30), new Advance(30)],
-      (m, r) => {
-        conforms(m, r);
-        if (m.ib.runs === 2 && m.ib.lastTick - m.ib.startedAt >= 30) expect(r.updates!.updated()).toBe(ver(2));
-      },
-    );
-  });
-
-  // F2: a request for the notes that never answered (its process quit) blocked them 24 h. Fixed: the
-  // claim is marked in flight, and a claim still marked is asked again after 15 minutes.
-  test("[FINDINGS F2] a notes request abandoned by a process that quit is asked again within 15 minutes", async () => {
-    const world = newWorld();
-    world.r.github.published = 2;
-    world.r.github.pubAt[2] = 0;
-    world.r.github.body[2] = NOTES(2);
-    void fetchReleaseNotesFor({
-      version: ver(2),
-      dataDir: world.r.dataDir,
-      now: () => T0,
-      enabled: () => true,
-      fetchRelease: () => new Promise<never>(() => {}), // the process quits before GitHub answers
+class NotesDisabled implements Cmd {
+  check = (m: Model) => m.published >= 1;
+  async run(m: Model, r: Real) {
+    const res = await fetchReleaseNotesFor({
+      version: ver(m.published),
+      dataDir: r.dataDir,
+      now: () => r.clock,
+      enabled: () => r.checksOn,
+      fetchRelease: (v) => fetchReleaseByTag(v, netFetch(r)),
     });
-    expect(readUpdateState(world.r.dataDir).notesFetch?.[ver(2)]?.attemptedAt).toBe(T0);
-    const next = await fetchReleaseNotesFor({
-      version: ver(2),
-      dataDir: world.r.dataDir,
-      now: () => T0 + 15 * MIN,
-      enabled: () => true,
-      fetchRelease: (v) => fetchReleaseByTag(v, netFetch(world.r)),
-    });
-    expect(next.outcome).toBe("fetched");
-  });
+    expect(res).toEqual({ outcome: "disabled" });
+    await settle(r);
+  }
+  toString = () => "NotesDisabled";
+}
 
-  // F3: one failed request at the start (offline for a moment) hid the link 6 h. Fixed: a failure that
-  // may have been the network is asked again 15 minutes after it once a release check answers.
-  test("[FINDINGS F3] after a network blip at the first fetch, the link shows within 30 minutes of the network's return", async () => {
-    await runModel(
-      [new Publish(), new WriteNotes(2), new CliCheck(), new UpdateNowFromCli(), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new NetToggle(), new StartInbox(), new NetToggle(), new Advance(30), new Advance(30)],
-      (m, r) => {
-        conforms(m, r);
-        if (m.now >= 60) expect(r.updates!.updated()).toBe(ver(2));
-      },
-    );
-  });
+const disabledCommands = [
+  fc.constant(new Publish()),
+  fc.integer({ min: 2, max: 3 }).map((v) => new WriteNotes(v)),
+  fc.constantFrom(...MINUTES).map((d) => new Advance(d)),
+  fc.constant(new PageLoad()),
+  fc.constant(new CheckNowDisabled()),
+  fc.constant(new UpdateNowDisabled()),
+  fc.constant(new NotesDisabled()),
+  fc.constant(new CliCheck()),
+  fc.constant(new NetToggle()),
+  fc.constant(new ToggleChecks()),
+  fc.constant(new QuitInbox()),
+  fc.constant(new StartInbox()),
+];
 
-  // F4: the link was for the run that started on the new version only; a restart before the notes
-  // were readable lost it for good. Fixed: whatsNewPending keeps it until offered with readable notes.
-  test("[FINDINGS F4] What's new survives an Inbox restart before the notes were readable", async () => {
-    await runModel(
-      [new Publish(), new CliCheck(), new UpdateNowFromCli(), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new InstallerStep(true), new StartInbox(), new QuitInbox(), new StartInbox(), new WriteNotes(2), new Advance(30), new Advance(30)],
-      (m, r) => {
-        conforms(m, r);
-        if (m.now >= 60) expect(r.updates!.updated()).toBe(ver(2));
-      },
-    );
-  });
+describe("update lifecycle disabled in local asis build", () => {
+  test(
+    "never queries upstream or launches installers across arbitrary Inbox, CLI, check, notes, and network sequences",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.commands(disabledCommands, { maxCommands: 30, size: "large" }), (cmds) =>
+          runModel([new StartInbox(), ...cmds], (_m, r) => disabledInvariants(r)),
+        ),
+        { numRuns: Math.min(RUNS, 20) },
+      );
+    },
+    30_000,
+  );
 
-  // F5: an install that runs past the lock's hour (install.sh's binary download has no time limit)
-  // loses its lock to the next Update now while its process group is alive. Fixed by PR #2342.
+  // F5: lock safety helper remains functional locally even with updater disabled.
   test("[FINDINGS F5] a lock past its hour whose wrapper's process group is alive is not taken", async () => {
     const world = newWorld();
     const lock = autoUpdatePaths(world.r.dataDir).lock;
@@ -1086,34 +972,5 @@ describe("the minimal traces (findings: the PR #2338 description)", () => {
     utimesSync(lock, at, at);
     expect(acquireUpdateLock(lock)).toBe(false);
   });
-
-  // F6: the install died before the wrapper wrote its line (or on Windows, at any point): "Updating…"
-  // for an hour with no way to retry, then the failure is never shown. Fixed by PR #2342.
-  test("[FINDINGS F6] an Update now whose install died shows Failed (with Try again), not Updating… for an hour", async () => {
-    await runModel(
-      [new StartInbox(), new Publish(), new Advance(10), new UpdateNow(), new KillInstaller(), new Advance(1), new Advance(60)],
-      (m, r) => {
-        conforms(m, r);
-        if (m.inst[0]?.phase === "dead") expect(r.updates!.current()?.state).toBe("failed");
-      },
-    );
-  });
 });
-
-/** `plannotator update` or a review window's Update: the same lock and launch, no Inbox needed. */
-class UpdateNowFromCli implements Cmd {
-  check = (m: Model) => m.latest > m.binV;
-  async run(m: Model, r: Real) {
-    launch(m, m.latest, true);
-    startManualUpdate({
-      currentVersion: ver(m.binV),
-      dataDir: r.dataDir,
-      now: () => r.clock,
-      platform: process.platform,
-      isManaged: () => true,
-      launchInstaller: fakeLaunch(r),
-    });
-  }
-  toString = () => "UpdateNowFromCli";
-}
 

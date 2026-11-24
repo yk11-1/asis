@@ -51,39 +51,28 @@ import { join, posix, win32 } from "node:path";
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { loadConfig, resolveAutoUpdate, resolveUpdateCheck } from "@plannotator/shared/config";
 import {
-  buildUpdateAdvert,
-  cachedLatestTag,
   compareStableVersions,
   INSTALL_FLAG_SPELLINGS,
-  INSTALL_PS1_URL,
-  INSTALL_SH_URL,
   installerFlagArgs,
-  isAllowedOverrideUrl,
   isNewerStableVersion,
-  installCommandFor,
-  PI_UPDATE_COMMAND,
-  knownLatestRelease,
   normalizeStableVersion,
   parseStableVersion,
-  patchUpdateState,
-  releaseCheckFailing,
   readInstallFlags,
   readUpdateState,
   releaseUrlFor,
-  runReleaseCheck,
   updateLog,
   type FetchReleaseResult,
   type InstallFlagId,
-  buildUpdateCheckFailing,
   type UpdateAction,
   type UpdateAdvert,
   type UpdateCheckFailingAdvert,
   type UpdateState,
 } from "@plannotator/shared/update-check";
+
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
 import { isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { checkServerSession, serverSessionMismatchBody } from "@plannotator/shared/server-session";
-import { listLiveSessions, listSessions, type SessionInfo } from "./sessions";
+import { type SessionInfo } from "./sessions";
 
 // The version helpers and the install-flag allowlist moved to
 // @plannotator/shared/update-check (vendored to Pi); re-exported so existing
@@ -580,140 +569,9 @@ export type AutoUpdateOutcome =
   | "launched"
   | "launch-failed";
 
-function releaseFetcher(deps: Pick<AutoUpdateDeps, "fetchRelease" | "fetchLatestTag">): () => Promise<FetchReleaseResult> {
-  if (deps.fetchRelease) return deps.fetchRelease;
-  const fetchTag = deps.fetchLatestTag;
-  return async () => {
-    const tag = fetchTag ? await fetchTag() : null;
-    return tag === null ? { ok: false, error: "no response" } : { ok: true, release: { tag } };
-  };
-}
-
-export async function runAutoUpdateCheck(deps: AutoUpdateDeps): Promise<AutoUpdateOutcome> {
-  const current = deps.currentVersion;
-  if (!current || !parseStableVersion(current)) return "dev-build";
-  if (!deps.enabled()) return "disabled";
-  if (deps.checksEnabled && !deps.checksEnabled()) return "checks-off";
-  if (!deps.isManaged()) return "unmanaged";
-
-  const paths = autoUpdatePaths(deps.dataDir);
-  const state = readAutoUpdateState(deps.dataDir);
-  const now = deps.now();
-  if (!isCheckDue(state, now)) return "throttled";
-
-  // Claim the window before the network call so concurrent session starts do
-  // not all query GitHub.
-  patchUpdateState((s) => ({ ...s, lastCheckAt: now }), deps.dataDir);
-  // Give the window back when nothing was installed for a reason that is not
-  // "checked and up to date": the next session start retries (the release
-  // check's own 10-minute backoff still bounds the requests).
-  const restoreWindow = () =>
-    patchUpdateState((s) => {
-      const next = { ...s };
-      if (state.lastCheckAt === undefined) delete next.lastCheckAt;
-      else next.lastCheckAt = state.lastCheckAt;
-      return next;
-    }, deps.dataDir);
-
-  // The shared release check answers from its 10-minute cache, or asks GitHub once
-  // (it reduces the tag to a canonical X.Y.Z, since the tag ends up as an
-  // installer argument).
-  let latest = cachedLatestTag(state, now);
-  if (!latest) {
-    const checked = await runReleaseCheck({
-      dataDir: deps.dataDir,
-      now: () => now,
-      enabled: () => true,
-      ...(deps.fetchReleasePage && { fetchReleasePage: deps.fetchReleasePage }),
-      fetchRelease: releaseFetcher(deps),
-    });
-    latest = checked.outcome === "checked" ? checked.version : null;
-    if (!latest) {
-      // The check failed (or waits out its back-off), but an earlier one
-      // already named a newer release: install that one. Without this, a
-      // check that keeps failing would leave auto-update "active" (the
-      // review toast steps aside for it) while it never installs.
-      const known = knownLatestRelease(readAutoUpdateState(deps.dataDir));
-      if (known && isNewerStableVersion(known.version, current)) {
-        latest = known.version;
-        log(`could not check for a newer release; installing ${latest}, the newest one known`, deps.dataDir);
-      } else {
-        restoreWindow();
-        return "no-release";
-      }
-    }
-  }
-  if (!isNewerStableVersion(latest, current)) return "up-to-date";
-
-  // Safe updates: a version whose download did not match the checksum
-  // Plannotator fetched waits 1, 3, then 7 days before the background tries
-  // it again (the 24 h window is spent: one check a day, never a loop).
-  const backoff = noteMismatchResult(state, readAutoUpdateResult(deps.dataDir));
-  if (backoff !== state.mismatchBackoff) patchUpdateState((s) => ({ ...s, mismatchBackoff: backoff }), deps.dataDir);
-  if (isMismatchBackedOff(backoff, latest, now)) {
-    log(
-      `v${latest} is held back until ${new Date(backoff!.lastAttemptAt + mismatchBackoffMs(backoff!.attempts)).toISOString()}: its last download did not match the checksum Plannotator fetched`,
-      deps.dataDir,
-    );
-    return "backed-off";
-  }
-
-  const others = otherOpenSessions(deps.listSessions(), deps.pid);
-  if (others.length > 0) {
-    // Do not spend the 24h install window: the next session start retries,
-    // answering from the cached release while it is under 10 minutes old, and
-    // otherwise through the release check's own throttle.
-    restoreWindow();
-    log(
-      `${latest} is available; skipped because ${others.length} other Plannotator session(s) are open`,
-      deps.dataDir,
-    );
-    return "sessions-open";
-  }
-
-  if (!acquireUpdateLock(paths.lock)) {
-    log("another update is already running", deps.dataDir);
-    return "locked";
-  }
-
-  const version = latest;
-  try {
-    try {
-      unlinkSync(paths.result);
-    } catch {}
-    patchUpdateState(
-      (s) => ({ ...s, lastCheckAt: now, pending: { version, fromVersion: current, startedAt: now } }),
-      deps.dataDir,
-    );
-    const remembered = readInstallFlags(deps.dataDir);
-    if (remembered.problem) log(remembered.problem, deps.dataDir);
-    const flagNote = remembered.flags.length > 0 ? ` with ${remembered.flags.join(", ")}` : "";
-    log(`installing v${version} (from v${current})${flagNote}`, deps.dataDir);
-    deps.launchInstaller({
-      version: `v${version}`,
-      logPath: paths.log,
-      resultPath: paths.result,
-      lockPath: paths.lock,
-      platform: deps.platform,
-      flags: remembered.flags,
-    });
-    return "launched";
-  } catch (err) {
-    abortLaunch(version, err, deps.dataDir);
-    return "launch-failed";
-  }
-}
-
-/** A launch that never started: record a failed result and release the lock. */
-function abortLaunch(version: string, err: unknown, dataDir?: string): void {
-  const paths = autoUpdatePaths(dataDir);
-  log(`could not start the installer: ${err instanceof Error ? err.message : String(err)}`, dataDir);
-  try {
-    writeFileSync(paths.result, JSON.stringify({ version: version.replace(/^v/, ""), exitCode: -1 }) + "\n");
-  } catch {}
-  try {
-    unlinkSync(paths.lock);
-  } catch {}
+/** Disabled in asis: auto-update never checks upstream or spawns an installer. */
+export async function runAutoUpdateCheck(_deps: AutoUpdateDeps): Promise<AutoUpdateOutcome> {
+  return "disabled";
 }
 
 // ---------------------------------------------------------------------------
@@ -740,42 +598,8 @@ export type ManualUpdateBegin =
  * machine knows about, never one a caller names, so a request can never pick
  * a downgrade.
  */
-export function beginManualUpdate(deps: ManualUpdateDeps): ManualUpdateBegin {
-  const current = deps.currentVersion;
-  if (!current || !parseStableVersion(current)) return { outcome: "dev-build" };
-  if (!deps.isManaged()) return { outcome: "unmanaged" };
-  const latest = knownLatestRelease(readAutoUpdateState(deps.dataDir));
-  if (!latest) return { outcome: "no-release" };
-  if (!isNewerStableVersion(latest.version, current)) return { outcome: "up-to-date" };
-  const paths = autoUpdatePaths(deps.dataDir);
-  if (!acquireUpdateLock(paths.lock)) {
-    log("Update now: another update is already running", deps.dataDir);
-    return { outcome: "locked" };
-  }
-  const now = deps.now();
-  try {
-    unlinkSync(paths.result);
-  } catch {}
-  patchUpdateState(
-    (s) => ({ ...s, pending: { version: latest.version, fromVersion: current, startedAt: now, by: "person" } }),
-    deps.dataDir,
-  );
-  const remembered = readInstallFlags(deps.dataDir);
-  if (remembered.problem) log(remembered.problem, deps.dataDir);
-  const flagNote = remembered.flags.length > 0 ? ` with ${remembered.flags.join(", ")}` : "";
-  log(`Update now: installing v${latest.version} (from v${current})${flagNote}`, deps.dataDir);
-  return {
-    outcome: "ready",
-    fromVersion: current,
-    launch: {
-      version: `v${latest.version}`,
-      logPath: paths.log,
-      resultPath: paths.result,
-      lockPath: paths.lock,
-      platform: deps.platform,
-      flags: remembered.flags,
-    },
-  };
+export function beginManualUpdate(_deps: ManualUpdateDeps): ManualUpdateBegin {
+  return { outcome: "unmanaged" };
 }
 
 export type ManualUpdateOutcome =
@@ -783,229 +607,46 @@ export type ManualUpdateOutcome =
   | { outcome: "launch-failed"; version: string }
   | { outcome: "dev-build" | "unmanaged" | "no-release" | "up-to-date" | "locked" };
 
-/** Update now, detached: what the Inbox and a review window's Update button run. */
+/** Disabled in asis: manual updates never launch an installer. */
 export function startManualUpdate(
-  deps: ManualUpdateDeps & { launchInstaller: (launch: InstallerLaunch) => void },
+  _deps: ManualUpdateDeps & { launchInstaller: (launch: InstallerLaunch) => void },
 ): ManualUpdateOutcome {
-  const begun = beginManualUpdate(deps);
-  if (begun.outcome !== "ready") return begun;
-  const version = begun.launch.version.replace(/^v/, "");
-  try {
-    deps.launchInstaller(begun.launch);
-    return { outcome: "launched", version };
-  } catch (err) {
-    abortLaunch(version, err, deps.dataDir);
-    return { outcome: "launch-failed", version };
-  }
+  return { outcome: "unmanaged" };
 }
 
-/** startManualUpdate for this process: the compiled CLI's own binary and data dir. */
-export function startManualUpdateForThisBinary(currentVersion: string | undefined): ManualUpdateOutcome {
-  return startManualUpdate({
-    currentVersion,
-    dataDir: getPlannotatorDataDir(),
-    now: Date.now,
-    platform: process.platform,
-    isManaged: () => isManagedBinary(process.execPath),
-    launchInstaller,
-  });
+/** Disabled in asis: manual updates never launch an installer. */
+export function startManualUpdateForThisBinary(_currentVersion: string | undefined): ManualUpdateOutcome {
+  return { outcome: "unmanaged" };
 }
+
+const DISABLED_UPDATE_MESSAGE = "Updates are disabled in this local asis build.";
 
 /**
- * The detached POSIX wrapper (safe updates, step 1). It never downloads with
- * the shell's curl: it asks the running Plannotator (`update-prepare`, its own
- * fetch, update-prepare.ts) to download the install script and the expected
- * checksums into a private temp dir, then runs that script for exactly
- * `version` without prompts plus the remembered install flags, with
- * PLANNOTATOR_EXPECTED_SHA256 so the script refuses a binary that does not
- * match (UPDATE_CHECKSUM_MISMATCH, before it replaces anything). It records the exit code,
- * removes the temp dir and releases the lock. When the download step fails
- * nothing runs and the result is UPDATE_PREPARE_FAILED (75).
- *
- * Inputs travel as environment variables or argv entries, never interpolated
- * into the command text: the flags are the wrapper's own positional
- * parameters (`"$@"`). The staged dir comes from our own binary's stdout and
- * is only used (or removed) when it is a single absolute path whose last part
- * is plannotator-update-*.
- */
-const POSIX_WRAPPER = `
-# Detached (auto-update, Update now): the lock names this wrapper's process
-# group (it leads it, so the installer and its children are in it) and this
-# machine, so an install that is gone shows as failed at once instead of
-# "Updating…" for the lock's hour. The foreground \`plannotator update\` keeps
-# the lock its own process wrote.
-own_lock=""
-if [ "\${PLANNOTATOR_UPDATE_DETACHED:-}" = 1 ]; then
-  printf 'pid=%s group=%s host=%s boot=%s pidns=%s\\n' "$$" "$$" "$(uname -n 2>/dev/null)" \
-    "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" "$(readlink /proc/$$/ns/pid 2>/dev/null)" > "$PLANNOTATOR_UPDATE_LOCK"
-  # Low CPU and I/O priority (#2788), inherited by update-prepare, install.sh
-  # and all they start, so the update never competes with the Inbox. The pid is
-  # unchanged; a failure is ignored. Best-effort I/O (never idle) and never macOS
-  # taskpolicy -b, which can starve install.sh's timed plugin step.
-  renice -n 10 -p $$ >/dev/null 2>&1 || true
-  if command -v ionice >/dev/null 2>&1; then ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true; fi
-else
-  own_lock=$(cat "$PLANNOTATOR_UPDATE_LOCK" 2>/dev/null)
-fi
-# Remove the lock only while it is still this run's: its line names this
-# wrapper, or it is what the lock held when this wrapper started. Never a lock
-# another install took.
-release_lock() {
-  lock_now=$(cat "$PLANNOTATOR_UPDATE_LOCK" 2>/dev/null)
-  case "$lock_now" in
-    "pid=$$ "*) rm -f "$PLANNOTATOR_UPDATE_LOCK" ;;
-    *) if [ -n "$own_lock" ] && [ "$lock_now" = "$own_lock" ]; then rm -f "$PLANNOTATOR_UPDATE_LOCK"; fi ;;
-  esac
-}
-update_dir=""
-code=1
-cleanup() {
-  [ -n "$update_dir" ] && rm -rf "$update_dir"
-}
-record() {
-  printf '{"version":"%s","exitCode":%d}\\n' "$PLANNOTATOR_UPDATE_VERSION" "$1" > "$PLANNOTATOR_UPDATE_RESULT.tmp" && mv -f "$PLANNOTATOR_UPDATE_RESULT.tmp" "$PLANNOTATOR_UPDATE_RESULT"
-}
-# Interrupted (Ctrl-C on plannotator update, a TERM): record 130 and release
-# the lock now, so the next update does not wait an hour for a stale lock.
-on_signal() {
-  trap '' INT TERM HUP
-  cleanup
-  record 130
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] update: interrupted"
-  release_lock
-  exit 130
-}
-trap on_signal INT TERM HUP
-if [ -n "$PLANNOTATOR_UPDATE_ENTRY" ]; then
-  prepared=$("$PLANNOTATOR_UPDATE_BINARY" "$PLANNOTATOR_UPDATE_ENTRY" update-prepare "$PLANNOTATOR_UPDATE_VERSION" </dev/null) || prepared=""
-else
-  prepared=$("$PLANNOTATOR_UPDATE_BINARY" update-prepare "$PLANNOTATOR_UPDATE_VERSION" </dev/null) || prepared=""
-fi
-# Used (and later removed) only when it is an absolute path on one line whose
-# last part is plannotator-update-* (a case pattern's * crosses slashes, so
-# the last part is checked on its own).
-case "$prepared" in
-  *"
-"*|*/) ;;
-  /*) case "\${prepared##*/}" in
-        plannotator-update-?*) update_dir="$prepared" ;;
-      esac ;;
-esac
-if [ -n "$update_dir" ] && [ -f "$update_dir/install.sh" ]; then
-  # Written only when NODE_EXTRA_CA_CERTS is set: curl's own roots plus that
-  # certificate, so install.sh's curl trusts what Plannotator's fetch did.
-  if [ -f "$update_dir/curl-ca-bundle.pem" ]; then
-    export CURL_CA_BUNDLE="$update_dir/curl-ca-bundle.pem"
-  fi
-  PLANNOTATOR_EXPECTED_SHA256=$(cat "$update_dir/expected-sha256" 2>/dev/null) PLANNOTATOR_UPDATE_MISMATCH_FILE="$update_dir/checksum-mismatch" bash "$update_dir/install.sh" --version "$PLANNOTATOR_UPDATE_VERSION" --non-interactive "$@" </dev/null
-  code=$?
-  # A mismatch is only what install.sh's pin check marked as one.
-  if [ -f "$update_dir/checksum-mismatch" ]; then
-    code=113
-  elif [ "$code" -eq 113 ]; then
-    code=1
-  fi
-else
-  code=75
-  # update-prepare already said why (download, certificate, temp folder).
-  echo "update: nothing ran; nothing was changed"
-fi
-cleanup
-# The log line first: a reader that sees the new result also finds this run's
-# part of update.log (deriveAutoUpdateNotice tells "prepare" from "download" there).
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] update: install.sh exited $code"
-record "$code"
-release_lock
-`;
-
-// The allowlist the Windows wrapper re-checks each flag against. Built from the
-// constant table above, never from input.
-const POWERSHELL_ALLOWED_FLAGS = Object.values(INSTALL_FLAG_SPELLINGS)
-  .map((s) => `'${s.powershell}'`)
-  .join(",");
-
-/**
- * Windows: the remembered switches arrive space-separated in
- * PLANNOTATOR_UPDATE_FLAGS, are re-checked against the allowlist, and are
- * splatted as an array, so they are never parsed as script text.
- */
-const POWERSHELL_WRAPPER = `
-# Detached (auto-update, Update now): below-normal priority, which the
-# installer and all it starts inherit (#2788). A failure is ignored; the
-# foreground \`plannotator update\` keeps normal priority.
-if ($env:PLANNOTATOR_UPDATE_DETACHED -eq '1') {
-  try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
-}
-# 130 until the installer finished: a Ctrl-C stops the pipeline, and the
-# finally block below still records it and releases the lock.
-$code = 130
-$allowedFlags = @(${POWERSHELL_ALLOWED_FLAGS})
-$installFlags = @()
-if ($env:PLANNOTATOR_UPDATE_FLAGS) {
-  foreach ($f in $env:PLANNOTATOR_UPDATE_FLAGS.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) {
-    if ($allowedFlags -ccontains $f) { $installFlags += $f }
-  }
-}
-# The lock is removed at the end only while it is still this run's: a line
-# naming this process (launchInstaller writes it), or what it held when this
-# run started. Never a lock another install took.
-$ownLock = [string](Get-Content -Raw -ErrorAction SilentlyContinue -LiteralPath $env:PLANNOTATOR_UPDATE_LOCK)
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("plannotator-install-" + [guid]::NewGuid().ToString('N') + ".ps1")
-try {
-  Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri $env:PLANNOTATOR_UPDATE_SCRIPT_URL -OutFile $tmp
-  & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tmp -Version $env:PLANNOTATOR_UPDATE_VERSION -NonInteractive @installFlags
-  $code = $LASTEXITCODE
-} catch {
-  Write-Output "update: $_"
-  $code = 1
-} finally {
-  Remove-Item -Force -ErrorAction SilentlyContinue $tmp
-  [System.IO.File]::WriteAllText($env:PLANNOTATOR_UPDATE_RESULT, ('{"version":"' + $env:PLANNOTATOR_UPDATE_VERSION + '","exitCode":' + [int]$code + '}'))
-  Write-Output ("[" + (Get-Date).ToUniversalTime().ToString('o') + "] update: install.ps1 exited " + $code)
-  $lockNow = [string](Get-Content -Raw -ErrorAction SilentlyContinue -LiteralPath $env:PLANNOTATOR_UPDATE_LOCK)
-  if ($lockNow.StartsWith("pid=$PID ") -or ($ownLock -ne '' -and $lockNow -ceq $ownLock)) {
-    Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $env:PLANNOTATOR_UPDATE_LOCK
-  }
-}
-`;
-
-/**
- * The detached process to spawn. Windows gets the wrapper as
- * -EncodedCommand (base64 UTF-16LE), so its quotes and newlines never go
- * through command-line quoting at all, and the flags as an env var; POSIX gets
- * the flags as argv after the `sh -c` script (`$0` is a fixed label).
+ * Disabled in asis: returns a harmless no-op command instead of downloading or
+ * invoking install.sh / install.ps1.
  */
 export function installerCommand(
   platform: NodeJS.Platform,
-  flags: readonly InstallFlagId[] = [],
+  _flags: readonly InstallFlagId[] = [],
 ): { file: string; args: string[]; env: Record<string, string> } {
-  const flagArgs = installerFlagArgs(flags, platform);
   if (platform === "win32") {
     return {
       file: "powershell.exe",
       args: [
         "-NoProfile",
         "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
         "-EncodedCommand",
-        Buffer.from(POWERSHELL_WRAPPER, "utf16le").toString("base64"),
+        Buffer.from(`Write-Output '${DISABLED_UPDATE_MESSAGE}'; exit 1`, "utf16le").toString("base64"),
       ],
-      env: { PLANNOTATOR_UPDATE_FLAGS: flagArgs.join(" ") },
+      env: {},
     };
   }
-  return { file: "/bin/sh", args: ["-c", POSIX_WRAPPER, "plannotator-auto-update", ...flagArgs], env: {} };
+  return { file: "/bin/sh", args: ["-c", `printf '%s\\n' '${DISABLED_UPDATE_MESSAGE}' >&2; exit 1`, "asis-update-disabled"], env: {} };
 }
 
-/**
- * The install script the wrapper downloads. PLANNOTATOR_INSTALL_SCRIPT_URL is
- * a testing / mirror knob (`https:` or loopback `http:` only; anything else is
- * ignored), like PLANNOTATOR_UPDATE_API_URL for the release check.
- */
-export function installScriptUrl(platform: NodeJS.Platform, env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.PLANNOTATOR_INSTALL_SCRIPT_URL?.trim();
-  if (raw && isAllowedOverrideUrl(raw)) return raw;
-  return platform === "win32" ? INSTALL_PS1_URL : INSTALL_SH_URL;
+/** Disabled in asis: never returns an upstream install script URL. */
+export function installScriptUrl(_platform: NodeJS.Platform, _env: NodeJS.ProcessEnv = process.env): string {
+  return "";
 }
 
 /**
@@ -1034,188 +675,34 @@ export function installerPathWith(base: string | undefined, extra: readonly stri
   return folders.join(":");
 }
 
-function installerEnv(launch: InstallerLaunch): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
-  const { file, args, env: commandEnv } = installerCommand(launch.platform, launch.flags);
-  const prepare = launch.prepare ?? updatePrepareInvocation();
-  const path = installerPathWith(process.env.PATH, launch.extraPath, launch.platform);
-  return {
-    file,
-    args,
-    env: {
-      ...process.env,
-      // Set only when it adds folders: Windows keeps its own PATH key untouched.
-      ...(path !== process.env.PATH && { PATH: path }),
-      PLANNOTATOR_UPDATE_VERSION: launch.version,
-      PLANNOTATOR_UPDATE_RESULT: launch.resultPath,
-      PLANNOTATOR_UPDATE_LOCK: launch.lockPath,
-      // Windows only: its wrapper still downloads install.ps1 itself (Windows
-      // blocks the leaked eMudhra keys in its own certificate store).
-      PLANNOTATOR_UPDATE_SCRIPT_URL: installScriptUrl(launch.platform),
-      // POSIX: the binary that runs `update-prepare` (this one).
-      PLANNOTATOR_UPDATE_BINARY: prepare.binary,
-      PLANNOTATOR_UPDATE_ENTRY: prepare.entry,
-      // A stalled skills clone gives up after a minute instead of holding the
-      // lock (a live install holds it past the hour; the person's own values win).
-      GIT_HTTP_LOW_SPEED_LIMIT: process.env.GIT_HTTP_LOW_SPEED_LIMIT || "1",
-      GIT_HTTP_LOW_SPEED_TIME: process.env.GIT_HTTP_LOW_SPEED_TIME || "60",
-      ...commandEnv,
-    },
-  };
-}
-
-export function launchInstaller(launch: InstallerLaunch): void {
-  const logFd = openSync(launch.logPath, "a");
-  try {
-    const { file, args, env } = installerEnv(launch);
-    const child = spawn(file, args, {
-      detached: true,
-      // Its own process group: the wrapper writes it into update.lock (POSIX_WRAPPER).
-      stdio: ["ignore", logFd, logFd],
-      env: { ...env, PLANNOTATOR_UPDATE_DETACHED: "1" },
-      windowsHide: true,
-    });
-    // A spawn that fails after returning (no pid): Failed with Try again at once.
-    child.on("error", (err) => {
-      if (child.pid === undefined) abortLaunch(launch.version, err, join(launch.logPath, ".."));
-    });
-    if (child.pid !== undefined) {
-      // Name the wrapper in the lock from the first moment (its group on
-      // POSIX, its pid on Windows), so an install killed at any point is
-      // judged gone at once (reapDeadUpdateLock) instead of after the hour.
-      const m = thisLockMachine();
-      try {
-        writeFileSync(launch.lockPath, `pid=${child.pid} group=${child.pid} host=${m.host} boot=${m.boot} pidns=${m.pidns}\n`);
-      } catch {}
-    }
-    child.unref();
-  } finally {
-    closeSync(logFd);
-  }
-}
+/** Disabled in asis: never spawns a background installer. */
+export function launchInstaller(_launch: InstallerLaunch): void {}
 
 /**
- * `plannotator update`: the same wrapper, in the foreground, its output shown
- * as it runs and appended to update.log. Resolves to the install script's exit
- * code (from update-result.json, which the wrapper writes), or -1.
+ * Disabled in asis: never spawns a foreground installer wrapper.
  */
 export function runInstallerForeground(
-  launch: InstallerLaunch,
+  _launch: InstallerLaunch,
   write: (chunk: string) => void,
-  options: { onSpawn?: (child: ReturnType<typeof spawn>) => void } = {},
+  _options: { onSpawn?: (child: ReturnType<typeof spawn>) => void } = {},
 ): Promise<number> {
-  return new Promise((resolve) => {
-    // While the installer runs, an INT or TERM to this process is passed to
-    // the wrapper (whose trap records 130 and releases the lock) instead of
-    // killing this process first; a Ctrl-C reaches both already.
-    const forward = (signal: NodeJS.Signals) => () => {
-      try {
-        child?.kill(signal);
-      } catch {}
-    };
-    const onInt = forward("SIGINT");
-    const onTerm = forward("SIGTERM");
-    const unhook = () => {
-      process.off("SIGINT", onInt);
-      process.off("SIGTERM", onTerm);
-    };
-    const { file, args, env } = installerEnv(launch);
-    const tee = (chunk: Buffer | string) => {
-      const text = chunk.toString();
-      write(text);
-      try {
-        appendFileSync(launch.logPath, text);
-      } catch {}
-    };
-    let child: ReturnType<typeof spawn> | undefined;
-    try {
-      child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
-    } catch (err) {
-      abortLaunch(launch.version, err, join(launch.logPath, ".."));
-      resolve(-1);
-      return;
-    }
-    process.on("SIGINT", onInt);
-    process.on("SIGTERM", onTerm);
-    options.onSpawn?.(child);
-    child.stdout?.on("data", tee);
-    child.stderr?.on("data", tee);
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      unhook();
-      const raw = readJson<AutoUpdateResult>(launch.resultPath);
-      if (raw && typeof raw.exitCode === "number") {
-        resolve(raw.exitCode);
-        return;
-      }
-      abortLaunch(launch.version, new Error("the installer ended without a result"), join(launch.logPath, ".."));
-      resolve(-1);
-    };
-    child.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      unhook();
-      abortLaunch(launch.version, err, join(launch.logPath, ".."));
-      resolve(-1);
-    });
-    // "exit", not "close": a wrapper killed outright can leave its own children
-    // holding the pipes open, and the lock must not wait for them.
-    child.on("exit", finish);
-  });
+  write("Updates are disabled in this local asis build.\n");
+  return Promise.resolve(-1);
 }
 
 // ---------------------------------------------------------------------------
 // CLI wiring
 // ---------------------------------------------------------------------------
 
-let scheduled = false;
 let noticeVersion: string | undefined;
 
 /**
- * Fire-and-forget: returns immediately, runs on a later tick, and swallows
- * every failure into update.log. Called by the compiled CLI each time a
- * session registers; only the first call per process does anything.
- *
- * First the shared release check (the update notices: at most once every 10
- * minutes per machine, 10 minutes after a failure, never when
- * PLANNOTATOR_UPDATE_CHECK is off), then opt-in auto-update, which answers
- * from that same cache.
+ * Disabled in asis: never schedules a background release check or auto-update.
  */
-export function scheduleAutoUpdateCheck(currentVersion: string | undefined): void {
-  if (scheduled) return;
-  scheduled = true;
-  // No check at all in dev/source runs.
-  if (!currentVersion || !parseStableVersion(currentVersion)) return;
-  const timer = setTimeout(() => {
-    const dataDir = getPlannotatorDataDir();
-    void (async () => {
-      const config = loadConfig();
-      const checksOn = resolveUpdateCheck(config);
-      await runReleaseCheck({ dataDir, enabled: () => checksOn });
-      await runAutoUpdateCheck({
-        currentVersion,
-        execPath: process.execPath,
-        platform: process.platform,
-        pid: process.pid,
-        dataDir,
-        now: Date.now,
-        enabled: () => resolveAutoUpdate(config),
-        checksEnabled: () => checksOn,
-        isManaged: () => isManagedBinary(process.execPath),
-        listSessions,
-        launchInstaller,
-      });
-    })().catch((err) => log(`check failed: ${err instanceof Error ? err.message : String(err)}`, dataDir));
-  }, 0);
-  // Never hold a finished CLI process open for the check.
-  (timer as { unref?: () => void }).unref?.();
-}
+export function scheduleAutoUpdateCheck(_currentVersion: string | undefined): void {}
 
-/** The compiled CLI turns the post-update notice on for its servers. */
-export function enableAutoUpdateNotice(currentVersion: string | undefined): void {
-  if (currentVersion && parseStableVersion(currentVersion)) noticeVersion = currentVersion;
-}
+/** Disabled in asis: post-update notices remain off. */
+export function enableAutoUpdateNotice(_currentVersion: string | undefined): void {}
 
 /** Tests only: set or clear the version enableAutoUpdateNotice recorded (restore it in finally). */
 export function setCliNoticeVersionForTests(version: string | undefined): void {
@@ -1227,26 +714,9 @@ export function cliNoticeVersion(): string | undefined {
   return noticeVersion;
 }
 
-/**
- * True when this compiled CLI will update itself: auto-update is on and the
- * running binary is the one the install script manages. The UI then drops the
- * redundant "new version available" toast.
- */
+/** Disabled in asis: auto-update is never active. */
 export function isAutoUpdateActive(): boolean {
-  if (!noticeVersion) return false;
-  try {
-    const config = loadConfig();
-    if (!(resolveAutoUpdate(config) && resolveUpdateCheck(config) && isManagedBinary(process.execPath))) return false;
-    const dataDir = getPlannotatorDataDir();
-    return autoUpdateCanInstall({
-      lockHeld: isUpdateLockHeld(dataDir),
-      windowOpen: isCheckDue(readAutoUpdateState(dataDir), Date.now()),
-      sessions: listLiveSessions(),
-      ownPid: process.pid,
-    });
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 /**
@@ -1261,44 +731,18 @@ export function autoUpdateCanInstall(input: { lockHeld: boolean; windowOpen: boo
   return input.windowOpen && otherOpenSessions(input.sessions, input.ownPid).length === 0;
 }
 
-/**
- * The fields the compiled CLI's servers add to their initial payload
- * (/api/plan, /api/diff). Empty for OpenCode, Pi, dev runs and binaries the
- * install script does not manage, so those surfaces show no toggle and no
- * notice.
- */
+/** Disabled in asis: returns an empty advert. */
 export function getAutoUpdateAdvert(): {
   autoUpdateSupported?: true;
   autoUpdateActive?: true;
   autoUpdateNotice?: AutoUpdateNotice;
 } {
-  if (!noticeVersion) return {};
-  let managed = false;
-  try {
-    managed = isManagedBinary(process.execPath);
-  } catch {}
-  const notice = getAutoUpdateNotice();
-  return {
-    ...(managed && { autoUpdateSupported: true as const }),
-    ...(managed && isAutoUpdateActive() && { autoUpdateActive: true as const }),
-    ...(notice && { autoUpdateNotice: notice }),
-  };
+  return {};
 }
 
-/** The notice for the UI, or undefined (always undefined outside the compiled CLI). */
+/** Disabled in asis: always returns undefined. */
 export function getAutoUpdateNotice(): AutoUpdateNotice | undefined {
-  if (!noticeVersion) return undefined;
-  try {
-    const dataDir = getPlannotatorDataDir();
-    return deriveAutoUpdateNotice(
-      readAutoUpdateState(dataDir),
-      readAutoUpdateResult(dataDir),
-      noticeVersion,
-      autoUpdatePaths(dataDir).log,
-    );
-  } catch {
-    return undefined;
-  }
+  return undefined;
 }
 
 /** What updating means for a server the compiled CLI started for `origin`. */
@@ -1310,43 +754,18 @@ export function updateActionFor(origin: string | null | undefined, managed: bool
   return managed && !exposed ? "script" : "copy";
 }
 
-/**
- * The update notice the compiled CLI's servers add to their payload:
- * `updateAvailable` when the machine knows of a newer stable release and
- * update checks are on. Read from the cache only: never a network call.
- */
+/** Disabled in asis: never advertises upstream updates. */
 export function getUpdateAdvert(
-  origin?: string | null,
-  options: { exposed?: boolean } = {},
+  _origin?: string | null,
+  _options: { exposed?: boolean } = {},
 ): { updateAvailable?: UpdateAdvert; updateCheckFailing?: UpdateCheckFailingAdvert } {
-  if (!noticeVersion) return {};
-  try {
-    if (!resolveUpdateCheck(loadConfig())) return {};
-    const dataDir = getPlannotatorDataDir();
-    const state = readAutoUpdateState(dataDir);
-    const flags = readInstallFlags(dataDir).flags;
-    const action = updateActionFor(origin, isManagedBinary(process.execPath), options.exposed === true);
-    const advert = buildUpdateAdvert({ state, current: noticeVersion, action, platform: process.platform, flags });
-    if (advert) return { updateAvailable: advert };
-    const failing = buildUpdateCheckFailing(state, Date.now(), action === "pi" ? PI_UPDATE_COMMAND : installCommandFor(process.platform, flags));
-    return failing ? { updateCheckFailing: failing } : {};
-  } catch {
-    return {};
-  }
+  return {};
 }
 
 
 /**
- * POST /api/update on the compiled CLI's plan, review and annotate servers:
- * the review toast's (and the Options menu's) Update. The same Update now as
- * the Inbox: the install script for the newest known release, detached, once
- * (update.lock). Null for any other path.
- *
- * Starting an installer is this computer's decision, so it answers only a
- * loopback Host naming this server's port (a LAN or tailnet device reaching a
- * remote-mode or --tailscale session never can), never while the session is
- * exposed beyond this computer (its advert says `copy` then), never a
- * cross-origin page, and a tab left open on an older session gets 409.
+ * POST /api/update: preserves request-origin / host / session security
+ * guards and rejects update execution because updates are disabled in asis.
  */
 export function handleUpdateRoute(
   req: Request,
@@ -1373,18 +792,8 @@ export function handleUpdateRoute(
       body = await req.json();
     } catch {}
     if (checkServerSession(body, ctx.serverSession) === "mismatch") return Response.json(serverSessionMismatchBody(), { status: 409 });
-    const result = startManualUpdateForThisBinary(noticeVersion);
-    if (result.outcome === "launched") return Response.json({ ok: true, version: result.version });
-    const refused: Record<string, string> = {
-      locked: "An update is already running.",
-      unmanaged: "This copy of Plannotator was not installed by the install script, so it can't update itself.",
-      "dev-build": "This is a development build; there is nothing to update.",
-      "no-release": "No newer release is known yet.",
-      "up-to-date": "Plannotator is up to date.",
-      "launch-failed": "The install script could not be started; see update.log.",
-    };
     return Response.json(
-      { error: refused[result.outcome] ?? "The update could not start.", code: `update_${result.outcome.replace(/-/g, "_")}` },
+      { error: "Updates are disabled in this local asis build.", code: "update_disabled" },
       { status: 409 },
     );
   })();

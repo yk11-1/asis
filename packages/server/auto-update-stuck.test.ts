@@ -179,106 +179,7 @@ describe.skipIf(!posix)("update.lock never holds Updating… for good, and never
   });
 });
 
-describe.skipIf(!posix)("the detached wrapper names its process group and machine in the lock", () => {
-  /**
-   * A loopback stand-in for plannotator.ai and the release downloads, as the
-   * wrapper's `update-prepare` (run from source, update-prepare-entry.ts)
-   * fetches them: the install script with the lines it requires, and a
-   * `.sha256` per binary.
-   */
-  async function startWrapper(script: string) {
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/install.sh") return new Response(`#!/bin/bash\nREPO="backnotprop/plannotator"\n${script}`);
-        if (/^\/download\/v\d+\.\d+\.\d+\/plannotator-[a-z]+-(arm64|x64)\.sha256$/.test(path)) return new Response(`${"c".repeat(64)}  x\n`);
-        return new Response("not found", { status: 404 });
-      },
-    });
-    const paths = autoUpdatePaths(dataDir);
-    writeUpdateState({ pending: { version: "0.28.32", fromVersion: "0.28.31", startedAt: NOW, by: "person" } }, dataDir);
-    writeFileSync(paths.lock, String(process.pid));
-    const { file, args } = installerCommand("linux", []);
-    const child = spawn(file, args, {
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
-        // The preload's scratch home: with no HOME, os.homedir() in the child is the account's.
-        HOME: process.env.HOME!,
-        TMPDIR: dataDir,
-        PLANNOTATOR_UPDATE_DETACHED: "1",
-        PLANNOTATOR_UPDATE_VERSION: "v0.28.32",
-        PLANNOTATOR_UPDATE_RESULT: paths.result,
-        PLANNOTATOR_UPDATE_LOCK: paths.lock,
-        PLANNOTATOR_UPDATE_BINARY: process.execPath,
-        PLANNOTATOR_UPDATE_ENTRY: join(import.meta.dir, "update-prepare-entry.ts"),
-        PLANNOTATOR_INSTALL_SCRIPT_URL: `http://127.0.0.1:${server.port}/install.sh`,
-        PLANNOTATOR_RELEASE_DOWNLOAD_URL: `http://127.0.0.1:${server.port}/download`,
-      },
-    });
-    started.push(child);
-    let out = "";
-    child.stdout!.on("data", (c) => (out += c));
-    const deadline = Date.now() + 20_000;
-    while (!out.includes("fake installer started") && Date.now() < deadline) await Bun.sleep(20);
-    return { server, child, paths };
-  }
-
-  test("only the wrapper killed while its installer runs: still held; the whole group gone: Failed at once", async () => {
-    const { server, child, paths } = await startWrapper('echo "fake installer started"\nsleep 30\n');
-    try {
-      const line = readFileSync(paths.lock, "utf-8");
-      expect(line).toStartWith(`pid=${child.pid} group=${child.pid} host=`);
-      // The wrapper alone (SIGKILL, so no trap runs): its installer keeps the group.
-      const exited = new Promise((r) => child.on("exit", r));
-      process.kill(child.pid!, "SIGKILL");
-      await exited;
-      backdate(paths.lock, UPDATE_LOCK_HANDOFF_MS + 1_000);
-      expect(isUpdateLockHeld(dataDir)).toBe(true);
-      expect(reapDeadUpdateLock(dataDir)).toBe(false);
-      // Now everything in the group.
-      process.kill(-child.pid!, "SIGKILL");
-      const deadline = Date.now() + 5_000;
-      while (isUpdateLockHeld(dataDir) && Date.now() < deadline) await Bun.sleep(20);
-      expect(isUpdateLockHeld(dataDir)).toBe(false);
-      expect(reapDeadUpdateLock(dataDir)).toBe(true);
-      expect(JSON.parse(readFileSync(paths.result, "utf-8")).exitCode).toBe(-1);
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
-
-  test("a wrapper never removes a lock another install took (F5)", async () => {
-    const { server, child, paths } = await startWrapper('echo "fake installer started"\nsleep 1\n');
-    try {
-      const other = holderLine(process.pid, liveGroup());
-      writeFileSync(paths.lock, other);
-      if (child.exitCode === null && child.signalCode === null) await new Promise((r) => child.on("exit", r));
-      expect(JSON.parse(readFileSync(paths.result, "utf-8")).exitCode).toBe(0);
-      expect(readFileSync(paths.lock, "utf-8")).toBe(other);
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
-
-  test("a wrapper that finishes records its result and releases the lock itself", async () => {
-    const { server, child, paths } = await startWrapper('echo "fake installer started"\nexit 0\n');
-    try {
-      if (child.exitCode === null && child.signalCode === null) await new Promise((r) => child.on("exit", r));
-      expect(existsSync(paths.lock)).toBe(false);
-      expect(JSON.parse(readFileSync(paths.result, "utf-8"))).toEqual({ version: "v0.28.32", exitCode: 0 });
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
-});
-
-// F6 (#2338): an install that died before anything named it in the lock showed
-// "Updating…" for the hour, then "available", never Failed.
-describe("a killed or failed-to-start install shows Failed with Try again", () => {
+describe("launchInstaller disabled & dead lock reaping", () => {
   test("a holder line whose process is gone is reaped, on every platform (Windows judges the pid)", async () => {
     personPressedUpdateNow();
     const paths = autoUpdatePaths(dataDir);
@@ -299,45 +200,11 @@ describe("a killed or failed-to-start install shows Failed with Try again", () =
     expect(inboxButton()).toBe("failed");
   });
 
-  test.skipIf(!posix)("the lock names the wrapper from the spawn on: killed before its first line, it reads as Failed", async () => {
-    personPressedUpdateNow();
+  test("launchInstaller is a no-op and creates no lock or process", () => {
     const paths = autoUpdatePaths(dataDir);
-    // The wrapper's update-prepare step is this script: it sleeps, nothing is downloaded.
-    const sleeper = join(dataDir, "sleeper.sh");
-    writeFileSync(sleeper, "exec sleep 30\n");
-    expect(acquireUpdateLock(paths.lock)).toBe(true);
-    launchInstaller({
-      version: "v0.28.32",
-      logPath: paths.log,
-      resultPath: paths.result,
-      lockPath: paths.lock,
-      platform: process.platform,
-      flags: [],
-      prepare: { binary: "/bin/sh", entry: sleeper },
-    });
-    const holder = parseUpdateLockHolder(readFileSync(paths.lock, "utf-8"));
-    expect(holder).not.toBeNull();
-    launchedGroups.push(holder!.group);
-    process.kill(-holder!.group, "SIGKILL");
-    backdate(paths.lock, UPDATE_LOCK_HANDOFF_MS + 1_000);
-    // Until this process reaps the killed wrapper, its group still exists.
-    const deadline = Date.now() + 5_000;
-    while (!reapDeadUpdateLock(dataDir) && Date.now() < deadline) await Bun.sleep(20);
+    launchInstaller({ version: "v0.28.32", logPath: paths.log, resultPath: paths.result, lockPath: paths.lock, platform: process.platform, flags: [] });
     expect(existsSync(paths.lock)).toBe(false);
-    expect(inboxButton()).toBe("failed");
-  });
-
-  test.skipIf(!posix || !!Bun.which("powershell.exe"))("an installer that cannot be spawned reads as Failed at once", async () => {
-    personPressedUpdateNow();
-    const paths = autoUpdatePaths(dataDir);
-    expect(acquireUpdateLock(paths.lock)).toBe(true);
-    // The Windows wrapper's powershell.exe is not on this machine: the spawn fails after it returns.
-    launchInstaller({ version: "v0.28.32", logPath: paths.log, resultPath: paths.result, lockPath: paths.lock, platform: "win32", flags: [] });
-    const deadline = Date.now() + 5_000;
-    while (existsSync(paths.lock) && Date.now() < deadline) await Bun.sleep(10);
-    expect(existsSync(paths.lock)).toBe(false);
-    expect(readAutoUpdateResult(dataDir)).toEqual({ version: "0.28.32", exitCode: -1 });
-    expect(inboxButton()).toBe("failed");
+    expect(existsSync(paths.result)).toBe(false);
   });
 });
 
@@ -380,10 +247,12 @@ describe.skipIf(!posix)("never two installers at once", () => {
   });
 });
 
-describe("auto-update while the check keeps failing", () => {
-  function deps(overrides: Partial<AutoUpdateDeps> = {}): AutoUpdateDeps & { launches: InstallerLaunch[] } {
+describe("auto-update disabled while checks keep failing", () => {
+  test("runAutoUpdateCheck returns disabled with zero fetches or launches", async () => {
+    writeUpdateState({ latestRelease: { tag: "0.28.31", fetchedAt: NOW - 2 * 60 * 60_000 } }, dataDir);
     const launches: InstallerLaunch[] = [];
-    return {
+    let asked = 0;
+    const d: AutoUpdateDeps = {
       currentVersion: "0.28.30",
       execPath: "/home/u/.local/bin/plannotator",
       platform: "linux",
@@ -392,30 +261,15 @@ describe("auto-update while the check keeps failing", () => {
       now: () => NOW,
       enabled: () => true,
       isManaged: () => true,
-      fetchReleasePage: async (): Promise<FetchReleaseResult> => ({ ok: false, error: "HTTP 200" }),
-      fetchRelease: async (): Promise<FetchReleaseResult> => ({ ok: false, error: "HTTP 403", rateLimited: true }),
+      fetchReleasePage: async () => (asked++, { ok: false, error: "HTTP 200" }),
+      fetchRelease: async () => (asked++, { ok: false, error: "HTTP 403", rateLimited: true }),
       listSessions: () => [],
       launchInstaller: (launch) => {
         launches.push(launch);
       },
-      launches,
-      ...overrides,
     };
-  }
-
-  test("installs the newer release an earlier check named, instead of staying 'active' and installing nothing", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.31", fetchedAt: NOW - 2 * 60 * 60_000 } }, dataDir);
-    const d = deps();
-    expect(await runAutoUpdateCheck(d)).toBe("launched");
-    expect(d.launches.map((l) => l.version)).toEqual(["v0.28.31"]);
-    expect(readFileSync(autoUpdatePaths(dataDir).log, "utf-8")).toContain("installing 0.28.31, the newest one known");
-  });
-
-  test("nothing newer known: no install, and the 24 h window is given back", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.30", fetchedAt: NOW - 2 * 60 * 60_000 } }, dataDir);
-    const d = deps();
-    expect(await runAutoUpdateCheck(d)).toBe("no-release");
-    expect(d.launches).toEqual([]);
-    expect(readUpdateState(dataDir).lastCheckAt).toBeUndefined();
+    expect(await runAutoUpdateCheck(d)).toBe("disabled");
+    expect(asked).toBe(0);
+    expect(launches).toEqual([]);
   });
 });

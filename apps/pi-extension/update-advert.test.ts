@@ -40,16 +40,15 @@ afterEach(() => {
 
 const payload = async (url: string, path = "/api/plan") => (await (await fetch(`${url}${path}`)).json()) as Record<string, unknown>;
 
-describe("updateAvailable on the Pi servers", () => {
-	test("plan, annotate and review: the Pi command, this package's version", async () => {
+describe("update adverts disabled on Pi servers in asis", () => {
+	test("plan, annotate and review never advertise updateAvailable even with newer cache", async () => {
 		const plan = await startPlanReviewServer({ plan: "# Plan", origin: "pi", htmlContent: MINIMAL_HTML });
 		const annotate = await startAnnotateServer({ markdown: "# T", filePath: join(dataDir, "t.md"), htmlContent: MINIMAL_HTML });
 		const review = await startReviewServer({ rawPatch: PATCH, gitRef: "HEAD", htmlContent: MINIMAL_HTML });
 		try {
-			const expected = { version: "99.0.0", current: piExtensionVersion(), action: "pi", command: "pi update --extensions" };
-			expect((await payload(plan.url)).updateAvailable).toMatchObject(expected);
-			expect((await payload(annotate.url)).updateAvailable).toMatchObject(expected);
-			expect((await payload(review.url, "/api/diff")).updateAvailable).toMatchObject(expected);
+			expect((await payload(plan.url)).updateAvailable).toBeUndefined();
+			expect((await payload(annotate.url)).updateAvailable).toBeUndefined();
+			expect((await payload(review.url, "/api/diff")).updateAvailable).toBeUndefined();
 		} finally {
 			plan.stop();
 			annotate.stop();
@@ -57,25 +56,7 @@ describe("updateAvailable on the Pi servers", () => {
 		}
 	});
 
-	test("nothing while update checks are off, or for another origin", async () => {
-		const omp = await startPlanReviewServer({ plan: "# Plan", origin: "oh-my-pi", htmlContent: MINIMAL_HTML });
-		const plan = await startPlanReviewServer({ plan: "# Plan", origin: "pi", htmlContent: MINIMAL_HTML });
-		try {
-			expect((await payload(omp.url)).updateAvailable).toBeUndefined();
-			saveConfig({ updateCheck: false });
-			expect((await payload(plan.url)).updateAvailable).toBeUndefined();
-			saveConfig({ updateCheck: true });
-			process.env.PLANNOTATOR_UPDATE_CHECK = "off";
-			expect((await payload(plan.url)).updateAvailable).toBeUndefined();
-		} finally {
-			omp.stop();
-			plan.stop();
-		}
-	});
-});
-
-describe("updateCheckFailing on the Pi servers (checking has failed for hours)", () => {
-	test("says so with Pi's own command, which needs no GitHub", async () => {
+	test("updateCheckFailing stays undefined even when cached check shows failures", async () => {
 		const since = Date.now() - 4 * 60 * 60_000;
 		writeUpdateState(
 			{ latestRelease: { tag: "0.0.1", fetchedAt: since - 60_000 }, releaseCheck: { attemptedAt: Date.now(), failedAt: Date.now(), failingSince: since, error: "offline" } },
@@ -84,7 +65,7 @@ describe("updateCheckFailing on the Pi servers (checking has failed for hours)",
 		const plan = await startPlanReviewServer({ plan: "# Plan", origin: "pi", htmlContent: MINIMAL_HTML });
 		try {
 			const body = await payload(plan.url);
-			expect(body.updateCheckFailing).toEqual({ since: new Date(since).toISOString(), error: "couldn't reach GitHub", command: "pi update --extensions" });
+			expect(body.updateCheckFailing).toBeUndefined();
 			expect(body.updateAvailable).toBeUndefined();
 		} finally {
 			plan.stop();

@@ -11,6 +11,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  delete process.env.ASIS_ALLOW_JINA;
 });
 
 /**
@@ -71,8 +72,29 @@ test("content negotiation: uses markdown when server supports it", async () => {
   expect(fetchCalls[0].headers.Accept).toContain("text/markdown");
 });
 
-test("content negotiation: falls through to Jina when server returns HTML", async () => {
-  // First call (content negotiation) returns HTML, second (Jina) returns markdown
+test("content negotiation: skips Jina by default and uses direct fetch+turndown with asis/1.0 User-Agent", async () => {
+  globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    fetchCalls.push({ url: String(_url), headers: headers ?? {} });
+    return Promise.resolve(
+      new Response("<html><body><p>Direct fallback</p></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    );
+  }) as typeof fetch;
+
+  const result = await urlToMarkdown("https://example.com/page", { useJina: true });
+
+  expect(result.source).toBe("fetch+turndown");
+  expect(result.markdown).toContain("Direct fallback");
+  expect(fetchCalls.every((c) => !c.url.includes("r.jina.ai"))).toBe(true);
+  expect(fetchCalls[0].headers["User-Agent"]).toContain("asis/1.0");
+  expect(fetchCalls[0].headers["User-Agent"]).not.toContain("Plannotator");
+});
+
+test("content negotiation: falls through to Jina only when ASIS_ALLOW_JINA=1", async () => {
+  process.env.ASIS_ALLOW_JINA = "1";
   let callCount = 0;
   globalThis.fetch = mock((url: string | URL | Request, init?: RequestInit) => {
     const headers = init?.headers as Record<string, string> | undefined;
@@ -80,7 +102,6 @@ test("content negotiation: falls through to Jina when server returns HTML", asyn
     callCount++;
 
     if (callCount === 1) {
-      // Content negotiation attempt — server doesn't support it
       return Promise.resolve(
         new Response("<html><body>Hi</body></html>", {
           status: 200,
@@ -88,7 +109,6 @@ test("content negotiation: falls through to Jina when server returns HTML", asyn
         }),
       );
     }
-    // Jina Reader call
     return Promise.resolve(
       new Response("# From Jina", {
         status: 200,
@@ -101,7 +121,6 @@ test("content negotiation: falls through to Jina when server returns HTML", asyn
 
   expect(result.source).toBe("jina");
   expect(result.markdown).toBe("# From Jina");
-  // Content negotiation fetch + Jina fetch
   expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
   expect(fetchCalls[1].url).toContain("r.jina.ai");
 });
@@ -132,7 +151,8 @@ test("content negotiation: skipped for local URLs", async () => {
   }
 });
 
-test("content negotiation: handles server error gracefully", async () => {
+test("content negotiation: handles server error gracefully without Jina by default", async () => {
+  process.env.ASIS_ALLOW_JINA = "1";
   let callCount = 0;
   globalThis.fetch = mock((_url: string | URL | Request, init?: RequestInit) => {
     const headers = init?.headers as Record<string, string> | undefined;

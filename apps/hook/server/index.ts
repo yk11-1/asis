@@ -100,8 +100,6 @@ import {
 import { runGuideCli } from "@plannotator/server/guide-cli";
 import { runUpdateCommand } from "./update-command";
 import { runUpdatePrepareCommand } from "@plannotator/server/update-prepare";
-import { takeUpdateHint } from "@plannotator/shared/update-check";
-import { cliDailyPingTool, scheduleDailyPing } from "@plannotator/shared/daily-ping";
 import {
   startAnnotateServer as startAnnotateServerUnguarded,
   handleAnnotateServerReady,
@@ -112,7 +110,7 @@ import {
   handleGoalSetupServerReady,
 } from "@plannotator/server/goal-setup";
 import { type DiffType, detectManagedVcs, prepareLocalReviewDiff, gitRuntime } from "@plannotator/server/vcs";
-import { loadConfig, saveConfig, resolveAIEnabled, resolvePlanReview, resolveSessionTailscale, sessionTailscaleOptOut, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveSharingEnabled, resolveUpdateCheck } from "@plannotator/shared/config";
+import { loadConfig, saveConfig, resolveAIEnabled, resolvePlanReview, resolveSessionTailscale, sessionTailscaleOptOut, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveSharingEnabled } from "@plannotator/shared/config";
 import { formatIgnoredReviewWords, parseReviewArgs, resolveReviewTarget, withReviewDirectory, type ParsedReviewArgs } from "@plannotator/shared/review-args";
 import { resolveReviewOpenState, type ReviewOpenState } from "@plannotator/shared/review-open-state";
 import { listBranches, type AvailableBranches } from "@plannotator/shared/review-core";
@@ -193,7 +191,6 @@ import {
 } from "@plannotator/shared/prompts";
 import { buildReviewOutput, supportsReviewApprovalNotes } from "./review-output";
 import { registerSession, unregisterSession, listSessions, listInProcessSessions, type SessionInfo } from "@plannotator/server/sessions";
-import { enableAutoUpdateNotice, isManagedBinary, scheduleAutoUpdateCheck } from "@plannotator/server/auto-update";
 import { openBrowser, openBrowserDetached } from "@plannotator/server/browser";
 import { inlineHtmlLocalAssets } from "@plannotator/server/html-assets";
 import { installAgentTerminalRuntime } from "@plannotator/server/agent-terminal-runtime";
@@ -247,7 +244,6 @@ import {
   formatInteractiveNoArgClarification,
   formatSubcommandHelp,
   formatTopLevelHelp,
-  formatVersion,
   getCliVersion,
   isInteractiveNoArgInvocation,
   isSubcommandHelpInvocation,
@@ -665,6 +661,7 @@ const startGoalSetupServer = exitOnPortInUse(startGoalSetupServerUnguarded, exit
 // Global flag: --browser <name>
 const browserIdx = args.indexOf("--browser");
 if (browserIdx !== -1 && args[browserIdx + 1]) {
+  process.env.ASIS_BROWSER = args[browserIdx + 1];
   process.env.PLANNOTATOR_BROWSER = args[browserIdx + 1];
   args.splice(browserIdx, 2);
 }
@@ -719,6 +716,9 @@ if (cloudflareAccessFlag && tailscaleIdx !== -1) {
   process.exit(1);
 }
 if (cloudflareAccessFlag) {
+  process.env.ASIS_REMOTE = "0";
+  process.env.ASIS_URL_HOST = "";
+  process.env.ASIS_PUBLIC_URL = "";
   process.env.PLANNOTATOR_REMOTE = "0";
   process.env.PLANNOTATOR_URL_HOST = "";
   process.env.PLANNOTATOR_PUBLIC_URL = "";
@@ -739,11 +739,14 @@ if (tailscaleFlag) {
       "[plannotator] --tailscale keeps the server loopback-bound behind `tailscale serve`; ignoring remote mode (PLANNOTATOR_REMOTE/SSH detection) for this session.\n",
     );
   }
+  process.env.ASIS_REMOTE = "0";
   process.env.PLANNOTATOR_REMOTE = "0";
   // urlHost and publicUrl are irrelevant here — the advertised URL comes from
   // tailscale serve, and the session is local-bound. An empty-but-set env var
   // also suppresses the config-file key, avoiding the misleading
   // "set PLANNOTATOR_REMOTE=1" local-session warning mid --tailscale run.
+  process.env.ASIS_URL_HOST = "";
+  process.env.ASIS_PUBLIC_URL = "";
   process.env.PLANNOTATOR_URL_HOST = "";
   process.env.PLANNOTATOR_PUBLIC_URL = "";
   // "Ask this session" stays ON (#2166): the host's bridge config is kept
@@ -979,7 +982,7 @@ async function loadGoalSetupBundle(
 }
 
 if (isVersionInvocation(args)) {
-  console.log(formatVersion());
+  console.log(`asis ${getCliVersion() ?? "dev"}`);
   process.exit(0);
 }
 
@@ -1186,33 +1189,7 @@ if (isInteractiveNoArgInvocation(args, process.stdin.isTTY)) {
 // Ensure session cleanup on exit
 process.on("exit", () => unregisterSession());
 
-// Opt-in auto-update (#1634). Only this compiled-CLI entry point arms it; the
-// OpenCode and Pi servers never do. Both calls are no-ops for a dev/source run
-// (no __CLI_VERSION__), and the check itself is scheduled, never awaited.
-enableAutoUpdateNotice(getCliVersion());
-// One stderr line after an interactive session when the machine knows of a
-// newer release (update-check.ts, read from the cache: no network here), at
-// most once a day. Only for a person at a terminal: never under --json or
-// --hook, never when stderr is not a TTY (an agent's Bash call, a hook, the
-// Claude Code mod's detached launch), and never inside an agent session.
-let updateHintArmed = false;
-process.on("exit", () => {
-  if (!updateHintArmed || !process.stderr.isTTY) return;
-  if (rawArgs.includes("--json") || rawArgs.includes("--hook")) return;
-  if (process.env.CLAUDECODE || process.env.PLANNOTATOR_SESSION_TAG) return;
-  try {
-    const line = takeUpdateHint({
-      current: getCliVersion(),
-      enabled: resolveUpdateCheck(loadConfig()),
-      now: Date.now(),
-      managed: isManagedBinary(process.execPath),
-    });
-    if (line) process.stderr.write(`${line}\n`);
-  } catch {}
-});
-
 function registerCliSession(info: SessionInfo): void {
-  updateHintArmed = ["review", "annotate", "annotate-last", "last", "archive"].includes(args[0] ?? "");
   // The Claude Code mod tags its session (`claude-code:<session id>`) in the
   // environment every process it starts inherits, so a session it launched can
   // be matched back to it.
@@ -1222,12 +1199,6 @@ function registerCliSession(info: SessionInfo): void {
     ...(hostSession ? { hostSession } : {}),
     ...(hostReviewId ? { reviewId: hostReviewId } : {}),
   });
-  scheduleAutoUpdateCheck(getCliVersion());
-  // The daily ping (packages/shared/daily-ping.ts): one per tool per UTC day,
-  // in the background, never delaying the session. Archive and goal setup are
-  // not counted.
-  const pingTool = cliDailyPingTool(info.mode, args[0]);
-  if (pingTool) scheduleDailyPing({ version: getCliVersion(), tool: pingTool });
 }
 
 // Route fatal signals through process.exit() so "exit" handlers run — by
@@ -1245,14 +1216,18 @@ function registerCliSession(info: SessionInfo): void {
 process.once("SIGINT", () => process.exit(130));
 process.once("SIGTERM", () => process.exit(143));
 
-// Check if URL sharing is enabled (default: true)
-const sharingEnabled = resolveSharingEnabled(loadConfig());
-
 // Custom share portal URL for self-hosting
-const shareBaseUrl = process.env.PLANNOTATOR_SHARE_URL || undefined;
+const shareBaseUrl = process.env.ASIS_SHARE_URL || process.env.PLANNOTATOR_SHARE_URL || undefined;
 
 // Paste service URL for short URL sharing
-const pasteApiUrl = process.env.PLANNOTATOR_PASTE_URL || undefined;
+const pasteApiUrl = process.env.ASIS_PASTE_URL || process.env.PLANNOTATOR_PASTE_URL || undefined;
+
+// URL sharing to upstream plannotator.ai / workers.dev is disabled by default in asis
+// unless opted in explicitly or a custom self-hosted URL is provided.
+const allowUpstreamShare = process.env.ASIS_ALLOW_UPSTREAM_SHARE === "1";
+const sharingEnabled =
+  resolveSharingEnabled(loadConfig()) &&
+  (allowUpstreamShare || Boolean(shareBaseUrl || pasteApiUrl));
 
 // Detect calling agent from environment variables set by agent runtimes.
 // The priority chain (and how to add an agent) is documented on detectOrigin.
@@ -2280,7 +2255,7 @@ if (args[0] === "sessions") {
   const isDsh = detectedOrigin === "dsh";
   // DSH_SHELL is inherited by anything started from a DSH terminal, so only an
   // explicit PLANNOTATOR_ORIGIN=dsh skips the Copilot ancestor check below.
-  const isExplicitDsh = isDsh && process.env.PLANNOTATOR_ORIGIN === "dsh";
+  const isExplicitDsh = isDsh && (process.env.ASIS_ORIGIN || process.env.PLANNOTATOR_ORIGIN) === "dsh";
   const isQwen = detectedOrigin === "qwen-code";
 
   // Collect up to N recent assistant messages so the user can pick the right

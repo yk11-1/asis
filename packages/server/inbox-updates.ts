@@ -74,7 +74,7 @@ import {
 import { listSessions as defaultListSessions, type SessionInfo } from "./sessions";
 import { syncSection } from "./inbox-perf";
 import { lastRunLog, stagingFailureIn, tlsFailureIn, type UpdateTlsFailure } from "./update-log";
-import { fetchReleaseImagesFor, storedReleaseImageSources } from "./inbox-whats-new-images";
+import { storedReleaseImageSources } from "./inbox-whats-new-images";
 import {
   readReleaseList,
   refreshReleaseList,
@@ -296,7 +296,7 @@ export async function probeBinaryVersion(binaryPath: string): Promise<string | n
     child.stdout?.on("data", (chunk) => (out += chunk));
     child.on("error", () => finish(null));
     child.on("close", (code) => {
-      const match = /^plannotator\s+(\S+)/.exec(out.trim());
+      const match = /^(?:asis|plannotator)\s+(\S+)/.exec(out.trim());
       finish(code === 0 && match ? match[1]! : null);
     });
   });
@@ -355,618 +355,155 @@ export function deriveInboxUpdate(input: {
 }
 
 export function createInboxUpdates(options: InboxUpdatesOptions) {
-  const now = options.now ?? Date.now;
   const release = normalizeStableVersion(options.version) !== null;
-  const isManaged = options.isManaged ?? (() => (options.binaryPath ? isManagedBinary(options.binaryPath) : false));
   const listSessions = options.listSessions ?? defaultListSessions;
-  const probe = options.probeVersion ?? probeBinaryVersion;
-  let onDisk: string | null = null;
-  let probedSignature: string | null = null;
-  let model: InboxUpdate | null = null;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
-  let fastTimer: ReturnType<typeof setTimeout> | null = null;
-  let ticking = false;
   let stopped = false;
-  /** A linked machine pressed Update: restart by itself once the install is finished (no page here to do it). */
-  let restartWanted = false;
-  /** That Update ended with no error and the same binary: the version it was for, until the next press or restart. */
-  let noChange: string | null = null;
 
-  // "Just updated": this Inbox runs a newer version than the one that ran
-  // before it, or a later start on that version whose link was not yet
-  // offered with readable notes (whatsNewPending). Shown as a quiet link for
-  // the life of this process, while its notes are saved or can be fetched
-  // (computeUpdatedLink).
-  let updated: string | null = null;
-  // The version the Inbox ran before this one (inboxPreviousVersion), kept
-  // across restarts until the next update: What's new counts the releases a
-  // person skipped from it, not from the version they now run.
-  let previous: string | null = null;
   if (release) {
     try {
       const state = readUpdateState(options.dataDir);
-      const before = state.inboxVersion;
-      const newer = !!before && compareStableVersions(options.version, before) === 1;
-      if (newer || (before === options.version && state.whatsNewPending === options.version)) updated = normalizeStableVersion(options.version);
-      if (before !== options.version) {
-        patchUpdateState((s) => {
-          const next: typeof s = { ...s, inboxVersion: options.version };
-          if (newer) {
-            next.inboxPreviousVersion = before;
-            next.whatsNewPending = options.version;
-          } else if (before) delete next.inboxPreviousVersion;
-          return next;
-        }, options.dataDir);
+      if (state.inboxVersion !== options.version) {
+        patchUpdateState((s) => ({ ...s, inboxVersion: options.version }), options.dataDir);
       }
-      const kept = newer ? before : before === options.version ? state.inboxPreviousVersion : undefined;
-      const keptVersion = normalizeStableVersion(kept);
-      if (keptVersion && isNewerStableVersion(options.version, keptVersion)) previous = keptVersion;
     } catch {}
   }
 
-  const checksOn = () => {
-    try {
-      return resolveUpdateCheck(loadConfig());
-    } catch {
-      return true;
-    }
-  };
-
-  // One release's notes fetched by its tag, once per version at a time: a
-  // version installed outside the Inbox (the install script run by hand)
-  // before the release check saw it has none saved (fetchReleaseNotesFor).
-  const notesInFlight = new Map<string, Promise<void>>();
-
-  /**
-   * The versions whose notes this Inbox may fetch: the one it runs, the
-   * newest known release, the binary on disk, an install in progress, and any
-   * release the cached release list names (What's new's panel). A request for
-   * any other version reads only what is saved.
-   */
-  const fetchableVersion = (version: string): boolean => {
-    if (!release) return false;
-    const state = readUpdateState(options.dataDir);
-    const known = [options.version, knownLatestRelease(state)?.version, onDisk, state.pending?.version];
-    return known.some((v) => normalizeStableVersion(v) === version) || releaseListNames(options.dataDir, version);
-  };
-
-  /**
-   * `asked`: the person's Check now, which asks even with update checks off.
-   * `force`: the person's Try again on What's new, which asks whatever the
-   * per-version throttle says (never with update checks off).
-   */
-  const ensureNotes = (version: string, asked = false, force = false): Promise<void> => {
-    const running = notesInFlight.get(version);
-    if (running) return running;
-    if (!fetchableVersion(version)) return Promise.resolve();
-    const job = fetchReleaseNotesFor({
-      version,
-      dataDir: options.dataDir,
-      now,
-      enabled: asked ? () => true : checksOn,
-      ...(force && { force: true }),
-      ...(options.fetchReleaseTag && { fetchRelease: options.fetchReleaseTag }),
-    })
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        notesInFlight.delete(version);
-        if (!stopped) refresh();
-      });
-    notesInFlight.set(version, job);
-    return job;
-  };
-
-  // What's new's release list (inbox-whats-new-releases.ts): one request a
-  // day at most, one at a time, never in a development build or while update
-  // checks are off. It saves the notes of the releases it names.
-  let listInFlight: Promise<void> | null = null;
-  const ensureList = (force = false): Promise<void> => {
-    if (listInFlight) return listInFlight;
-    if (!release) return Promise.resolve();
-    const job = refreshReleaseList({
-      dataDir: options.dataDir,
-      now,
-      enabled: checksOn,
-      ...(force && { force: true }),
-      ...(options.fetchReleaseList && { fetchList: options.fetchReleaseList }),
-    })
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        listInFlight = null;
-      });
-    listInFlight = job;
-    return job;
-  };
-
-  // The images a release's saved notes show, copied beside them once per
-  // version at a time (inbox-whats-new-images.ts: GitHub's hosts only, the
-  // release check's claim and back-off, never while update checks are off).
-  const imagesInFlight = new Map<string, Promise<void>>();
-  const ensureImages = (version: string): Promise<void> => {
-    const running = imagesInFlight.get(version);
-    if (running) return running;
-    if (!fetchableVersion(version)) return Promise.resolve();
-    const job = fetchReleaseImagesFor({
-      version,
-      dataDir: options.dataDir,
-      now,
-      enabled: checksOn,
-      ...(options.fetchImage && { fetchImpl: options.fetchImage }),
-    })
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => imagesInFlight.delete(version));
-    imagesInFlight.set(version, job);
-    return job;
-  };
-
-  // Set once this run offered the link with readable notes (whatsNewPending is then removed).
-  let whatsNewOffered = false;
-  /** The link shows while the notes are saved, being fetched, or can be fetched now. */
-  const computeUpdatedLink = (): string | null => {
-    if (!updated) return null;
-    try {
-      if (hasReleaseNotesContent(readReleaseNotes(updated, options.dataDir))) {
-        // Offered with readable notes: a later start on this version no longer shows it.
-        if (!whatsNewOffered) {
-          whatsNewOffered = true;
-          try {
-            if (readUpdateState(options.dataDir).whatsNewPending === options.version) {
-              patchUpdateState((s) => {
-                const next = { ...s };
-                delete next.whatsNewPending;
-                return next;
-              }, options.dataDir);
-            }
-          } catch {}
-        }
-        return updated;
-      }
-      if (!checksOn()) return null;
-      if (notesInFlight.has(updated)) return updated;
-      return isNotesFetchDue(readUpdateState(options.dataDir), updated, now()) ? updated : null;
-    } catch {
-      return null;
-    }
-  };
-  let updatedLink: string | null = null;
-
-  /**
-   * Checking has failed for hours with no success (update-state.json, or this
-   * process's memory of it when the file cannot be written): the sidebar's
-   * quiet "Can't check for updates" and Settings → General and About. Null in
-   * a development build and while update checks are off.
-   */
-  const failing = (): { since: number; error: string } | null => {
-    if (!release || !checksOn()) return null;
-    try {
-      return releaseCheckFailing(readUpdateState(options.dataDir), now());
-    } catch {
-      return null;
-    }
-  };
-  let failingModel: string | null = null;
-  const failingWire = () => {
-    const f = failing();
-    return f ? { since: new Date(f.since).toISOString(), error: f.error } : null;
-  };
-
-  const compute = (): InboxUpdate | null => {
-    if (release) {
-      // A wrapper killed outright (or a restart mid-install) left update.lock:
-      // record it as failed and release it, so "Updating…" never spins on.
-      try {
-        reapDeadUpdateLock(options.dataDir);
-      } catch {}
-    }
-    if (!release) {
-      // A source run keeps only the old signal: a different binary on disk.
-      return onDisk && onDisk !== options.version
-        ? { available: true, state: "ready", version: onDisk, current: options.version, action: "copy", releaseUrl: releaseUrlFor(onDisk) }
-        : null;
-    }
-    return deriveInboxUpdate({
-      current: options.version,
-      onDisk,
-      managed: isManaged(),
-      lockHeld: isUpdateLockHeld(options.dataDir),
-      state: readUpdateState(options.dataDir),
-      result: readAutoUpdateResult(options.dataDir),
-      now: now(),
-    });
-  };
-
-  const refresh = () => {
-    const next = compute();
-    const link = computeUpdatedLink();
-    const failingNext = JSON.stringify(failingWire());
-    if (JSON.stringify(next) !== JSON.stringify(model) || link !== updatedLink || failingNext !== failingModel) {
-      model = next;
-      updatedLink = link;
-      failingModel = failingNext;
-      options.onChange();
-    }
-    // While an install runs, look at the binary every 2 s.
-    if (!stopped && (next?.state === "updating" || restartWanted) && !fastTimer) {
-      fastTimer = setTimeout(() => {
-        fastTimer = null;
-        syncSection("timer:update", () => void tick());
-      }, INBOX_UPDATING_TICK_MS);
-      (fastTimer as { unref?: () => void }).unref?.();
-    }
-  };
-
-  const probeBinary = async () => {
-    if (!options.binaryPath) return;
-    let signature: string;
-    try {
-      const stat = statSync(options.binaryPath);
-      signature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-    } catch {
-      return;
-    }
-    // Running the compiled binary costs ~0.2 s of CPU and a ~440 MB peak RSS,
-    // so it runs only when the file on disk changed since the last probe.
-    if (signature === probedSignature) return;
-    probedSignature = signature;
-    const version = await probe(options.binaryPath);
-    if (version === null) probedSignature = null;
-    onDisk = version;
-  };
-
-  /**
-   * A linked machine's Update, judged right after a fresh look at the binary and only once the install script has
-   * finished (its skills and plugins come after the binary swap). A new binary: restart. An install that failed
-   * says so through the failed state. Anything else ended with this machine on the same version, and the person
-   * who pressed Update is told (`update_no_change`), never left looking at Update again.
-   */
-  const settleMachineUpdate = () => {
-    if (!restartWanted || stopped || isUpdateLockHeld(options.dataDir)) return;
-    restartWanted = false;
-    const state = compute();
-    if (state?.state === "ready") {
-      options.onRestartWanted?.();
-      return;
-    }
-    if (state?.state === "failed") return;
-    noChange = normalizeStableVersion(readUpdateState(options.dataDir).pending?.version) ?? state?.version ?? normalizeStableVersion(options.version);
-    options.onChange();
-  };
-
-  const sources = {
-    ...(options.fetchReleasePage && { fetchReleasePage: options.fetchReleasePage }),
-    ...(options.fetchRelease && { fetchRelease: options.fetchRelease }),
-  };
-
-  /** `freshForMs`: how young an answer must be to skip asking (start and page loads: 1 min). */
-  const tick = async (freshForMs?: number) => {
-    if (stopped) return;
-    try {
-      options.onTick?.();
-    } catch {
-      // Never the update check's problem.
-    }
-    if (ticking) return;
-    ticking = true;
-    try {
-      await probeBinary();
-      if (release) {
-        // Answers from the cache within its window, so this asks at most once
-        // every 10 minutes (once a minute for a start or a page load), and 10
-        // minutes after a failure.
-        await runReleaseCheck({
-          dataDir: options.dataDir,
-          now,
-          enabled: checksOn,
-          ...(freshForMs !== undefined && { freshForMs }),
-          ...sources,
-        });
-        // The update dialog's summary: the notes of a newer release the
-        // redirect named (it carries none), fetched once per version (throttled).
-        const latest = knownLatestRelease(readUpdateState(options.dataDir))?.version;
-        if (latest && isNewerStableVersion(latest, options.version) && !hasReleaseNotesContent(readReleaseNotes(latest, options.dataDir))) {
-          void ensureNotes(latest);
-        }
-        // The "What's new" link's notes, when this run started on a newer
-        // version and they are still missing (throttled per version).
-        if (updated && !hasReleaseNotesContent(readReleaseNotes(updated, options.dataDir))) await ensureNotes(updated);
-        // Their images, off the tick (a release's images can take a while).
-        // A no-op once stored, and throttled per version when not.
-        for (const version of new Set([knownLatestRelease(readUpdateState(options.dataDir))?.version, updated])) {
-          if (version && hasReleaseNotesContent(readReleaseNotes(version, options.dataDir))) void ensureImages(version);
-        }
-      }
-      // Named in the Inbox debug log's loop_stall line, like the other timers.
-      syncSection("timer:update", () => {
-        refresh();
-        settleMachineUpdate();
-      });
-    } catch {
-      // A tick never throws.
-    } finally {
-      ticking = false;
-    }
-  };
-
-  const launch = (): ManualUpdateOutcome => {
-    const outcome = startManualUpdate({
-      currentVersion: release ? options.version : undefined,
-      dataDir: options.dataDir,
-      now,
-      platform: process.platform,
-      isManaged,
-      launchInstaller: (launch) => (options.launchInstaller ?? defaultLaunchInstaller)({ ...launch, extraPath: options.installerPath?.() ?? [] }),
-    });
-    refresh();
-    return outcome;
-  };
-
   const details = (): InboxUpdateDetails => {
-    const config = loadConfig();
-    const state = readUpdateState(options.dataDir);
-    const latest = knownLatestRelease(state);
-    const flags = readInstallFlags(options.dataDir).flags;
-    const notes = latest ? readReleaseNotes(latest.version, options.dataDir) : null;
-    const result = readAutoUpdateResult(options.dataDir);
     const paths = autoUpdatePaths(options.dataDir);
-    const current = model ?? compute();
     let sessions: SessionInfo[] = [];
     try {
       // An in-process server (OpenCode) keeps no binary open: not "running on" this version.
       sessions = listSessions().filter((s) => !s.host);
     } catch {}
-    const snooze = state.snooze;
-    const failingNow = failing();
     return {
-      update: current,
+      update: null,
       current: options.version,
-      updated,
-      latest: latest
-        ? { version: latest.version, fetched_at: new Date(latest.fetchedAt).toISOString(), published_at: latest.publishedAt ?? null }
-        : null,
+      updated: null,
+      latest: null,
       check: {
-        on: resolveUpdateCheck(config),
-        env: parseUpdateCheckEnv() ?? null,
-        last_attempt_at: state.releaseCheck?.attemptedAt ? new Date(state.releaseCheck.attemptedAt).toISOString() : null,
-        error: state.releaseCheck?.failedAt ? plainCheckError(state.releaseCheck.error ?? "the check failed") : null,
-        failing: failingNow ? { since: new Date(failingNow.since).toISOString(), error: failingNow.error } : null,
-        // The latest attempt failed (its time), for "Last check failed <time>". Additive.
-        last_failed_at:
-          typeof state.releaseCheck?.failedAt === "number" && state.releaseCheck.failedAt >= state.releaseCheck.attemptedAt
-            ? new Date(state.releaseCheck.failedAt).toISOString()
-            : null,
+        on: false,
+        env: false,
+        last_attempt_at: null,
+        error: null,
+        failing: null,
+        last_failed_at: null,
       },
-      auto_update: { on: resolveAutoUpdate(config), env: parseAutoUpdateEnv() ?? null, supported: release && isManaged() },
-      summary: notes ? releaseSummary(notes.notes) : "",
-      flags: installerFlagArgs(flags, process.platform),
-      command: installCommandFor(process.platform, flags),
-      plugin_command: flags.includes("skip-claude-plugin") ? CLAUDE_PLUGIN_UPDATE_COMMANDS.join(" && ") : null,
+      auto_update: { on: false, env: false, supported: false },
+      summary: "",
+      flags: [],
+      command: "",
+      plugin_command: null,
       sessions: sessions.map((s) => ({ mode: s.mode, project: s.project, label: s.label, started_at: s.startedAt })),
-      failure: current?.state === "failed" && result ? failureDetails(result.exitCode, paths.log) : null,
+      failure: null,
       log: paths.log,
-      snoozed_until: snooze && isSnoozed(state, snooze.version, now()) ? new Date(snooze.until).toISOString() : null,
+      snoozed_until: null,
     };
   };
 
   return {
-    /** The button's model (null: nothing to show). */
-    current: () => model,
-    /** The "What's new in X" link (null: none, or its notes are neither saved nor fetchable). */
-    updated: () => updatedLink,
-    /** Checking has failed for hours (null: it has not, or checks are off): the sidebar's quiet row. */
-    checkFailing: failingWire,
-    /** Work the state out again now (a setting changed). */
-    refresh,
+    /** The button's model (null in local asis builds). */
+    current: (): InboxUpdate | null => null,
+    /** The "What's new in X" link (null in local asis builds). */
+    updated: (): string | null => null,
+    /** Checking has failed for hours (null in local asis builds). */
+    checkFailing: (): { since: string; error: string } | null => null,
+    /** No-op in local asis builds. */
+    refresh: () => {},
     details,
     start() {
       if (!release && !options.binaryPath) return;
-      model = compute();
-      updatedLink = computeUpdatedLink();
-      failingModel = JSON.stringify(failingWire());
-      // Every start asks (unless someone asked in the last minute): a restart
-      // never waits out an old answer.
-      void tick(RELEASE_CHECK_ON_START_MS);
-      tickTimer = setInterval(() => syncSection("timer:update", () => void tick()), options.healthTickMs);
+      try {
+        options.onTick?.();
+      } catch {}
+      tickTimer = setInterval(() => {
+        syncSection("timer:update", () => {
+          if (stopped) return;
+          try {
+            options.onTick?.();
+          } catch {}
+        });
+      }, options.healthTickMs);
     },
-    /**
-     * A page load: ask when the answer is over a minute old. Fire-and-forget;
-     * the button follows through the event stream when the answer changes.
-     */
-    nudge() {
-      if (stopped || !release) return;
-      void tick(RELEASE_CHECK_ON_START_MS);
-    },
+    /** No-op in local asis builds. */
+    nudge() {},
     stop() {
       stopped = true;
       if (tickTimer) clearInterval(tickTimer);
-      if (fastTimer) clearTimeout(fastTimer);
     },
-    /**
-     * Update now: the install script for the newest release, once (update.lock).
-     * With update checks off the known release may be weeks old, so the
-     * person's click asks GitHub once first and installs the newest answer;
-     * when that check fails (offline), the release already known is installed.
-     * With checks on, the cache is at most 10 minutes old and is used as is.
-     */
+    /** Disabled in local asis builds. */
     async updateNow(): Promise<ManualUpdateOutcome> {
-      if (release && !checksOn()) {
-        try {
-          await runReleaseCheck({ dataDir: options.dataDir, now, enabled: () => true, force: true, ...sources });
-        } catch {
-          // The known release stands.
-        }
-      }
-      return launch();
+      return { outcome: "unmanaged" };
     },
-    /** The newest release this machine knows of. */
-    knownLatest: () => knownLatestRelease(readUpdateState(options.dataDir))?.version ?? null,
-    /** The install script owns this copy, so it can update itself. */
-    selfUpdates: () => release && isManaged(),
-    /** That linked machine's Update ended with no error and no new binary: the version it was for. */
-    noChange: () => noChange,
-    /** A linked machine's window asks what this machine would do. */
+    /** Disabled in local asis builds. */
+    knownLatest: (): string | null => null,
+    /** Disabled in local asis builds. */
+    selfUpdates: (): boolean => false,
+    /** Disabled in local asis builds. */
+    noChange: (): string | null => null,
+    /** Disabled in local asis builds: reports update as null with no failure. */
     machineRead(): MachineUpdateAnswer {
       const d = details();
       const home = options.home ?? homedir();
-      // A reason can name the temp folder (update-prepare.ts), and that path can hold a username: under the home
-      // folder it reads `~/…`, anywhere else it stays on this machine.
-      const private_ = (text: string) =>
-        (home ? text.split(home).join("~") : text)
-          .replace(/temp folder (?!~)\S.*?(?= is full \(| can't be written \(| does not exist \(| \()/, "temp folder")
-          .replace(/(^|[\s'"(])\/[^\s'")]+/g, "$1…");
-      const failure = d.failure;
       return {
         current: d.current,
-        update: d.update,
+        update: null,
         platform: process.platform,
         log: machinePath(d.log, home, options.dataDir),
-        flags: readInstallFlags(options.dataDir).flags,
+        flags: [],
         open_reviews: d.sessions.length,
-        failure: failure
-          ? {
-              exit_code: failure.exit_code,
-              ...(failure.tls && { tls: failure.tls }),
-              ...(failure.release_first && { release_first: true as const }),
-              ...(failure.prepare && { prepare: private_(failure.prepare) }),
-            }
-          : noChange
-            ? { exit_code: 0, unchanged: true }
-            : null,
+        failure: null,
       };
     },
-    /**
-     * A linked machine pressed Update. Exactly Update now, with its lock, its checks and its log, and never a version
-     * the caller names: this Inbox asks GitHub itself, then installs the newest answer. A binary already on disk is a
-     * restart. An install already running (a terminal's, another window's) is joined. No page here restarts this
-     * Inbox, so it does that itself once the install has finished.
-     */
+    /** Disabled in local asis builds. */
     async machineStart(): Promise<{ outcome: MachineUpdateOutcome }> {
-      if (!release) return { outcome: "dev-build" };
-      noChange = null;
-      await probeBinary();
-      const before = compute();
-      if (isUpdateLockHeld(options.dataDir) || before?.state === "ready") {
-        const joined = isUpdateLockHeld(options.dataDir);
-        restartWanted = true;
-        refresh();
-        return { outcome: joined ? "joined" : "restarting" };
-      }
-      try {
-        await runReleaseCheck({ dataDir: options.dataDir, now, enabled: () => true, force: true, ...sources });
-      } catch {
-        // The release already known stands.
-      }
-      const outcome = launch();
-      if (outcome.outcome === "launched" || outcome.outcome === "locked") restartWanted = true;
-      refresh();
-      return { outcome: outcome.outcome === "locked" ? "joined" : outcome.outcome };
+      return { outcome: "unmanaged" };
     },
-    /** Remind me tomorrow: hide the button for this version for 24 h, for every tab. */
+    /** Disabled in local asis builds. */
     snooze(): boolean {
-      const version = model?.state === "available" ? model.version : null;
-      if (!version) return false;
-      patchUpdateState((s) => ({ ...s, snooze: { version, until: now() + UPDATE_SNOOZE_MS } }), options.dataDir);
-      refresh();
-      return true;
+      return false;
     },
-    /** Check now: an explicit request, allowed even with automatic checks off. */
+    /** Disabled in local asis builds. */
     async checkNow(): Promise<{ ok: boolean; error?: string }> {
-      if (!release) return { ok: false, error: "This is a development build; there is no release to compare with." };
-      const outcome = await runReleaseCheck({
-        dataDir: options.dataDir,
-        now,
-        enabled: () => true,
-        force: true,
-        ...sources,
-      });
-      // The newer release's notes too (the update dialog's summary, What's
-      // new), part of the same explicit request; once per version, throttled.
-      const latest = knownLatestRelease(readUpdateState(options.dataDir))?.version;
-      if (latest && isNewerStableVersion(latest, options.version) && !hasReleaseNotesContent(readReleaseNotes(latest, options.dataDir))) {
-        void ensureNotes(latest, true);
-      }
-      refresh();
-      // In plain words, from both sources' answers as stored ("release page didn't answer as expected; GitHub API rate-limited").
-      if (outcome.outcome !== "failed") return { ok: true };
-      return { ok: false, error: plainCheckError(readUpdateState(options.dataDir).releaseCheck?.error ?? outcome.error) };
+      return { ok: false, error: "Updates are disabled in this local asis build." };
     },
     /**
-     * The What's new page's notes. Notes that are missing, or saved without a
-     * "What's New" part, are fetched by the release's tag first (once per
-     * version, throttled, never while update checks are off), waiting at most
-     * `waitMs`; past that the answer is `loading` and the page asks again.
+     * Reads locally cached release notes only; never triggers upstream fetches.
      */
     async whatsNew(
       version: string,
-      waitMs: number = options.whatsNewWaitMs ?? WHATS_NEW_WAIT_MS,
-      opts: { retry?: boolean } = {},
+      _waitMs: number = options.whatsNewWaitMs ?? WHATS_NEW_WAIT_MS,
+      _opts: { retry?: boolean } = {},
     ): Promise<WhatsNewAnswer> {
       const v = normalizeStableVersion(version);
       if (!v) return { kind: "missing", reason: "not_found" };
-      const deadline = Date.now() + waitMs;
-      const waitFor = async (job: Promise<void>) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([job, new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, deadline - Date.now()))))]);
-        clearTimeout(timer);
-      };
-      if (!hasReleaseNotesContent(readReleaseNotes(v, options.dataDir))) {
-        // The release list first (when it is due, or after a failure on Try
-        // again): it names the release, and usually brings its notes with it.
-        await waitFor(ensureList(!!opts.retry && releaseListFailing(readReleaseList(options.dataDir))));
-        if (!hasReleaseNotesContent(readReleaseNotes(v, options.dataDir))) await waitFor(ensureNotes(v, false, !!opts.retry));
-      }
-      // The notes' images, within the same wait; past it the page shows what is stored.
-      if (hasReleaseNotesContent(readReleaseNotes(v, options.dataDir))) await waitFor(ensureImages(v));
       const notes = readReleaseNotes(v, options.dataDir);
-      if (!hasReleaseNotesContent(notes) && (notesInFlight.has(v) || (listInFlight && !releaseListNames(options.dataDir, v)))) return { kind: "loading" };
-      if (!notes) {
-        if (!release || !checksOn()) return { kind: "missing", reason: "checks_off" };
-        const record = readUpdateState(options.dataDir).notesFetch?.[v];
-        const fetchFailed = typeof record?.failedAt === "number" && record.failedAt >= record.attemptedAt;
-        const listFailed = !fetchableVersion(v) && releaseListFailing(readReleaseList(options.dataDir));
-        return { kind: "missing", reason: fetchFailed || listFailed ? "unreachable" : "not_found" };
+      if (!notes || !hasReleaseNotesContent(notes)) {
+        return { kind: "missing", reason: "checks_off" };
       }
-      // The releases in between count from the version this Inbox ran before
-      // an update when the page shows a release it already runs (or an older
-      // one); for a newer release, from the version it runs now.
-      const running = normalizeStableVersion(options.version);
-      const from = previous && running && !isNewerStableVersion(v, running) ? previous : running;
       return {
         kind: "notes",
         notes: {
           version: v,
           current: options.version,
-          since: from,
+          since: null,
           published_at: notes.publishedAt ?? null,
           release_url: releaseUrlFor(v),
           notes: notes.notes,
           tldr: notes.tldr ?? [],
-          // The releases a person skipped: newer than `since`, older than this one.
-          skipped: from
-            ? notes.highlights.filter((h) => isNewerStableVersion(h.version, from) && isNewerStableVersion(v, h.version))
-            : [],
+          skipped: [],
           images: storedReleaseImageSources(v, notes.notes, options.dataDir),
         },
       };
     },
     /**
-     * What's new's releases panel: the cached release list and the notes
-     * saved here. Asks GitHub for the list when it is due (a day after the last
-     * answer), waiting at most `waitMs`; past that the answer says `refreshing`
-     * and the page asks again.
+     * Reads locally cached releases only; never triggers upstream fetches.
      */
-    async whatsNewReleases(waitMs: number = options.whatsNewWaitMs ?? WHATS_NEW_WAIT_MS): Promise<WhatsNewReleases> {
-      const job = ensureList();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([job, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
-      clearTimeout(timer);
-      const state = readUpdateState(options.dataDir);
+    async whatsNewReleases(_waitMs: number = options.whatsNewWaitMs ?? WHATS_NEW_WAIT_MS): Promise<WhatsNewReleases> {
       return buildWhatsNewReleases(options.dataDir, {
         current: options.version,
-        refreshing: listInFlight !== null,
-        known: [knownLatestRelease(state)?.version, release ? options.version : null],
+        refreshing: false,
+        known: [],
       });
     },
   };

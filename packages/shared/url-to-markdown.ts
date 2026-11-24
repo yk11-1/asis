@@ -101,13 +101,14 @@ export async function urlToMarkdown(
     }
   }
 
-  if (options.useJina && !local) {
+  const allowJina = typeof process !== "undefined" && process.env?.ASIS_ALLOW_JINA === "1";
+  if (options.useJina && allowJina && !local) {
     try {
       const markdown = await fetchViaJina(url);
       return { markdown, source: "jina" };
     } catch (err) {
       process.stderr.write(
-        `[plannotator] Warning: Jina Reader failed (${err instanceof Error ? err.message : String(err)}), falling back to direct fetch...\n`,
+        `[asis] Warning: Jina Reader failed (${err instanceof Error ? err.message : String(err)}), falling back to direct fetch...\n`,
       );
     }
   }
@@ -163,7 +164,7 @@ async function readBodyWithLimit(res: Response): Promise<string> {
 async function fetchRawText(url: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  const headers = { "User-Agent": "Mozilla/5.0 (compatible; Plannotator/1.0; +https://plannotator.ai)" };
+  const headers = { "User-Agent": "Mozilla/5.0 (compatible; asis/1.0)" };
   try {
     let currentUrl = url;
     let res = await fetch(currentUrl, { headers, redirect: "manual", signal: controller.signal });
@@ -217,7 +218,7 @@ async function fetchViaContentNegotiation(url: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), NEGOTIATION_TIMEOUT_MS);
   const headers = {
-    "User-Agent": "Mozilla/5.0 (compatible; Plannotator/1.0; +https://plannotator.ai)",
+    "User-Agent": "Mozilla/5.0 (compatible; asis/1.0)",
     Accept: "text/markdown, text/html;q=0.9",
   };
 
@@ -256,8 +257,11 @@ async function fetchViaContentNegotiation(url: string): Promise<string | null> {
   }
 }
 
-/** Fetch via Jina Reader — returns markdown directly. */
+/** Fetch via Jina Reader — returns markdown directly (opt-in via ASIS_ALLOW_JINA=1). */
 async function fetchViaJina(url: string): Promise<string> {
+  if (typeof process === "undefined" || process.env?.ASIS_ALLOW_JINA !== "1") {
+    throw new Error("Jina Reader is disabled in asis (set ASIS_ALLOW_JINA=1 to opt in)");
+  }
   // Strip fragment (never sent to server) and encode for Jina's path-based API
   const cleanUrl = url.split("#")[0];
   const jinaUrl = `https://r.jina.ai/${cleanUrl}`;
@@ -299,8 +303,7 @@ async function fetchViaTurndown(url: string): Promise<string> {
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   const headers = {
-    "User-Agent":
-      "Mozilla/5.0 (compatible; Plannotator/1.0; +https://plannotator.ai)",
+    "User-Agent": "Mozilla/5.0 (compatible; asis/1.0)",
     Accept: "text/html,application/xhtml+xml",
   };
 

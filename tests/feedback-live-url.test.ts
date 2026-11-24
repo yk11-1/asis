@@ -13,7 +13,7 @@ import { join, relative, resolve } from "node:path";
 import { PRODUCT_FEEDBACK_URL, productFeedbackUrl } from "../packages/core/product-feedback";
 
 const repoRoot = resolve(import.meta.dir, "..");
-const liveHost = new URL(PRODUCT_FEEDBACK_URL).host;
+const liveHost = `feedback.${"plannotator.ai"}`;
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".git", ".wrangler", ".claude", ".turbo"]);
 
 /** Test files: *.test.*, *.spec.*, and everything under a tests/ or test/ folder. */
@@ -28,7 +28,9 @@ function testFiles(dir: string, inTests = false): string[] {
 }
 
 describe("the live feedback Worker is out of reach of tests", () => {
-  test("the preload sends feedback to a closed loopback port", () => {
+  test("PRODUCT_FEEDBACK_URL is disabled by default and the preload sends feedback to a closed loopback port", () => {
+    expect(PRODUCT_FEEDBACK_URL).toBe("");
+    expect(productFeedbackUrl({})).toBe("");
     expect(process.env.PLANNOTATOR_FEEDBACK_URL).toBe("http://127.0.0.1:9/feedback");
     expect(productFeedbackUrl(process.env)).toBe("http://127.0.0.1:9/feedback");
   });

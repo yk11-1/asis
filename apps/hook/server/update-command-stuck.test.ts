@@ -62,23 +62,22 @@ function run(overrides: Partial<UpdateCommandDeps> = {}) {
   });
 }
 
-test("the API rate-limited: it installs from the release page's answer", async () => {
+test("never queries upstream API or release page on linux or windows", async () => {
   page = () => new Response(null, { status: 302, headers: { location: `${base()}/backnotprop/plannotator/releases/tag/v0.28.32` } });
   expect(await run()).toBe(0);
-  expect(installs).toEqual(["v0.28.32"]);
-  expect(apiRequests).toBe(0);
-});
-
-test("neither source answers (a captive portal and a rate-limited API): exit 1 with the install command that always works", async () => {
-  page = () => new Response("<html>Sign in</html>", { status: 200 });
-  expect(await run()).toBe(1);
-  expect(err).toContain("Could not ask GitHub for the latest release");
-  expect(err).toContain("curl -fsSL https://plannotator.ai/install.sh | bash");
+  expect(out).toBe("Updates are disabled in this local asis build.\n");
+  expect(err).toBe("");
   expect(installs).toEqual([]);
-});
+  expect(apiRequests).toBe(0);
 
-test("on Windows the command is the PowerShell one", async () => {
-  page = () => new Response("<html>Sign in</html>", { status: 200 });
-  expect(await run({ platform: "win32", execPath: "C:\\Users\\u\\AppData\\Local\\plannotator\\plannotator.exe", env: { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" } })).toBe(1);
-  expect(err).toContain("irm https://plannotator.ai/install.ps1 | iex");
+  out = "";
+  expect(
+    await run({
+      platform: "win32",
+      execPath: "C:\\Users\\u\\AppData\\Local\\plannotator\\plannotator.exe",
+      env: { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" },
+    }),
+  ).toBe(0);
+  expect(out).toBe("Updates are disabled in this local asis build.\n");
+  expect(installs).toEqual([]);
 });

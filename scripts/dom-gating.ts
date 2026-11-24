@@ -3,7 +3,7 @@
  * scripts/dom-test-allowlist.test.ts (every DOM-gated file runs somewhere in CI)
  * and scripts/test-sandbox.ts (run a file the way CI does, or refuse it).
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const repoRoot = resolve(import.meta.dir, '..');
@@ -46,7 +46,9 @@ export function domListFiles(): string[] {
  * happy-dom, so it does not count.
  */
 export function ownProcessDomStepFiles(): string[] {
-  const workflow = readFileSync(join(repoRoot, WORKFLOW), 'utf8')
+  const workflowPath = join(repoRoot, WORKFLOW);
+  if (!existsSync(workflowPath)) return [];
+  const workflow = readFileSync(workflowPath, 'utf8')
     .split('\n')
     .filter((line) => !line.trimStart().startsWith('#'))
     .join('\n');

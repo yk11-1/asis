@@ -125,4 +125,36 @@ describe("unshareGuide", () => {
     expect(svc.calls[0].url).toBe(`${SERVICE}/api/g/AbCdEfGhIjKlMnOpQrStUv`);
     expect(svc.calls[0].headers.authorization).toBe("Bearer tok-1");
   });
+
+  test("disables upstream guides.show by default, allowing opt-in via ASIS_ALLOW_UPSTREAM_SHARE=1", async () => {
+    const svc = fakeService(() => created());
+    await expect(
+      shareGuide(FIXTURE_V1_PR, {
+        serviceUrl: "https://guides.show",
+        mode: "encrypted",
+        viewer: GUIDE_VIEWER_MANIFEST,
+        fetch: svc.fetch,
+        env: {},
+      }),
+    ).rejects.toThrow("Upstream guide sharing (guides.show) is disabled");
+
+    await expect(
+      unshareGuide("AbCdEfGhIjKlMnOpQrStUv", "tok-1", {
+        serviceUrl: "https://guides.show",
+        fetch: svc.fetch,
+        env: {},
+      }),
+    ).rejects.toThrow("Upstream guide sharing (guides.show) is disabled");
+    expect(svc.calls).toHaveLength(0);
+
+    await shareGuide(FIXTURE_V1_PR, {
+      serviceUrl: "https://guides.show",
+      mode: "encrypted",
+      viewer: GUIDE_VIEWER_MANIFEST,
+      fetch: svc.fetch,
+      env: { ASIS_ALLOW_UPSTREAM_SHARE: "1" },
+    });
+    expect(svc.calls).toHaveLength(1);
+    expect(svc.calls[0].url).toBe("https://guides.show/api/g");
+  });
 });

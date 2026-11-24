@@ -98,30 +98,33 @@ afterEach(() => {
 
 const ping = (tool: string) => `{"version":"0.28.46","age_week":4,"tool":"${tool}","first":1,"favicon":"none"}`;
 
-describe("the daily ping in the OpenCode plugin", () => {
-  test("annotate", async () => {
+describe("the daily ping in the OpenCode plugin (disabled in asis)", () => {
+  test("annotate sends no ping and leaves ping.json untouched", async () => {
     await handleAnnotateCommand({ properties: { arguments: "plan.md", sessionID: "s" } }, deps() as any);
-    await until(() => sent().includes("annotate"));
-    expect(bodies).toEqual([ping("annotate")]);
+    await Bun.sleep(50);
+    expect(bodies).toEqual([]);
+    expect(sent()).toEqual([]);
   });
 
-  test("annotate-last is last", async () => {
+  test("annotate-last sends no ping", async () => {
     await handleAnnotateLastCommand({ properties: { sessionID: "s" } }, deps() as any);
-    await until(() => sent().includes("last"));
-    expect(bodies).toEqual([ping("last")]);
+    await Bun.sleep(50);
+    expect(bodies).toEqual([]);
+    expect(sent()).toEqual([]);
   });
 
-  test("code review", async () => {
+  test("code review sends no ping", async () => {
     // Code review needs a repository to review.
     for (const args of [["init", "-q"], ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "initial"]]) {
       expect(spawnSync("git", args, { cwd: root, env: { PATH: process.env.PATH ?? "", HOME: root } }).status).toBe(0);
     }
     await handleReviewCommand({ properties: { arguments: "", sessionID: "s" } }, deps() as any).catch(() => {});
-    await until(() => sent().includes("review"));
-    expect(bodies).toEqual([ping("review")]);
+    await Bun.sleep(50);
+    expect(bodies).toEqual([]);
+    expect(sent()).toEqual([]);
   });
 
-  test("plan review (submit_plan's embedded server)", async () => {
+  test("plan review (submit_plan's embedded server) sends no ping", async () => {
     await runEmbeddedPlanReview({
       client: deps().client,
       planContent: "# Plan",
@@ -130,16 +133,10 @@ describe("the daily ping in the OpenCode plugin", () => {
       timeoutSeconds: 1,
       logReady: () => {},
     });
-    await until(() => sent().includes("plan"));
-    expect(bodies).toEqual([ping("plan")]);
+    await Bun.sleep(50);
+    expect(bodies).toEqual([]);
+    expect(sent()).toEqual([]);
   }, 15_000);
-
-  test("OpenCode reads the same config.json favicon as the CLI: yellow is yellow", async () => {
-    writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ favicon: "yellow" }));
-    await handleAnnotateCommand({ properties: { arguments: "plan.md", sessionID: "s" } }, deps() as any);
-    await until(() => sent().includes("annotate"));
-    expect(bodies).toEqual(['{"version":"0.28.46","age_week":4,"tool":"annotate","first":1,"favicon":"yellow"}']);
-  });
 
   test("a local build is a dev build: no release CI mark in dist/, or one for another version", () => {
     const pkg = path.join(root, "pkg");

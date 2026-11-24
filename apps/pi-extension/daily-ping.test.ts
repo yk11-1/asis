@@ -78,30 +78,27 @@ describe("the daily ping on the Pi servers", () => {
 		["last", () => startAnnotateServer({ markdown: "# T", filePath: "last-message", mode: "annotate-last", htmlContent: MINIMAL_HTML })],
 	];
 	for (const [tool, start] of servers) {
-		test(`${tool}: the same request as the CLI, once; the Bun side then sends nothing more for ${tool} that day`, async () => {
+		test(`${tool}: sends zero telemetry pings and writes no ping.json in local asis builds`, async () => {
 			setPiPingVersionForTests({ version: "0.28.46" });
-			used();
 			const server = await start();
 			try {
-				await until(() => sent().includes(tool));
-				expect(bodies).toEqual([`POST /ping {"version":"0.28.46","age_week":4,"tool":"${tool}","first":1,"favicon":"none"}`]);
-				expect(JSON.parse(readFileSync(join(dataDir, "ping.json"), "utf8"))).toMatchObject({ day: today(), sent: [tool] });
-				expect(await checkDailyPing({ version: "0.28.46", tool })).toBe("sent-today");
-				expect(bodies).toHaveLength(1);
+				await Bun.sleep(250);
+				expect(bodies).toEqual([]);
+				expect(sent()).toEqual([]);
+				expect(await checkDailyPing({ version: "0.28.46", tool })).toBe("dev");
 			} finally {
 				server.stop();
 			}
 		});
 	}
 
-	test("Pi reads the same config.json favicon as the CLI: totman is face", async () => {
+	test("Pi reads the same config.json favicon as the CLI without sending pings", async () => {
 		setPiPingVersionForTests({ version: "0.28.46" });
-		used();
 		writeFileSync(join(dataDir, "config.json"), JSON.stringify({ favicon: "totman" }));
 		const server = await startPlanReviewServer({ plan: "# Plan", origin: "pi", htmlContent: MINIMAL_HTML });
 		try {
-			await until(() => sent().includes("plan"));
-			expect(bodies).toEqual(['POST /ping {"version":"0.28.46","age_week":4,"tool":"plan","first":1,"favicon":"face"}']);
+			await Bun.sleep(250);
+			expect(bodies).toEqual([]);
 		} finally {
 			server.stop();
 		}

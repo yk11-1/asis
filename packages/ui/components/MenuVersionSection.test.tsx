@@ -44,38 +44,28 @@ function render(updateInfo: UpdateInfo | null) {
 
 const buttonNamed = (el: HTMLElement, name: string) => [...el.querySelectorAll('button')].find((b) => b.textContent === name);
 
-test.skipIf(!hasDom)('the managed binary: its command with the remembered flags, and Update now', () => {
+test.skipIf(!hasDom)('renders local asis build badge with updates disabled regardless of updateInfo', () => {
   const el = render(info({}));
-  expect(el.textContent).toContain('0.28.12 is available');
-  expect(el.textContent).toContain('bash -s -- --skip-gemini');
-  expect(buttonNamed(el, 'Update now')).toBeDefined();
-});
-
-test.skipIf(!hasDom)('Pi: pi update --extensions, no Update now', () => {
-  const el = render(info({ action: 'pi', command: 'pi update --extensions' }));
-  expect(el.textContent).toContain('pi update --extensions');
-  expect(el.textContent).not.toContain('pi install');
-  expect(buttonNamed(el, 'Update now')).toBeUndefined();
-});
-
-test.skipIf(!hasDom)('up to date: no command, only the release notes link', () => {
-  const el = render(null);
+  expect(el.textContent).toContain('asis');
+  expect(el.textContent).toContain('v0.28.10');
+  expect(el.textContent).toContain('Local build · Updates disabled');
+  expect(el.textContent).not.toContain('0.28.12 is available');
+  expect(el.textContent).not.toContain('plannotator.ai/install');
+  expect(el.querySelector('a')).toBeNull();
   expect(el.querySelector('code')).toBeNull();
-  expect(el.textContent).toContain('Release notes');
+  expect(buttonNamed(el, 'Update now')).toBeUndefined();
 });
 
-test.skipIf(!hasDom)('checking for updates failing for hours: a quiet line with since and why, the command, no Update now', () => {
-  const el = render(
-    info({
-      updateAvailable: false,
-      latestVersion: '0.28.10',
-      checkFailing: { since: '2026-10-26T09:14:00Z', error: "release page didn't answer as expected" },
-      command: 'curl -fsSL https://plannotator.ai/install.sh | bash',
-    }),
-  );
-  expect(el.querySelector('[data-menu-update-check-failing]')?.textContent).toContain("Can't check for updates since");
-  expect(el.querySelector('[data-menu-update-check-failing]')?.textContent).toContain("release page didn't answer as expected");
-  expect(el.querySelector('[data-menu-update-command] code')?.textContent).toBe('curl -fsSL https://plannotator.ai/install.sh | bash');
-  expect(buttonNamed(el, 'Update now')).toBeUndefined();
-  expect(el.textContent).not.toContain('is available');
+test.skipIf(!hasDom)('renders clean local status when origin is Pi or updateInfo is null', () => {
+  for (const state of [null, info({ action: 'pi', command: 'pi update --extensions' })]) {
+    act(() => root?.unmount());
+    host?.remove();
+    const el = render(state);
+    expect(el.textContent).toContain('asis');
+    expect(el.textContent).toContain('v0.28.10');
+    expect(el.textContent).toContain('Local build · Updates disabled');
+    expect(el.querySelector('code')).toBeNull();
+    expect(el.querySelector('a')).toBeNull();
+    expect(buttonNamed(el, 'Update now')).toBeUndefined();
+  }
 });

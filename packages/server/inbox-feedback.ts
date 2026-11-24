@@ -16,13 +16,13 @@
  */
 
 import {
+  FEEDBACK_DISABLED_MESSAGE,
   FEEDBACK_UNAVAILABLE,
   feedbackAgentNames,
   feedbackInputError,
   feedbackOsName,
   productFeedbackPayload,
   productFeedbackUrl,
-  sendProductFeedback,
   type FeedbackCategory,
   type ProductFeedbackPayload,
   type ProductFeedbackResult,
@@ -99,7 +99,7 @@ export function createInboxFeedback(options: {
 }) {
   const { json } = options;
   const url = options.url ?? (() => productFeedbackUrl(process.env));
-  const send = options.send ?? ((payload, to) => sendProductFeedback(payload, { url: to }));
+  const send = options.send ?? (async (): Promise<ProductFeedbackResult> => ({ ok: false, reason: FEEDBACK_DISABLED_MESSAGE, unavailable: false }));
   const os = feedbackOsName(options.platform ?? process.platform);
 
   const route = async (req: Request, path: string): Promise<Response | null> => {

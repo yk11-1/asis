@@ -127,7 +127,7 @@ async function waitFor<T>(read: () => Promise<T>, ok: (value: T) => boolean, ms 
   return value;
 }
 
-describe("update checks off (PLANNOTATOR_UPDATE_CHECK=0)", () => {
+describe("updates disabled in local asis build (even with PLANNOTATOR_UPDATE_CHECK=0)", () => {
   test("the Inbox never asks GitHub on its own: not at start, not on a page load, not on its tick", async () => {
     const server = await start();
     await fetch(url(server, "/"));
@@ -138,90 +138,51 @@ describe("update checks off (PLANNOTATOR_UPDATE_CHECK=0)", () => {
     expect(await health(server)).toBeNull();
   });
 
-  test("Check now → Update to the newer release is offered → Update runs the installer for exactly that tag", async () => {
+  test("Check now and Update are disabled without touching GitHub, release notes, or the installer", async () => {
     const server = await start();
     await Bun.sleep(100);
     expect(await health(server)).toBeNull();
 
-    // Check now asks (the person's click), even with checks off.
     const checked = (await (await post(server, "/api/inbox/update/check")).json()) as {
-      checked: { ok: boolean };
+      checked: { ok: boolean; error?: string };
       latest: { version: string } | null;
       update: InboxUpdate | null;
       check: { on: boolean; env: boolean | null };
     };
-    expect(checked.checked.ok).toBe(true);
-    expect(ghRequests).toBeGreaterThan(0);
-    expect(checked.latest?.version).toBe("0.28.39");
+    expect(checked.checked).toEqual({ ok: false, error: "Updates are disabled in this local asis build." });
+    expect(ghRequests).toBe(0);
+    expect(checked.latest).toBeNull();
     expect(checked.check).toMatchObject({ on: false, env: false });
-    // The bug: "0.28.39 is available" with nothing to press. Now the Update is offered,
-    // in the details Settings reads and in health, which the sidebar's button reads.
-    expect(checked.update).toMatchObject({ state: "available", version: "0.28.39", current: "0.28.38", action: "script" });
-    expect(await health(server)).toMatchObject({ state: "available", version: "0.28.39" });
-    // Its What's new link has notes behind it: Check now fetched them too.
-    const notes = await waitFor(
-      () => fetch(url(server, "/api/inbox/whats-new?version=0.28.39")).then((r) => r.json() as Promise<{ notes?: string }>),
-      (n) => !!n.notes,
-    );
-    expect(notes.notes).toContain("Notes for 0.28.39.");
-    expect(tagRequests).toEqual(["0.28.39"]);
+    expect(checked.update).toBeNull();
+    expect(await health(server)).toBeNull();
 
-    // Update: the same verified install path as with checks on (startManualUpdate).
+    const whatsNew = (await (await fetch(url(server, "/api/inbox/whats-new?version=0.28.39"))).json()) as {
+      notes?: string;
+      status?: string;
+    };
+    expect(whatsNew.notes).toBeUndefined();
+    expect(tagRequests).toEqual([]);
+
     const res = await post(server, "/api/inbox/update");
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { version: string }).version).toBe("0.28.39");
-    expect(launches.map((l) => l.version)).toEqual(["v0.28.39"]);
-    expect((await waitFor(() => health(server), (u) => u?.state === "updating"))?.state).toBe("updating");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "update_unmanaged" });
+    expect(launches).toEqual([]);
   });
 
-  test("a release known from a check before checks were turned off: Update offered at start, with no request", async () => {
+  test("even a cached release in update-state.json offers nothing, cannot install, and cannot snooze", async () => {
     writeUpdateState({ latestRelease: { tag: "0.28.39", fetchedAt: T0 - 60 * 60_000 } }, dataDir);
     const server = await start();
-    expect((await waitFor(() => health(server), (u) => u?.state === "available"))?.version).toBe("0.28.39");
+    await Bun.sleep(100);
+    expect(await health(server)).toBeNull();
     expect(ghRequests).toBe(0);
     expect(tagRequests).toEqual([]);
-    expect((await post(server, "/api/inbox/update")).status).toBe(200);
-    expect(launches.map((l) => l.version)).toEqual(["v0.28.39"]);
-  });
 
-  test("Update with checks off asks GitHub once first and installs the newest answer, not a weeks-old cached release", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.39", fetchedAt: T0 - 30 * 24 * 60 * 60_000 } }, dataDir);
-    latestTag = "0.28.41";
-    const server = await start();
-    expect((await waitFor(() => health(server), (u) => u?.state === "available"))?.version).toBe("0.28.39");
-    expect(ghRequests).toBe(0);
-    const res = await post(server, "/api/inbox/update");
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { version: string }).version).toBe("0.28.41");
-    expect(ghRequests).toBeGreaterThan(0);
-    expect(launches.map((l) => l.version)).toEqual(["v0.28.41"]);
-  });
-
-  test("and when that check fails (offline), Update installs the release already known", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.39", fetchedAt: T0 - 30 * 24 * 60 * 60_000 } }, dataDir);
-    ghDown = true;
-    const server = await start();
-    await waitFor(() => health(server), (u) => u?.state === "available");
-    const res = await post(server, "/api/inbox/update");
-    expect(res.status).toBe(200);
-    expect(ghRequests).toBeGreaterThan(0);
-    expect(launches.map((l) => l.version)).toEqual(["v0.28.39"]);
-  });
-
-  test("Remind me tomorrow still hides it, the same as with checks on", async () => {
-    writeUpdateState({ latestRelease: { tag: "0.28.39", fetchedAt: T0 - 60_000 } }, dataDir);
-    const server = await start();
-    await waitFor(() => health(server), (u) => u?.state === "available");
-    expect((await post(server, "/api/inbox/update/snooze")).status).toBe(200);
-    expect(await health(server)).toBeNull();
-  });
-
-  test("Check now that finds nothing newer offers nothing", async () => {
-    latestTag = "0.28.38";
-    const server = await start();
-    const checked = (await (await post(server, "/api/inbox/update/check")).json()) as { checked: { ok: boolean }; update: InboxUpdate | null };
-    expect(checked.checked.ok).toBe(true);
-    expect(checked.update).toBeNull();
+    const updateRes = await post(server, "/api/inbox/update");
+    expect(updateRes.status).toBe(409);
     expect(launches).toEqual([]);
+
+    const snoozeRes = await post(server, "/api/inbox/update/snooze");
+    expect(snoozeRes.status).toBe(409);
+    expect(await health(server)).toBeNull();
   });
 });
