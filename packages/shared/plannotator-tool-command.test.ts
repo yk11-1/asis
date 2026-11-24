@@ -69,18 +69,28 @@ describe('plannotatorCommandToToolInput: taken over', () => {
     }
   })
 
-  test('asis binary commands follow the same take-over rules as plannotator', () => {
-    expect(take('asis annotate notes.md --gate --json')).toEqual({ action: 'annotate', target: 'notes.md', gate: true })
-    expect(take('asis review --base main ../wt')).toEqual({ action: 'review', target: '../wt', options: { base: 'main' } })
-    expect(take('asis last')).toEqual({ action: 'last' })
-    expect(take('asis annotate-last --json')).toEqual({ action: 'last' })
+  test('asis binary commands pass through by default and follow the same take-over rules when explicitly allowed', () => {
+    // Default programs = ['plannotator']: the mod never hijacks `asis` into `plannotator`.
     expectPassThrough([
+      'asis annotate notes.md --gate --json',
+      'asis review --base main ../wt',
+      'asis last',
+    ])
+    const asisOpts = { programs: ['asis'] }
+    expect(take('asis annotate notes.md --gate --json', asisOpts)).toEqual({ action: 'annotate', target: 'notes.md', gate: true })
+    expect(take('asis review --base main ../wt', asisOpts)).toEqual({ action: 'review', target: '../wt', options: { base: 'main' } })
+    expect(take('asis last', asisOpts)).toEqual({ action: 'last' })
+    expect(take('asis annotate-last --json', asisOpts)).toEqual({ action: 'last' })
+    for (const command of [
+      'plannotator annotate notes.md',
       'asis annotate a.md --gate --json --result-file out.json',
       'asis annotate a.md --gate --json --require-approval',
       './asis review',
       '/tmp/dev/asis annotate x.md',
       'asisx annotate a.md',
-    ])
+    ]) {
+      expect([command, take(command, asisOpts)]).toEqual([command, null])
+    }
   })
 })
 

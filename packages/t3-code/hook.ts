@@ -45,6 +45,13 @@ export function claudeModServesThread(env: NodeJS.ProcessEnv): boolean {
   return !!thread && env.PLANNOTATOR_SESSION_TAG === `t3:${thread}`;
 }
 
+function hookProgramsForSelf(selfCommand: readonly string[]): readonly string[] {
+  const bin = selfCommand[0] ? basename(selfCommand[0]).replace(/\.exe$/i, "") : "";
+  if (bin === "asis") return ["asis"];
+  if (bin === "plannotator") return ["plannotator"];
+  return ["plannotator", "asis"];
+}
+
 /**
  * The hook's answer for one Bash call: `{}` (run the command as written)
  * unless the call is an ordinary Plannotator command in a T3 conversation this
@@ -58,7 +65,7 @@ export async function prepareT3Hook(value: unknown, selfCommand: readonly string
   const parsed = hookEvent.safeParse(value);
   if (!parsed.success || parsed.data.agent_id) return {};
   const event = parsed.data;
-  const input = plannotatorCommandToToolInput(event.tool_input.command);
+  const input = plannotatorCommandToToolInput(event.tool_input.command, { programs: hookProgramsForSelf(selfCommand) });
   if (!input) return {};
   const endpoints = configuredEndpoints(dataDir);
   if (!endpoints.length) return {};

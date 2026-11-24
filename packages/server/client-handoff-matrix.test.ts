@@ -1,21 +1,23 @@
 /**
  * R4 Client Session & Account Handoff Matrix (Codex, Claude + T3 Code, Antigravity + Inbox MCP)
  *
- * Proves in isolated sandboxes (no real ~/.plannotator, ~/.codex, ~/.claude, ~/.gemini, or Inbox):
+ * Proves in isolated sandboxes (no real ~/.plannotator, ~/.codex, ~/.claude, ~/.gemini, or Inbox;
+ * simulated profiles/credentials in scratch directories rather than a second live external account):
  * 1. Codex: Stop hook on plan turn (approve/deny), subsequent non-plan turn (clean exit 0, no block),
- *    plus explicit HTML `annotate --gate --json --result-file`, conscious receipt recovery from a
- *    new session and from a different profile/account sharing the workspace, and witness-thread isolation.
- * 2. Claude (+ T3 Code): PermissionRequest (ExitPlanMode), `prepareT3Hook` + `runT3Hook` + `T3Delivery`
+ *    `ASIS_DEBUG=1` skip diagnostics, explicit HTML `annotate --gate --json --result-file`,
+ *    conscious receipt recovery from a new session and from another simulated profile/account sharing
+ *    the workspace, and real Stop/dataDir witness-thread isolation.
+ * 2. Claude (+ T3 Code): PermissionRequest (ExitPlanMode allow + deny), `prepareT3Hook` + `T3Delivery`
  *    + `T3Reviews` delivery to the exact origin thread, mod/hook deduplication (`claudeModServesThread`),
- *    `asis` command parity & `ASIS_*` env isolation, CLI `--result-file` gate, grant/account rotation,
- *    and witness-thread isolation.
+ *    `asis` vs `plannotator` command scoping & `ASIS_*` env isolation, CLI `--result-file` gate,
+ *    grant/account rotation, and witness-thread isolation.
  * 3. Antigravity (+ Inbox MCP): sandboxed Inbox conversation (`send_message`, `read_thread`, human reply,
  *    Antigravity wake delivery), witness-thread isolation, and exact boundary between Inbox transport
- *    (same-dataDir sessions) vs on-disk workspace receipt recovery across isolated accounts/profiles.
+ *    (same-dataDir sessions) vs on-disk workspace receipt recovery across simulated isolated profiles.
  */
 import "../../tests/setup/sandbox-data-dir";
 import { afterEach, beforeAll, afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -35,7 +37,6 @@ import {
   createInboxWorld,
   destroyInboxWorld,
   personSends,
-  registry as inboxRegistry,
   startInbox,
   thread as fetchInboxThread,
   waitFor,
@@ -319,9 +320,36 @@ describe("R4 · Codex Stop, explicit HTML receipt handoff, and witness isolation
     expect(noPlanProc.stdout.toString()).toBe("");
     expect(existsSync(noPlanReady)).toBe(false);
     expect(readFileSync(witnessRollout, "utf8")).toBe(witnessBefore);
+
+    // 3. ASIS_DEBUG=1 surfaces Codex Stop skip diagnostics on blank turn_id without starting a server.
+    const debugProc = Bun.spawnSync([process.execPath, "run", CLI_ENTRY], {
+      cwd: workspace,
+      env: sandboxCliEnv(root, {
+        CODEX_HOME: codexHome,
+        CODEX_THREAD_ID: threadId,
+        ASIS_DEBUG: "1",
+        PLANNOTATOR_READY_FILE: noPlanReady,
+      }),
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          hook_event_name: "Stop",
+          session_id: threadId,
+          transcript_path: rollout,
+          turn_id: "   ",
+          stop_hook_active: false,
+          cwd: workspace,
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(debugProc.exitCode).toBe(0);
+    expect(debugProc.stdout.toString()).toBe("");
+    expect(debugProc.stderr.toString()).toContain("[DEBUG] Codex Stop plan review skipped: unusable Stop payload turn_id");
+    expect(existsSync(noPlanReady)).toBe(false);
   }, 30_000);
 
-  test("explicit HTML CLI gate writes atomic receipt recoverable by a new session and another account/profile without leaking to a witness", async () => {
+  test("explicit HTML CLI gate writes atomic receipt recoverable by a new session and another simulated profile/account without leaking to a witness", async () => {
     const root = makeScratch("plannotator-r4-codex-handoff-");
     const workspace = join(root, "shared-workspace");
     const harnessDir = join(workspace, ".harness");
@@ -347,6 +375,22 @@ describe("R4 · Codex Stop, explicit HTML receipt handoff, and witness isolation
     const sessionNewSameAcct = "019a0000-2222-7000-8000-000000000002";
     const sessionOtherAcct = "019a0000-3333-7000-8000-000000000003";
     const witnessSession = "019a0000-9999-7000-8000-000000000099";
+
+    const witnessRollout = codexRolloutPath(codexHome1, witnessSession);
+    writeFileSync(
+      witnessRollout,
+      [
+        rolloutLine("session_meta", { id: witnessSession, cwd: workspace, source: "cli", model_provider: "openai" }),
+        rolloutLine("event_msg", { type: "task_started", turn_id: "turn-witness-1" }),
+        rolloutLine("response_item", {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Witness session idle turn." }],
+        }),
+        rolloutLine("event_msg", { type: "task_complete", turn_id: "turn-witness-1" }),
+      ].join("\n") + "\n",
+    );
+    const witnessBefore = readFileSync(witnessRollout, "utf8");
 
     const run = await runCliWithAction({
       args: ["annotate", htmlPath, "--gate", "--json", "--result-file", receiptPath],
@@ -380,25 +424,90 @@ describe("R4 · Codex Stop, explicit HTML receipt handoff, and witness isolation
     const onDisk = JSON.parse(readFileSync(receiptPath, "utf8")) as { decision: string; feedback: string };
     expect(onDisk).toEqual(stdoutRecord);
 
-    // Conscious recovery from:
-    // (a) a new Codex session in Account 1 (different CODEX_THREAD_ID, same CODEX_HOME & data dir)
-    // (b) a different Codex account/profile sharing only the workspace (CODEX_HOME=codexHome2, PLANNOTATOR_DATA_DIR=codexData2)
-    // Neither has automatic stdout from Session 1, but both recover the exact decision by reading receiptPath.
+    // Real CLI invocations from:
+    // (a) a new Codex session in simulated Profile 1 (CODEX_THREAD_ID=sessionNewSameAcct, CODEX_HOME=codexHome1, PLANNOTATOR_DATA_DIR=codexData1)
+    // (b) a second simulated Codex profile/account sharing only the workspace (CODEX_THREAD_ID=sessionOtherAcct, CODEX_HOME=codexHome2, ASIS_DATA_DIR=codexData2)
+    // Neither inherits stdout from Session 1; real `sessions --json` / `data-dir` invocations confirm isolated state
+    // while both consciously recover the exact decision from `receiptPath` on the shared workspace.
     for (const reader of [
-      { label: "new-session-same-account", codexHome: codexHome1, dataDir: codexData1, thread: sessionNewSameAcct },
-      { label: "different-account-shared-workspace", codexHome: codexHome2, dataDir: codexData2, thread: sessionOtherAcct },
+      {
+        rootDir: account1Root,
+        codexHome: codexHome1,
+        dataDir: codexData1,
+        thread: sessionNewSameAcct,
+        envOverrides: { PLANNOTATOR_DATA_DIR: codexData1, ASIS_DATA_DIR: undefined },
+      },
+      {
+        rootDir: account2Root,
+        codexHome: codexHome2,
+        dataDir: codexData2,
+        thread: sessionOtherAcct,
+        envOverrides: { PLANNOTATOR_DATA_DIR: undefined, ASIS_DATA_DIR: codexData2 },
+      },
     ]) {
-      expect(reader.thread).not.toBe(session1);
-      expect(existsSync(receiptPath)).toBe(true);
+      const dataDirCheck = Bun.spawnSync([process.execPath, "run", CLI_ENTRY, "data-dir"], {
+        cwd: workspace,
+        env: sandboxCliEnv(reader.rootDir, {
+          CODEX_HOME: reader.codexHome,
+          CODEX_THREAD_ID: reader.thread,
+          ...reader.envOverrides,
+        }),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(dataDirCheck.exitCode).toBe(0);
+      expect(dataDirCheck.stdout.toString().trim()).toBe(reader.dataDir);
+
+      const sessionsCheck = Bun.spawnSync([process.execPath, "run", CLI_ENTRY, "sessions", "--json"], {
+        cwd: workspace,
+        env: sandboxCliEnv(reader.rootDir, {
+          CODEX_HOME: reader.codexHome,
+          CODEX_THREAD_ID: reader.thread,
+          ...reader.envOverrides,
+        }),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(sessionsCheck.exitCode).toBe(0);
+      expect(JSON.parse(sessionsCheck.stdout.toString())).toEqual([]);
+
       const recovered = JSON.parse(readFileSync(receiptPath, "utf8")) as { decision: string; feedback: string };
       expect(recovered.decision).toBe("annotated");
       expect(recovered.feedback).toContain("CODEX-HTML-R4-A: align header spacing");
     }
 
-    // Account 2's private dataDir has zero feedback/session artifacts from Account 1, and witness thread receives nothing.
+    // Profile 2's private dataDir has zero feedback/history from Profile 1.
     expect(existsSync(join(codexData2, "feedback"))).toBe(false);
-    expect(existsSync(join(codexData2, "sessions"))).toBe(false);
-    expect(witnessSession).not.toBe(session1);
+    expect(existsSync(join(codexData2, "history"))).toBe(false);
+
+    // Witness thread invoked via Stop (resolving by CODEX_THREAD_ID without transcript_path) exits 0 cleanly,
+    // starts no review server, and leaves both its rollout and the shared receipt untouched.
+    const witnessReady = join(account1Root, "witness-ready.jsonl");
+    const witnessStop = Bun.spawnSync([process.execPath, "run", CLI_ENTRY], {
+      cwd: workspace,
+      env: sandboxCliEnv(account1Root, {
+        PLANNOTATOR_DATA_DIR: codexData1,
+        CODEX_HOME: codexHome1,
+        CODEX_THREAD_ID: witnessSession,
+        PLANNOTATOR_READY_FILE: witnessReady,
+      }),
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          hook_event_name: "Stop",
+          session_id: witnessSession,
+          turn_id: "turn-witness-1",
+          stop_hook_active: false,
+          cwd: workspace,
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(witnessStop.exitCode).toBe(0);
+    expect(witnessStop.stdout.toString()).toBe("");
+    expect(existsSync(witnessReady)).toBe(false);
+    expect(readFileSync(witnessRollout, "utf8")).toBe(witnessBefore);
+    expect(JSON.parse(readFileSync(receiptPath, "utf8"))).toEqual(stdoutRecord);
   }, 30_000);
 });
 
@@ -407,7 +516,8 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
     const root = makeScratch("plannotator-r4-claude-plan-");
     const workspace = join(root, "workspace");
     mkdirSync(workspace, { recursive: true });
-    const readyFile = join(root, "ready.jsonl");
+    const allowReady = join(root, "ready-allow.jsonl");
+    const denyReady = join(root, "ready-deny.jsonl");
 
     const event = {
       session_id: "11111111-2222-4333-8444-555555556666",
@@ -419,11 +529,11 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
       tool_input: { plan: "# Claude R4 Plan\n\n1. Verify PermissionRequest\n" },
     };
 
-    const run = await runCliWithAction({
+    const allowRun = await runCliWithAction({
       args: [],
       cwd: workspace,
-      env: sandboxCliEnv(root, { PLANNOTATOR_READY_FILE: readyFile }),
-      readyFile,
+      env: sandboxCliEnv(root, { PLANNOTATOR_READY_FILE: allowReady }),
+      readyFile: allowReady,
       stdinText: JSON.stringify(event),
       onReady: async (url) => {
         const res = await fetch(`${url}/api/approve`, {
@@ -435,16 +545,43 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
       },
     });
 
-    expect(run.code).toBe(0);
-    const out = JSON.parse(run.stdout.trim()) as {
+    expect(allowRun.code).toBe(0);
+    const allowOut = JSON.parse(allowRun.stdout.trim()) as {
       hookSpecificOutput: {
         hookEventName: string;
         decision: { behavior: string; updatedInput?: { plan?: string } };
       };
     };
-    expect(out.hookSpecificOutput.hookEventName).toBe("PermissionRequest");
-    expect(out.hookSpecificOutput.decision.behavior).toBe("allow");
-    expect(out.hookSpecificOutput.decision.updatedInput?.plan).toContain("# Claude R4 Plan");
+    expect(allowOut.hookSpecificOutput.hookEventName).toBe("PermissionRequest");
+    expect(allowOut.hookSpecificOutput.decision.behavior).toBe("allow");
+    expect(allowOut.hookSpecificOutput.decision.updatedInput?.plan).toContain("# Claude R4 Plan");
+
+    const denyRun = await runCliWithAction({
+      args: [],
+      cwd: workspace,
+      env: sandboxCliEnv(root, { PLANNOTATOR_READY_FILE: denyReady }),
+      readyFile: denyReady,
+      stdinText: JSON.stringify(event),
+      onReady: async (url) => {
+        const res = await fetch(`${url}/api/deny`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ feedback: "CLAUDE-PLAN-DENY: add rollback check" }),
+        });
+        expect(res.status).toBe(200);
+      },
+    });
+
+    expect(denyRun.code).toBe(0);
+    const denyOut = JSON.parse(denyRun.stdout.trim()) as {
+      hookSpecificOutput: {
+        hookEventName: string;
+        decision: { behavior: string; message?: string };
+      };
+    };
+    expect(denyOut.hookSpecificOutput.hookEventName).toBe("PermissionRequest");
+    expect(denyOut.hookSpecificOutput.decision.behavior).toBe("deny");
+    expect(denyOut.hookSpecificOutput.decision.message).toContain("CLAUDE-PLAN-DENY: add rollback check");
   }, 30_000);
 
   test("T3 hook routing, mod deduplication (claudeModServesThread), T3Delivery idempotency/reauth, and witness isolation", async () => {
@@ -555,12 +692,24 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
     expect(modActiveResult).toEqual({});
     expect(rpcCalls.length).toBe(countBeforeModDedup);
 
-    // 2. When mod is absent (or another session's tag is present), BOTH `plannotator` and `asis`
-    //    commands route to `originThread` (and never to `witnessThread`).
-    for (const cmd of ["plannotator annotate brief.html --gate", "asis annotate brief.html --gate"]) {
+    // 2. When mod is absent (or another session's tag is present), each hook binary routes ONLY its own
+    //    command (`asis` routes `asis ...` and ignores `plannotator ...`; `plannotator` routes `plannotator ...`
+    //    and ignores `asis ...`), targeting `originThread` and never `witnessThread`.
+    for (const [selfBin, ownCmd, otherCmd] of [
+      ["/usr/local/bin/asis", "asis annotate brief.html --gate", "plannotator annotate brief.html --gate"],
+      ["plannotator", "plannotator annotate brief.html --gate", "asis annotate brief.html --gate"],
+    ] as const) {
+      const otherIgnored = await prepareT3Hook(
+        { ...baseHookEvent, tool_input: { command: otherCmd } },
+        [selfBin],
+        dataDir,
+        { CLAUDE_CODE_ENTRYPOINT: "t3-code", T3CODE_THREAD_ID: originThread },
+      );
+      expect(otherIgnored).toEqual({});
+
       const routed = await prepareT3Hook(
-        { ...baseHookEvent, tool_input: { command: cmd } },
-        ["asis"],
+        { ...baseHookEvent, tool_input: { command: ownCmd } },
+        [selfBin],
         dataDir,
         { CLAUDE_CODE_ENTRYPOINT: "t3-code", T3CODE_THREAD_ID: originThread },
       );
@@ -621,20 +770,22 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
     await expect(new T3Delivery(originT3Thread, creds).send("Uncertain msg", "req-uncertain")).rejects.toThrow(T3DeliveryRefused);
   });
 
-  test("T3Reviews strips inherited ASIS_* overrides so the spawned review uses the thread's dataDir and ready file", async () => {
+  test("T3Reviews strips inherited ASIS_* overrides so the spawned review uses the thread's dataDir, local mode, and ready/result files", async () => {
     const root = makeScratch("plannotator-r4-t3-asis-env-");
     const workspace = join(root, "workspace");
-    const reviewDir = join(root, "reviews");
     const threadDataDir = join(root, "thread-data");
+    // Host result side-channel (host-result.ts) accepts result.json only under <dataDir>/{t3-code,claude-code-mod,dsh}/.
+    const reviewDir = join(threadDataDir, "t3-code", "reviews");
     const shadowedDataDir = join(root, "wrong-asis-data");
     const shadowedReady = join(root, "wrong-ready.jsonl");
     mkdirSync(workspace, { recursive: true });
-    mkdirSync(threadDataDir, { recursive: true });
+    mkdirSync(reviewDir, { recursive: true });
     mkdirSync(shadowedDataDir, { recursive: true });
     writeFileSync(join(workspace, "brief.html"), "<h1>Brief</h1>");
 
+    const sentToT3: Array<{ threadId: string; message: string; clientRequestId: string }> = [];
     const rpc: T3Rpc = {
-      async call(name) {
+      async call(name, args) {
         if (name === "t3_thread_read") {
           return {
             thread: { threadId: "thread-1", projectId: "p", status: "idle", activeRunId: null, latestRunId: null, itemCount: 0, worktreePath: null, archived: false, pendingRequestCount: 0 },
@@ -644,6 +795,14 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
             hasMore: false,
           };
         }
+        if (name === "t3_thread_send") {
+          sentToT3.push({
+            threadId: String(args.threadId),
+            message: String(args.message),
+            clientRequestId: String(args.clientRequestId),
+          });
+          return { threadId: String(args.threadId), messageId: "m-1", runId: "r-1", status: "queued", delivery: "queued" };
+        }
         return {};
       },
     };
@@ -652,40 +811,65 @@ describe("R4 · Claude (+ T3 Code) ExitPlanMode, T3 hook + delivery, mod dedup, 
     creds.save({ endpoint: "http://127.0.0.1:3773/mcp", epoch: "e1", tokens: { access_token: "tok", token_type: "Bearer" } });
     const delivery = new T3Delivery(new T3Thread(rpc, "thread-1"), creds);
     const reviews = new T3Reviews(reviewDir, [process.execPath, "run", CLI_ENTRY], workspace, threadDataDir, bridge, delivery);
+    reviews.start();
 
-    const prevAsisData = process.env.ASIS_DATA_DIR;
-    const prevAsisOrigin = process.env.ASIS_ORIGIN;
-    const prevAsisReady = process.env.ASIS_READY_FILE;
-    const prevBrowser = process.env.PLANNOTATOR_BROWSER;
+    const savedEnv = {
+      ASIS_DATA_DIR: process.env.ASIS_DATA_DIR,
+      ASIS_ORIGIN: process.env.ASIS_ORIGIN,
+      ASIS_REMOTE: process.env.ASIS_REMOTE,
+      ASIS_READY_FILE: process.env.ASIS_READY_FILE,
+      ASIS_BROWSER: process.env.ASIS_BROWSER,
+      ASIS_SKIP_BROWSER_OPEN: process.env.ASIS_SKIP_BROWSER_OPEN,
+      PLANNOTATOR_BROWSER: process.env.PLANNOTATOR_BROWSER,
+      PLANNOTATOR_SKIP_BROWSER_OPEN: process.env.PLANNOTATOR_SKIP_BROWSER_OPEN,
+    };
     process.env.ASIS_DATA_DIR = shadowedDataDir;
     process.env.ASIS_ORIGIN = "codex";
+    process.env.ASIS_REMOTE = "1";
     process.env.ASIS_READY_FILE = shadowedReady;
+    process.env.ASIS_BROWSER = NO_BROWSER;
+    process.env.ASIS_SKIP_BROWSER_OPEN = "1";
     process.env.PLANNOTATOR_BROWSER = NO_BROWSER;
+    process.env.PLANNOTATOR_SKIP_BROWSER_OPEN = "1";
 
     try {
       const opened = await reviews.call({ action: "annotate", target: "brief.html", gate: true });
       const id = opened.match(/Session: (pn-[0-9a-f]{6})/)![1]!;
       const url = opened.match(/http:\/\/\S+/)![0]!;
+
+      const readyPath = join(reviewDir, id, "ready.jsonl");
       expect(existsSync(shadowedReady)).toBe(false);
-      expect(existsSync(join(reviewDir, id, "ready.jsonl"))).toBe(true);
-      await fetch(`${url}/api/approve`, {
+      expect(existsSync(readyPath)).toBe(true);
+      const readyLine = JSON.parse(readFileSync(readyPath, "utf8").trim().split("\n")[0]!) as { isRemote?: boolean };
+      expect(readyLine.isRemote).toBe(false);
+
+      const planState = (await (await fetch(`${url}/api/plan`)).json()) as { origin?: string };
+      expect(planState.origin).toBe("claude-code");
+
+      const approveRes = await fetch(`${url}/api/approve`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({}),
       });
-      // Close or wait briefly so the CLI exits cleanly.
-      await Bun.sleep(200);
+      expect(approveRes.status).toBe(200);
+
+      const resultPath = join(reviewDir, id, "result.json");
+      await waitFor("result.json and T3 delivery", () => existsSync(resultPath) && sentToT3.length === 1);
+
+      const hostResult = JSON.parse(readFileSync(resultPath, "utf8")) as { decision?: string; surface?: string };
+      expect(hostResult.decision).toBe("approved");
+      expect(hostResult.surface).toBe("annotate");
+      expect(sentToT3).toHaveLength(1);
+      expect(sentToT3[0]!.threadId).toBe("thread-1");
+      expect(sentToT3[0]!.message).toContain(`(${id}) — Approved.`);
+      expect(readdirSync(shadowedDataDir)).toEqual([]);
     } finally {
       reviews.dispose();
       bridge.dispose();
-      if (prevAsisData === undefined) delete process.env.ASIS_DATA_DIR;
-      else process.env.ASIS_DATA_DIR = prevAsisData;
-      if (prevAsisOrigin === undefined) delete process.env.ASIS_ORIGIN;
-      else process.env.ASIS_ORIGIN = prevAsisOrigin;
-      if (prevAsisReady === undefined) delete process.env.ASIS_READY_FILE;
-      else process.env.ASIS_READY_FILE = prevAsisReady;
-      if (prevBrowser === undefined) delete process.env.PLANNOTATOR_BROWSER;
-      else process.env.PLANNOTATOR_BROWSER = prevBrowser;
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   }, 30_000);
 

@@ -133,4 +133,31 @@ describe("T3 routing from Claude's actual tool-call identity", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+  test("each hook binary routes only its own commands (asis does not hijack plannotator, and vice versa)", async () => {
+    let requests = 0;
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response("Unauthorized", { status: 401 }); } });
+    const root = mkdtempSync(join(tmpdir(), "plannotator-t3-bin-"));
+    try {
+      const endpoint = new URL(`http://127.0.0.1:${server.port}/mcp`);
+      new T3Credentials(root, endpoint).save({ endpoint: endpoint.href, epoch: "grant", tokens: { access_token: "token", token_type: "Bearer" } });
+      const plannotatorEvent = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: tool, session_id: "session", cwd: root, tool_input: { command: "plannotator review" } };
+      const asisEvent = { ...plannotatorEvent, tool_input: { command: "asis review" } };
+
+      // `asis` hook binary leaves `plannotator` commands alone (0 requests), and routes `asis` commands.
+      expect(await prepareT3Hook(plannotatorEvent, ["/usr/local/bin/asis"], root, sdk)).toEqual({});
+      expect(requests).toBe(0);
+      await expect(prepareT3Hook(asisEvent, ["/usr/local/bin/asis"], root, sdk)).rejects.toThrow();
+      expect(requests).toBeGreaterThan(0);
+
+      // `plannotator` hook binary leaves `asis` commands alone, and routes `plannotator` commands.
+      const afterAsis = requests;
+      expect(await prepareT3Hook(asisEvent, ["plannotator"], root, sdk)).toEqual({});
+      expect(requests).toBe(afterAsis);
+      await expect(prepareT3Hook(plannotatorEvent, ["plannotator"], root, sdk)).rejects.toThrow();
+      expect(requests).toBeGreaterThan(afterAsis);
+    } finally {
+      server.stop(true);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -131,4 +131,15 @@ describe('Bash take-over', () => {
     expect(await bashCall(mod, '/tmp/dev/plannotator annotate x.md')).toBe('run')
     expect(host.runs.filter(isLaunch)).toHaveLength(0)
   })
+
+  test('asis commands run as written and are never hijacked to the upstream plannotator binary', async () => {
+    const host = fakeHost()
+    serveOnLaunch(host)
+    const mod = new PlannotatorMod(host, SESSION)
+
+    for (const command of ['asis annotate /work/INDEX.html --gate --json', 'asis review', 'asis last']) {
+      expect([command, await bashCall(mod, command)]).toEqual([command, 'run'])
+    }
+    expect(host.runs.filter(isLaunch)).toHaveLength(0)
+  })
 })

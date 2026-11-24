@@ -173,6 +173,8 @@ export const PLANNOTATOR_TOOL_TAILSCALE_INPUT_SCHEMA = {
 export interface PlannotatorToolParseOptions {
   /** Accept `tailscale` (the host can publish over the tailnet). Default false: the field is unknown. */
   tailscale?: boolean
+  /** Program names taken over as shell commands. Defaults to `['plannotator']`. */
+  programs?: readonly string[]
 }
 
 /**
@@ -899,14 +901,14 @@ const COMMAND_ACTIONS: Record<string, PlannotatorToolAction> = {
  * for the CLI.
  *
  * Taken over: one simple command (see `simpleShellCommandWords`) whose first
- * word is exactly `plannotator` or `asis` (the installed binary on PATH; a path such as
- * `./plannotator` or `./asis` is a dev build and runs for real), with subcommand
- * `annotate`, `review`, `annotate-last` or `last`, carrying only what the tool
- * represents: annotate `<target>` (or several targets that all read as file
- * paths, `looksLikeFilePath`, which become `target: [...]`, a review of
- * several files) plus `--gate` and `--markdown`; review `[target]` plus
- * `--base <ref>` and `--gate`; last with no arguments. `--json` is accepted
- * and dropped (the decision arrives as a message, not on stdout). With
+ * word is `plannotator` (or an allowed name in `parseOptions.programs`, e.g.
+ * `['asis']`; a path such as `./plannotator` is a dev build and runs for real),
+ * with subcommand `annotate`, `review`, `annotate-last` or `last`, carrying
+ * only what the tool represents: annotate `<target>` (or several targets that
+ * all read as file paths, `looksLikeFilePath`, which become `target: [...]`, a
+ * review of several files) plus `--gate` and `--markdown`; review `[target]`
+ * plus `--base <ref>` and `--gate`; last with no arguments. `--json` is
+ * accepted and dropped (the decision arrives as a message, not on stdout). With
  * `{ tailscale: true }` (a host that publishes over the tailnet) `--tailscale`
  * on annotate, review and last becomes `tailscale: true`. The result passes
  * `parsePlannotatorToolInput` with the same options.
@@ -925,8 +927,9 @@ export function plannotatorCommandToToolInput(
 ): PlannotatorToolInput | null {
   const words = simpleShellCommandWords(command)
   if (!words || words.length < 2) return null
+  const allowedPrograms = parseOptions.programs ?? ['plannotator']
   const program = words[0] as string
-  if (program !== 'plannotator' && program !== 'asis') return null
+  if (!allowedPrograms.includes(program)) return null
   const action = COMMAND_ACTIONS[words[1] as string]
   if (!action) return null
 
