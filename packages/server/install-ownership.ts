@@ -10,6 +10,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -392,6 +393,9 @@ export function writeAtomicFile(filePath: string, content: string | Buffer, mode
       while (offset < data.length) {
         offset += writeSync(fd, data, offset, data.length - offset);
       }
+      if (process.platform !== "win32") {
+        fchmodSync(fd, mode);
+      }
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -473,27 +477,18 @@ function targetMatchesState(
 
   if (kind === "skill") {
     if (!stat.isDirectory()) return false;
-    if (!expectedSha256) return true;
+    if (!isValidSha256(expectedSha256)) return false;
     const snap = snapshotSkillDirectory(targetPath, platform);
     return !snap.hasSymlink && snap.sha256 === expectedSha256;
   }
 
   if (!stat.isFile()) return false;
-  if (expectedSha256) {
-    try {
-      return sha256File(targetPath) === expectedSha256;
-    } catch {
-      return false;
-    }
+  if (!isValidSha256(expectedSha256)) return false;
+  try {
+    return sha256File(targetPath) === expectedSha256;
+  } catch {
+    return false;
   }
-  if (kind === "shared-config" && expectedCommand) {
-    try {
-      return readFileSync(targetPath, "utf8").includes(expectedCommand);
-    } catch {
-      return false;
-    }
-  }
-  return true;
 }
 
 /**
@@ -583,16 +578,25 @@ export function inspectJournalRecovery(
       } catch {
         targetGone = false;
       }
-    } else {
+    } else if (journal.preState.existed && isValidSha256(journal.preState.sha256)) {
       targetGone = !targetMatchesState(
         journal.targetPath,
         journal.kind,
         journal.preState.sha256,
         journal.preState.existed,
         journal.preState.mode,
-        journal.plannedEntry?.command,
+        undefined,
         platform,
       );
+    } else if (!journal.preState.existed) {
+      targetGone = lstatOrNull(journal.targetPath) === null;
+    } else {
+      return {
+        status: "preserve-ambiguous",
+        journalPath,
+        manifestState,
+        warning: `Interrupted Asis removal for ${journal.targetPath} lacked a verifiable preState checksum; preserving it.`,
+      };
     }
     if (targetGone) {
       const nextEntries = { ...baseManifest.entries };
@@ -609,21 +613,110 @@ export function inspectJournalRecovery(
     return { status: "discard-unwritten", journalPath, manifestState };
   }
 
-  // install / update / revert
+  if (journal.op === "revert") {
+    const previousEntry = baseManifest.entries[journal.entryKey];
+    const targetPrev = previousEntry?.previousState;
+    let reverted = false;
+    if (!targetPrev || !targetPrev.existed) {
+      try {
+        reverted = lstatOrNull(journal.targetPath) === null;
+      } catch {
+        reverted = false;
+      }
+    } else if (!targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
+      reverted = targetMatchesState(
+        journal.targetPath,
+        journal.kind,
+        targetPrev.sha256,
+        true,
+        targetPrev.mode,
+        undefined,
+        platform,
+      );
+    }
+    if (reverted) {
+      const nextEntries = { ...baseManifest.entries };
+      delete nextEntries[journal.entryKey];
+      return {
+        status: "commit-planned",
+        journalPath,
+        manifestState: {
+          status: "valid",
+          manifest: { ...baseManifest, entries: nextEntries },
+        },
+      };
+    }
+    const revertUntouched = targetMatchesState(
+      journal.targetPath,
+      journal.kind,
+      journal.preState.sha256,
+      journal.preState.existed,
+      journal.preState.mode,
+      undefined,
+      platform,
+    );
+    if (revertUntouched) {
+      return { status: "discard-unwritten", journalPath, manifestState };
+    }
+    return {
+      status: "preserve-ambiguous",
+      journalPath,
+      manifestState,
+      warning: `Interrupted Asis revert for ${journal.targetPath} left unexpected file state; preserving it.`,
+    };
+  }
+
+  // install / update
   const planned = journal.plannedEntry;
   if (!planned) {
     return { status: "discard-unwritten", journalPath, manifestState };
   }
 
-  const completed = targetMatchesState(
-    journal.targetPath,
-    journal.kind,
-    planned.sha256,
-    true,
-    planned.mode,
-    planned.command,
-    platform,
-  );
+  let completed = false;
+  let entryToCommit: OwnershipEntry = planned;
+  if (isValidSha256(planned.sha256)) {
+    completed = targetMatchesState(
+      journal.targetPath,
+      journal.kind,
+      planned.sha256,
+      true,
+      planned.mode,
+      planned.command,
+      platform,
+    );
+  } else if (journal.kind === "shared-config" && planned.command) {
+    let stat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      stat = lstatOrNull(journal.targetPath);
+    } catch {
+      stat = null;
+    }
+    if (stat && !stat.isSymbolicLink() && stat.isFile() && !hasModeDrift(stat, planned.mode, platform)) {
+      const diskSha = sha256File(journal.targetPath);
+      const changedFromPre =
+        !journal.preState.existed ||
+        (isValidSha256(journal.preState.sha256) && diskSha !== journal.preState.sha256);
+      if (changedFromPre && readFileSync(journal.targetPath, "utf8").includes(planned.command)) {
+        completed = true;
+        const rebuilt = buildEntryFromDisk({
+          key: planned.key,
+          kind: planned.kind,
+          path: journal.targetPath,
+          origin: planned.origin,
+          matcher: planned.matcher,
+          command: planned.command,
+          previousState: planned.previousState ?? journal.preState,
+          now: planned.updatedAt,
+          platform,
+        });
+        entryToCommit = {
+          ...rebuilt,
+          installedAt: planned.installedAt,
+          updatedAt: planned.updatedAt,
+        };
+      }
+    }
+  }
   if (completed) {
     return {
       status: "commit-planned",
@@ -634,7 +727,7 @@ export function inspectJournalRecovery(
           ...baseManifest,
           entries: {
             ...baseManifest.entries,
-            [journal.entryKey]: planned,
+            [journal.entryKey]: entryToCommit,
           },
         },
       },
@@ -1038,6 +1131,9 @@ export function revertOwnedTarget(
     if (currentStat?.isSymbolicLink()) {
       return { reverted: false, reason: "unexpected symlink" };
     }
+    if (canonicalizePath(entry.path) !== entry.canonicalPath) {
+      return { reverted: false, reason: "canonical path mismatch" };
+    }
 
     if (expectedCurrentState === "absent") {
       // Never overwrite a file that reappeared after deletion with foreign identity/content.
@@ -1050,9 +1146,6 @@ export function revertOwnedTarget(
     } else {
       if (!currentStat) {
         return { reverted: false, reason: "owned target is missing from disk" };
-      }
-      if (canonicalizePath(entry.path) !== entry.canonicalPath) {
-        return { reverted: false, reason: "canonical path mismatch" };
       }
       if (hasModeDrift(currentStat, entry.mode, platform)) {
         return { reverted: false, reason: "permissions modified after install" };
@@ -1107,7 +1200,7 @@ export function revertOwnedTarget(
       }
     }
 
-    if (!restoreBytes || (prev.sha256 && sha256Buffer(restoreBytes) !== prev.sha256)) {
+    if (!restoreBytes || !isValidSha256(prev.sha256) || sha256Buffer(restoreBytes) !== prev.sha256) {
       return {
         reverted: false,
         reason: "cannot verify original content against recorded sha256",

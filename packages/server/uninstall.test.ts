@@ -30,6 +30,10 @@ import {
   type OwnershipKind,
 } from "./install-ownership";
 import {
+  isManagedHook,
+  remainingHookReferences,
+} from "./uninstall-hooks";
+import {
   formatPurgeWarning,
   runPlannotatorUninstall,
   type UninstallEnvironment,
@@ -3236,5 +3240,236 @@ describe("Qwen Code", () => {
     expect(result.ok).toBe(true);
     expect(existsSync(join(asisDataDir, "qwen-code"))).toBe(false);
     expect(existsSync(join(asisDataDir, "config.json"))).toBe(true);
+  });
+});
+
+describe("R1 re-review regressions (B1, B2, B3-c, Codex empty Stop)", () => {
+  test("B1: isolated Gemini settings chmod 0o600 drift keeps exact dry-run parity and omits binary from dry.planned", async () => {
+    const fixture = createFixture();
+    const binary = join(fixture.homeDir, ".local", "bin", "asis");
+    const geminiSettings = join(fixture.homeDir, ".gemini", "settings.json");
+    writeOwnedBinary(fixture, binary);
+    writeJson(geminiSettings, {
+      hooks: {
+        BeforeTool: [{ matcher: "exit_plan_mode", hooks: [{ type: "command", command: binary, timeout: 345600 }] }],
+      },
+      experimental: { plan: true },
+    });
+    recordAsisEntry(fixture, geminiSettings, "hook-file", `gemini-settings:${geminiSettings}`, {
+      origin: "created",
+      command: binary,
+    });
+    chmodSync(geminiSettings, 0o600);
+
+    const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
+    const real = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    expect(dry.ok).toBe(false);
+    expect(real.ok).toBe(false);
+    expect(dry.ok).toBe(real.ok);
+    expect(dry.errors).toEqual(real.errors);
+    expect(dry.planned).not.toContain(binary);
+    expect(existsSync(binary)).toBe(true);
+    expect(existsSync(geminiSettings)).toBe(true);
+  });
+
+  test("B1: isolated Vibe hooks.toml chmod 0o600 drift keeps exact dry-run parity and omits binary from dry.planned", async () => {
+    const fixture = createFixture();
+    const binary = join(fixture.homeDir, ".local", "bin", "asis");
+    const vibeHooks = join(fixture.homeDir, ".vibe", "hooks.toml");
+    writeOwnedBinary(fixture, binary);
+    writeText(
+      vibeHooks,
+      `# >>> asis-managed-vibe-hooks\n[[hooks]]\ncommand = "${binary}"\n# <<< asis-managed-vibe-hooks\n`,
+    );
+    recordAsisEntry(fixture, vibeHooks, "hook-file", `vibe-hooks:${vibeHooks}`, {
+      origin: "created",
+      command: binary,
+    });
+    chmodSync(vibeHooks, 0o600);
+
+    const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
+    const real = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    expect(dry.ok).toBe(false);
+    expect(real.ok).toBe(false);
+    expect(dry.ok).toBe(real.ok);
+    expect(dry.errors).toEqual(real.errors);
+    expect(dry.planned).not.toContain(binary);
+    expect(existsSync(binary)).toBe(true);
+    expect(existsSync(vibeHooks)).toBe(true);
+  });
+
+  test("B2: RecordedHookRef from Codex Stop never authorizes removal in Claude or Gemini, and unquoted spaces never truncate to prefix", async () => {
+    const codexHooks = "/tmp/home/.codex/hooks.json";
+    const claudeSettings = "/tmp/home/.claude/settings.json";
+    const geminiSettings = "/tmp/home/.gemini/settings.json";
+    const customSpaceBin = "/opt/custom dir/asis";
+    const context = {
+      recordedHooks: [
+        { path: codexHooks, command: customSpaceBin, event: "Stop" },
+        { path: "/tmp/home/.codex/other.json", command: "/Users/Jane Doe/.local/bin/asis", event: "Stop" },
+      ],
+      recordedBinaries: [],
+    };
+
+    expect(
+      isManagedHook(
+        { type: "command", command: customSpaceBin },
+        ["/tmp/home/.local/bin/asis"],
+        { event: "Stop", suffix: "" },
+        "linux",
+        false,
+        { ...context, filePath: codexHooks },
+      ),
+    ).toBe(true);
+    expect(
+      isManagedHook(
+        { type: "command", command: customSpaceBin },
+        ["/tmp/home/.local/bin/asis"],
+        { event: "PermissionRequest", matcher: "ExitPlanMode", suffix: "" },
+        "linux",
+        false,
+        { ...context, filePath: claudeSettings },
+      ),
+    ).toBe(false);
+    expect(
+      isManagedHook(
+        { type: "command", command: `${customSpaceBin} improve-context` },
+        ["/tmp/home/.local/bin/asis"],
+        { event: "PreToolUse", matcher: "EnterPlanMode", suffix: "improve-context" },
+        "linux",
+        false,
+        { ...context, filePath: claudeSettings },
+      ),
+    ).toBe(false);
+    expect(
+      isManagedHook(
+        { type: "command", command: customSpaceBin },
+        ["/tmp/home/.local/bin/asis"],
+        { event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" },
+        "linux",
+        false,
+        { ...context, filePath: geminiSettings },
+      ),
+    ).toBe(false);
+
+    // Truncated unquoted prefix "/Users/Jane" must never treat an unrelated binary in "/Users/Jane/..." as asis.
+    expect(
+      remainingHookReferences(
+        { hooks: { Stop: [{ hooks: [{ type: "command", command: "/Users/Jane/tool" }] }] } },
+        ["/tmp/home/.local/bin/asis"],
+        "linux",
+        false,
+        [],
+        new Set(),
+        context,
+      ),
+    ).toEqual([]);
+
+    // End-to-end: Codex Stop recorded for customSpaceBin removes it from Codex Stop but preserves Claude & Gemini hooks.
+    const fixture = createFixture();
+    const binary = join(fixture.homeDir, ".local", "bin", "asis");
+    writeOwnedBinary(fixture, binary);
+    const realCodex = join(fixture.homeDir, ".codex", "hooks.json");
+    const realClaude = join(fixture.homeDir, ".claude", "settings.json");
+    const realGemini = join(fixture.homeDir, ".gemini", "settings.json");
+    writeJson(realCodex, { hooks: { Stop: [{ hooks: [{ type: "command", command: customSpaceBin, timeout: 345600 }] }] } });
+    recordAsisEntry(fixture, realCodex, "shared-config", `codex-hooks:${realCodex}`, {
+      origin: "shared",
+      command: customSpaceBin,
+    });
+    writeJson(realClaude, {
+      hooks: {
+        PermissionRequest: [{ matcher: "ExitPlanMode", hooks: [{ type: "command", command: customSpaceBin }] }],
+        PreToolUse: [{ matcher: "EnterPlanMode", hooks: [{ type: "command", command: `${customSpaceBin} improve-context` }] }],
+      },
+    });
+    writeJson(realGemini, {
+      hooks: {
+        BeforeTool: [{ matcher: "exit_plan_mode", hooks: [{ type: "command", command: customSpaceBin }] }],
+      },
+    });
+
+    const res = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+    expect(res.ok).toBe(false);
+    expect(JSON.parse(readFileSync(realCodex, "utf8")).hooks?.Stop ?? []).toEqual([]);
+    expect(readFileSync(realClaude, "utf8")).toContain(customSpaceBin);
+    expect(readFileSync(realGemini, "utf8")).toContain(customSpaceBin);
+  });
+
+  test("B3-c: partial rewrite of initially created config journals origin 'shared' and clears stale manifest entry", async () => {
+    const fixture = createFixture();
+    const ownershipDir = resolveAsisOwnershipDir({
+      platform: fixture.environment.platform,
+      homeDir: fixture.homeDir,
+      env: fixture.environment.env,
+    });
+    const geminiSettings = join(fixture.homeDir, ".gemini", "settings.json");
+    const original = `${JSON.stringify({
+      hooks: { BeforeTool: [{ matcher: "exit_plan_mode", hooks: [{ type: "command", command: "asis", timeout: 345600 }] }] },
+      theme: "user-added",
+    }, null, 2)}\n`;
+    writeText(geminiSettings, original);
+    recordAsisEntry(fixture, geminiSettings, "hook-file", `gemini-settings:${geminiSettings}`, {
+      origin: "created",
+      command: "asis",
+    });
+
+    const result = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+    expect(result.ok).toBe(true);
+    expect(existsSync(geminiSettings)).toBe(true);
+    expect(JSON.parse(readFileSync(geminiSettings, "utf8"))).toEqual({ theme: "user-added" });
+    expect(readManifest(ownershipDir).status).toBe("missing");
+
+    // Verify if uninstall crashed right after partial rewrite under origin "shared" journal, recovery cleans manifest cleanly.
+    writeText(geminiSettings, original);
+    recordAsisEntry(fixture, geminiSettings, "hook-file", `gemini-settings:${geminiSettings}`, {
+      origin: "created",
+      command: "asis",
+    });
+    const preEntry = readManifest(ownershipDir);
+    expect(preEntry.status).toBe("valid");
+    if (preEntry.status !== "valid") return;
+    const entry = preEntry.manifest.entries[`gemini-settings:${geminiSettings}`]!;
+    writeJson(geminiSettings, { theme: "user-added" });
+    writeJson(getJournalPath(ownershipDir), {
+      version: 1,
+      id: "partial-crash",
+      op: "remove",
+      entryKey: entry.key,
+      targetPath: geminiSettings,
+      canonicalPath: entry.canonicalPath,
+      kind: entry.kind,
+      origin: "shared",
+      preState: { existed: true, isSymlink: false, sha256: entry.sha256, mode: entry.mode },
+      plannedEntry: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const postCrash = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+    expect(postCrash.ok).toBe(true);
+    expect(existsSync(getJournalPath(ownershipDir))).toBe(false);
+    expect(readManifest(ownershipDir).status).toBe("missing");
+  });
+
+  test("Codex empty Stop entry [{ hooks: [] }] without Asis hooks preserves config.toml identically in dry-run and real run", async () => {
+    const fixture = createFixture();
+    const codexHooks = join(fixture.homeDir, ".codex", "hooks.json");
+    const codexConfig = join(fixture.homeDir, ".codex", "config.toml");
+    writeJson(codexHooks, { hooks: { Stop: [{ hooks: [] }] } });
+    writeText(codexConfig, "[features]\nhooks = true\n");
+    recordAsisEntry(fixture, codexConfig, "hook-file", `codex-config:${codexConfig}`, {
+      origin: "created",
+    });
+
+    const dry = await runPlannotatorUninstall({ purge: false, dryRun: true }, fixture.environment);
+    const real = await runPlannotatorUninstall({ purge: false, dryRun: false }, fixture.environment);
+
+    expect(dry.ok).toBe(true);
+    expect(real.ok).toBe(true);
+    expect(dry.planned).not.toContain(codexConfig);
+    expect(real.removed).not.toContain(codexConfig);
+    expect(dry.preserved).toEqual(real.preserved);
+    expect(existsSync(codexConfig)).toBe(true);
   });
 });

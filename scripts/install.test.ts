@@ -6125,5 +6125,130 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const binPath = join(sandbox.home, ".local", "bin", "asis");
       expect(manifest.entries[`binary:${binPath}`]?.sha256).toBe(binSha);
     });
+
+    test("B3-a: Node and Python recovery reconcile op='remove' journals with plannedEntry: null using preState", () => {
+      for (const usePythonOnly of [false, ...(Bun.which("python3") ? [true] : [])]) {
+        const sandbox = setupInstallSandbox();
+        const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+        const toolPath = usePythonOnly ? createCleanToolPath(sandbox, { includePython: true }) : `${sandbox.stub}:/usr/bin:/bin`;
+        const stateDir = join(sandbox.home, ".local", "state", "asis");
+        mkdirSync(stateDir, { recursive: true });
+        mkdirSync(join(sandbox.home, ".gemini"), { recursive: true });
+        const geminiSettings = join(sandbox.home, ".gemini", "settings.json");
+        const preContent = '{"hooks":{"BeforeTool":[{"matcher":"exit_plan_mode","hooks":[{"type":"command","command":"asis"}]}]},"user":1}\n';
+        const postContent = '{"user":1}\n';
+        writeFileSync(geminiSettings, preContent, { mode: 0o644 });
+        const preSha = createHash("sha256").update(preContent).digest("hex");
+        const key = `gemini-settings:${geminiSettings}`;
+        const now = new Date().toISOString();
+
+        writeFileSync(
+          join(stateDir, "install-manifest.json"),
+          JSON.stringify({
+            version: 1,
+            product: "asis",
+            updatedAt: now,
+            entries: {
+              [key]: {
+                key,
+                product: "asis",
+                kind: "shared-config",
+                path: geminiSettings,
+                canonicalPath: geminiSettings,
+                origin: "shared",
+                sha256: preSha,
+                mode: 0o644,
+                installedAt: now,
+                updatedAt: now,
+              },
+            },
+          }),
+        );
+
+        const baseJournal = {
+          version: 1,
+          id: "uninstall-remove-crash",
+          op: "remove",
+          entryKey: key,
+          targetPath: geminiSettings,
+          canonicalPath: geminiSettings,
+          kind: "shared-config",
+          origin: "shared",
+          preState: { existed: true, isSymlink: false, sha256: preSha, mode: 0o644 },
+          plannedEntry: null,
+          createdAt: now,
+        };
+
+        // Case 1: crashed BEFORE rewriting -> discards journal cleanly and keeps entry
+        writeFileSync(join(stateDir, "install-journal.json"), JSON.stringify(baseJournal));
+        const r1 = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills", "--skip-gemini"], {
+          PATH: toolPath,
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        });
+        expect(r1.code, r1.out).toBe(0);
+        expect(existsSync(join(stateDir, "install-journal.json"))).toBe(false);
+        expect(JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8")).entries[key]).toBeDefined();
+
+        // Case 2: crashed AFTER rewriting shared-config -> commits entry removal cleanly
+        writeFileSync(geminiSettings, postContent, { mode: 0o644 });
+        writeFileSync(join(stateDir, "install-journal.json"), JSON.stringify(baseJournal));
+        const r2 = runInstallSh(sandbox, ["--non-interactive", "--no-extras", "--skip-skills", "--skip-gemini"], {
+          PATH: toolPath,
+          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+        });
+        expect(r2.code, r2.out).toBe(0);
+        expect(existsSync(join(stateDir, "install-journal.json"))).toBe(false);
+        expect(JSON.parse(readFileSync(join(stateDir, "install-manifest.json"), "utf8")).entries[key]).toBeUndefined();
+      }
+    });
+
+    test.skipIf(process.platform === "win32" || !Bun.which("python3"))("B4: Python snapshot_dir masks setgid (0o2755 -> 755) to match TS and Node byte-for-byte", async () => {
+      const { snapshotSkillDirectory } = await import("../packages/server/install-ownership");
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      const pythonPath = createCleanToolPath(sandbox, { includePython: true });
+
+      const subDir = join(skillsSourceDir, "apps", "skills", "claude", "plannotator-review", "setgid-sub");
+      mkdirSync(subDir, { recursive: true });
+      chmodSync(subDir, 0o2755);
+
+      const res = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        PATH: pythonPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(res.code, res.out).toBe(0);
+
+      const skillDir = join(sandbox.home, ".claude", "skills", "asis-review");
+      // Force setgid bit directly on installed skill root & subdir and verify TS + Node/Python agree
+      chmodSync(skillDir, 0o2755);
+      chmodSync(join(skillDir, "setgid-sub"), 0o2755);
+      const tsSnap = snapshotSkillDirectory(skillDir, "linux");
+      expect(tsSnap.dirEntries["setgid-sub/"]).toBe("dir:mode=755");
+
+      // Re-run with Python-only PATH (can-write) when setgid bit is present: masks & 0o777 === 0o755, so no false drift!
+      const resPyRerun = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        PATH: pythonPath,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(resPyRerun.code, resPyRerun.out).toBe(0);
+      const pyManifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      expect(pyManifest.entries[`skill:${skillDir}`].sha256).toBe(tsSnap.sha256);
+      expect(pyManifest.entries[`skill:${skillDir}`].mode).toBe(0o755);
+
+      // Re-run with Node PATH as well: matches TS & Python byte-for-byte!
+      const resNodeRerun = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        PATH: `${sandbox.stub}:/usr/bin:/bin`,
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(resNodeRerun.code, resNodeRerun.out).toBe(0);
+      const nodeManifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
+      expect(nodeManifest.entries[`skill:${skillDir}`].sha256).toBe(tsSnap.sha256);
+      expect(nodeManifest.entries[`skill:${skillDir}`].mode).toBe(0o755);
+    });
   },
 );

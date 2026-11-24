@@ -46,6 +46,14 @@ function stripTrailingHookArgs(command: string, expectedSuffix: HookSuffix): str
   return browserStripped || null;
 }
 
+function isAsisExecutableName(executable: string): boolean {
+  const trimmed = executable.trim();
+  if (!trimmed) return false;
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const name = (slash >= 0 ? trimmed.slice(slash + 1) : trimmed).toLowerCase();
+  return name === "asis" || name === "asis.exe";
+}
+
 function knownExecutablesForContext(
   binaryPaths: readonly string[],
   context?: HookMatchContext,
@@ -54,21 +62,33 @@ function knownExecutablesForContext(
   for (const bin of context?.recordedBinaries ?? []) {
     if (bin.trim()) all.add(bin.trim());
   }
+  return [...all];
+}
+
+function recordedHookExecutables(
+  binaryPaths: readonly string[],
+  context?: HookMatchContext,
+): string[] {
+  const all = new Set<string>(knownExecutablesForContext(binaryPaths, context));
   for (const ref of context?.recordedHooks ?? []) {
     const cmd = ref.command.trim();
     const t3Exec = parseT3HookCommand(cmd)?.executable;
-    if (t3Exec) {
+    if (t3Exec && isAsisExecutableName(t3Exec)) {
       all.add(t3Exec);
       continue;
     }
-    const baseExec = cmd.replace(/\s+(?:improve-context|t3-hook)(?:\s+--browser\s+\S+)?$/, "")
-      .replace(/\s+--browser\s+\S+$/, "")
-      .trim();
+    const baseExec =
+      stripTrailingHookArgs(cmd, "improve-context") ??
+      stripTrailingHookArgs(cmd, "") ??
+      "";
     if (baseExec && !/^['"]/.test(baseExec)) {
-      all.add(baseExec);
+      if (isAsisExecutableName(baseExec)) all.add(baseExec);
+      continue;
     }
     const parsed = commandParts(cmd);
-    if (parsed?.executable) all.add(parsed.executable);
+    if (parsed?.executable && isAsisExecutableName(parsed.executable)) {
+      all.add(parsed.executable);
+    }
   }
   return [...all];
 }
@@ -86,9 +106,10 @@ function matchesRecordedHookContext(
   if (!baseFromHook) return false;
 
   return refs.some((ref) => {
-    if (context?.filePath && resolve(ref.path) !== resolve(context.filePath)) return false;
-    if (ref.event && ref.event !== spec.event) return false;
+    if (context?.filePath && (!ref.path || resolve(ref.path) !== resolve(context.filePath))) return false;
+    if (spec.event && ref.event !== spec.event) return false;
     if (spec.matcher !== undefined && ref.matcher && ref.matcher !== spec.matcher) return false;
+    if (stripTrailingHookArgs(ref.command, spec.suffix) === null) return false;
     return sameCommand(ref.command.trim(), trimmedHook, platform);
   });
 }
@@ -260,7 +281,7 @@ export function remainingHookReferences(
   context?: HookMatchContext,
 ): string[] {
   const root = asRecord(config);
-  const knownPaths = knownExecutablesForContext(binaryPaths, context);
+  const knownPaths = recordedHookExecutables(binaryPaths, context);
   const invokesAsis = (command: unknown): boolean => {
     if (typeof command !== "string") return false;
     const trimmed = command.trim();

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PURGE_OWNED_TOP_LEVEL } from "./uninstall";
 import {
   buildEntryFromDisk,
@@ -432,5 +432,193 @@ describe("Asis install ownership manifest and journal", () => {
     rmSync(getLockPath(ownershipDir), { force: true });
     expect(withOwnershipLock(ownershipDir, () => "acquired", 100)).toBe("acquired");
     expect(existsSync(getLockPath(ownershipDir))).toBe(false);
+
+    // 7. B3-b: op="update" journal on shared-config with command & missing sha256 rebuilds complete valid manifest entry on recovery
+    const claudeSettings = join(root, "claude-t3", "settings.json");
+    const beforeT3 = '{"hooks":{}}\n';
+    const afterT3 = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"t3-hook"}]}]}}\n';
+    mkdirSync(dirname(claudeSettings), { recursive: true });
+    writeAtomicFile(claudeSettings, afterT3, 0o644);
+    const sharedUpdateJournal: OwnershipJournalRecord = {
+      version: 1,
+      id: "t3-shared-crash",
+      op: "update",
+      entryKey: `claude-settings:${claudeSettings}`,
+      targetPath: claudeSettings,
+      canonicalPath: canonicalizePath(claudeSettings),
+      kind: "shared-config",
+      origin: "shared",
+      preState: { existed: true, isSymlink: false, sha256: sha256Buffer(beforeT3), mode: 0o644 },
+      plannedEntry: {
+        key: `claude-settings:${claudeSettings}`,
+        product: "asis",
+        kind: "shared-config",
+        path: claudeSettings,
+        canonicalPath: canonicalizePath(claudeSettings),
+        origin: "shared",
+        command: "t3-hook",
+        sha256: "",
+        mode: 0o644,
+        installedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+      createdAt: "2026-01-02T00:00:00.000Z",
+    };
+    writeAtomicFile(getJournalPath(ownershipDir), JSON.stringify(sharedUpdateJournal, null, 2), 0o600);
+    expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("commit-planned");
+    recoverOwnershipJournal(ownershipDir, "linux");
+    const afterT3Manifest = readManifest(ownershipDir);
+    expect(afterT3Manifest.status).toBe("valid");
+    if (afterT3Manifest.status === "valid") {
+      const entry = afterT3Manifest.manifest.entries[`claude-settings:${claudeSettings}`];
+      expect(entry?.sha256).toBe(sha256Buffer(afterT3));
+      expect(entry?.mode).toBe(0o644);
+      expect(entry?.installedAt).toBe("2026-01-01T00:00:00.000Z");
+    }
+
+    // 8. B3-c: op="revert" with plannedEntry: null commits manifest deletion when reverted on disk and discards when still pre-revert
+    const revertRecoverTarget = join(root, "revert-recover.json");
+    const preAsisBytes = '{"prev":1}\n';
+    const asisInstalledBytes = '{"asis":2}\n';
+    writeAtomicFile(revertRecoverTarget, asisInstalledBytes, 0o644);
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `hook-file:${revertRecoverTarget}`,
+        kind: "hook-file",
+        origin: "created",
+        targetPath: revertRecoverTarget,
+        computePlannedEntry: (_pre, now) => ({
+          key: `hook-file:${revertRecoverTarget}`,
+          product: "asis",
+          kind: "hook-file",
+          path: revertRecoverTarget,
+          canonicalPath: canonicalizePath(revertRecoverTarget),
+          origin: "created",
+          sha256: sha256Buffer(asisInstalledBytes),
+          mode: 0o644,
+          previousState: { existed: true, isSymlink: false, sha256: sha256Buffer(preAsisBytes), mode: 0o644 },
+          installedAt: now,
+          updatedAt: now,
+        }),
+      },
+      () => {},
+    );
+    const revertJournalBase: OwnershipJournalRecord = {
+      version: 1,
+      id: "revert-crash-1",
+      op: "revert",
+      entryKey: `hook-file:${revertRecoverTarget}`,
+      targetPath: revertRecoverTarget,
+      canonicalPath: canonicalizePath(revertRecoverTarget),
+      kind: "hook-file",
+      origin: "created",
+      preState: { existed: true, isSymlink: false, sha256: sha256Buffer(asisInstalledBytes), mode: 0o644 },
+      plannedEntry: null,
+      createdAt: "2026-01-03T00:00:00.000Z",
+    };
+    // Crashed BEFORE writing restored bytes -> discard-unwritten
+    writeAtomicFile(getJournalPath(ownershipDir), JSON.stringify(revertJournalBase, null, 2), 0o600);
+    expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("discard-unwritten");
+    recoverOwnershipJournal(ownershipDir, "linux");
+    expect(readManifest(ownershipDir)).toMatchObject({ status: "valid" });
+    // Crashed AFTER writing restored pre-Asis bytes -> commit-planned (deletes entry from manifest)
+    writeAtomicFile(revertRecoverTarget, preAsisBytes, 0o644);
+    writeAtomicFile(getJournalPath(ownershipDir), JSON.stringify(revertJournalBase, null, 2), 0o600);
+    expect(inspectJournalRecovery(ownershipDir, "linux").status).toBe("commit-planned");
+    recoverOwnershipJournal(ownershipDir, "linux");
+    const afterRevertManifest = readManifest(ownershipDir);
+    expect(afterRevertManifest.status).toBe("valid");
+    if (afterRevertManifest.status === "valid") {
+      expect(afterRevertManifest.manifest.entries[`hook-file:${revertRecoverTarget}`]).toBeUndefined();
+    }
+
+    // 9. B3-c: revertOwnedTarget refuses canonical mismatch under expectedCurrentState="absent" and refuses missing prev.sha256
+    const realParent = join(root, "real-parent");
+    const swappedParent = join(root, "swapped-parent");
+    const redirectDest = join(root, "elsewhere");
+    mkdirSync(realParent, { recursive: true });
+    mkdirSync(redirectDest, { recursive: true });
+    const symlinkTargetPath = join(swappedParent, "file.json");
+    symlinkSync(realParent, swappedParent);
+    const canSymlinkTarget = canonicalizePath(symlinkTargetPath);
+    writeAtomicFile(join(realParent, "file.json"), '{"asis":true}\n', 0o644);
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `hook-file:${symlinkTargetPath}`,
+        kind: "hook-file",
+        origin: "created",
+        targetPath: symlinkTargetPath,
+        computePlannedEntry: (_pre, now) => ({
+          key: `hook-file:${symlinkTargetPath}`,
+          product: "asis",
+          kind: "hook-file",
+          path: symlinkTargetPath,
+          canonicalPath: canSymlinkTarget,
+          origin: "created",
+          sha256: sha256Buffer('{"asis":true}\n'),
+          mode: 0o644,
+          previousState: { existed: true, isSymlink: false, sha256: sha256Buffer('{"prev":1}\n'), mode: 0o644, content: '{"prev":1}\n' },
+          installedAt: now,
+          updatedAt: now,
+        }),
+      },
+      () => {},
+    );
+    rmSync(join(realParent, "file.json"));
+    rmSync(swappedParent);
+    symlinkSync(redirectDest, swappedParent);
+    const refusedCanonical = revertOwnedTarget(ownershipDir, `hook-file:${symlinkTargetPath}`, {
+      expectedCurrentState: "absent",
+    });
+    expect(refusedCanonical.reverted).toBe(false);
+    expect(refusedCanonical.reason).toContain("canonical path mismatch");
+
+    const noPrevShaPath = join(root, "no-prev-sha.json");
+    writeAtomicFile(noPrevShaPath, '{"asis":1}\n', 0o644);
+    executeWithJournal(
+      ownershipDir,
+      {
+        op: "install",
+        entryKey: `hook-file:${noPrevShaPath}`,
+        kind: "hook-file",
+        origin: "created",
+        targetPath: noPrevShaPath,
+        computePlannedEntry: (_pre, now) => ({
+          key: `hook-file:${noPrevShaPath}`,
+          product: "asis",
+          kind: "hook-file",
+          path: noPrevShaPath,
+          canonicalPath: canonicalizePath(noPrevShaPath),
+          origin: "created",
+          sha256: sha256Buffer('{"asis":1}\n'),
+          mode: 0o644,
+          previousState: { existed: true, isSymlink: false, content: '{"orig":1}\n' },
+          installedAt: now,
+          updatedAt: now,
+        }),
+      },
+      () => {},
+    );
+    const refusedNoSha = revertOwnedTarget(ownershipDir, `hook-file:${noPrevShaPath}`, {
+      platform: "linux",
+    });
+    expect(refusedNoSha.reverted).toBe(false);
+    expect(refusedNoSha.reason).toContain("sha256");
+
+    // 10. writeAtomicFile applies exact mode via fchmodSync regardless of restrictive umask
+    if (process.platform !== "win32") {
+      const umaskFile = join(root, "umask-test.txt");
+      const oldMask = process.umask(0o027);
+      try {
+        writeAtomicFile(umaskFile, "umask-check\n", 0o644);
+      } finally {
+        process.umask(oldMask);
+      }
+      expect(statSync(umaskFile).mode & 0o777).toBe(0o644);
+    }
   });
 });

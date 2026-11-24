@@ -400,12 +400,21 @@ function collectRecordedHookRefs(manifestState: ManifestReadResult): {
         ? "Stop"
         : entry.key.startsWith("gemini-settings:")
           ? "BeforeTool"
-          : undefined;
+          : entry.key.startsWith("claude-settings:")
+            ? "PreToolUse"
+            : undefined;
+      const matcherFromKey =
+        entry.matcher ??
+        (entry.key.startsWith("gemini-settings:")
+          ? "exit_plan_mode"
+          : entry.key.startsWith("claude-settings:")
+            ? "Bash"
+            : undefined);
       refs.push({
         path: entry.path,
         command: entry.command.trim(),
         event: eventFromKey,
-        matcher: entry.matcher,
+        matcher: matcherFromKey,
       });
     }
   }
@@ -702,7 +711,7 @@ export async function runPlannotatorUninstall(
   if (state.errors.length === 0) {
     await removeBinaries(request, environment, paths, state);
   }
-  if (!request.dryRun && state.removedManifestKeys.size > 0) {
+  if (!request.dryRun && (state.removedManifestKeys.size > 0 || recoveryPlan.status === "commit-planned")) {
     removeManifestEntries(state.ownershipDir, [...state.removedManifestKeys], environment.platform);
     if (state.errors.length === 0) {
       unlinkManifestFileIfEmpty(state.ownershipDir, environment.platform);
@@ -1654,7 +1663,7 @@ function hasRemainingCodexHooks(
       if (!projectAsisRemoval) return "remain";
       const stopHasNonAsis = entries.some((entry) => {
         const rec = asRecord(entry);
-        if (!rec || !Array.isArray(rec.hooks)) return true;
+        if (!rec || !Array.isArray(rec.hooks) || rec.hooks.length === 0) return true;
         if (
           rec.hooks.some(
             (hook) =>
@@ -1791,16 +1800,43 @@ function cleanupVibeHooks(
 
   const original = parseVibeHooks(filePath, content, request, state);
   if (state.reported.has(filePath)) return;
-  if (request.dryRun) {
-    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
+  if (!sawStart) {
+    if (request.dryRun) {
+      reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], new Set());
+    }
+    return;
   }
-  if (!sawStart) return;
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
   const remaining = nextLines.filter((line) => line.trim().length > 0);
   if (remaining.length === 0 && entry?.origin === "created") {
-    removeOwnedPath(filePath, "hook-file", request, state, recovery, entry.key);
+    const verification = verifyTargetForUninstall(
+      filePath,
+      entry.key,
+      "hook-file",
+      state.manifestState,
+      state.platform,
+    );
+    if (verification.decision === "missing") return;
+    if (verification.decision === "preserve") {
+      if (request.dryRun) {
+        reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], new Set());
+      }
+      state.preserved.push(`${filePath} (${verification.reason})`);
+      return;
+    }
+    if (request.dryRun) {
+      reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
+    }
+    removePath(filePath, request, state, recovery, verification.entry);
+    if (!request.dryRun && verification.entry && !state.reported.has(filePath)) {
+      state.removedManifestKeys.add(verification.entry.key);
+    }
     return;
+  }
+
+  if (request.dryRun) {
+    reportRemainingHookReferences("Mistral Vibe", original, filePath, binaryPaths, platform, false, request, state, [], removedHookIndices);
   }
 
   const label = "Asis Vibe plan-review hook";
@@ -1835,10 +1871,7 @@ function cleanupGeminiSettings(
   );
   if (!parsed) return;
   const hookCtx = hookContextFor(filePath, state);
-  if (request.dryRun) {
-    reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state,
-      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
-  }
+  const originalSnapshot = request.dryRun ? structuredClone(parsed) : undefined;
   const wasInstallerTemplate = isGeminiInstallerTemplate(
     parsed,
     binaryPaths,
@@ -1849,6 +1882,9 @@ function cleanupGeminiSettings(
   const hooks = asRecord(parsed.hooks);
   const beforeTool = hooks?.BeforeTool;
   if (!hooks || !Array.isArray(beforeTool)) {
+    if (request.dryRun) {
+      reportRemainingHookReferences("Gemini CLI", parsed, filePath, binaryPaths, platform, false, request, state, [], new Set());
+    }
     return;
   }
 
@@ -1881,6 +1917,9 @@ function cleanupGeminiSettings(
   }
 
   if (!changed) {
+    if (request.dryRun) {
+      reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state, [], new Set());
+    }
     return;
   }
   if (nextEntries.length === 0) delete hooks.BeforeTool;
@@ -1890,11 +1929,35 @@ function cleanupGeminiSettings(
 
   const entry = manifestEntryForPath(state.manifestState, filePath);
   if (wasInstallerTemplate && entry?.origin === "created") {
-    removeOwnedPath(filePath, "hook-file", request, state, recovery, entry.key);
+    const verification = verifyTargetForUninstall(
+      filePath,
+      entry.key,
+      "hook-file",
+      state.manifestState,
+      state.platform,
+    );
+    if (verification.decision === "missing") return;
+    if (verification.decision === "preserve") {
+      if (request.dryRun) {
+        reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state, [], new Set());
+      }
+      state.preserved.push(`${filePath} (${verification.reason})`);
+      return;
+    }
+    if (request.dryRun) {
+      reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state,
+        [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
+    }
+    removePath(filePath, request, state, recovery, verification.entry);
+    if (!request.dryRun && verification.entry && !state.reported.has(filePath)) {
+      state.removedManifestKeys.add(verification.entry.key);
+    }
     return;
   }
 
   if (request.dryRun) {
+    reportRemainingHookReferences("Gemini CLI", originalSnapshot, filePath, binaryPaths, platform, false, request, state,
+      [{ event: "BeforeTool", matcher: "exit_plan_mode", suffix: "" }], new Set());
     state.planned.push(`managed Gemini hook in ${filePath}`);
     return;
   }
@@ -2186,7 +2249,7 @@ function applyAtomicRewrite(
         op: "remove",
         entryKey: entry.key,
         kind: entry.kind,
-        origin: entry.origin,
+        origin: "shared",
         targetPath: filePath,
         platform: state.platform,
         computePlannedEntry: () => null,

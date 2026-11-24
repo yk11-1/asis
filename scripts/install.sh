@@ -1104,6 +1104,7 @@ function writeAtomic(filePath, content, mode = 0o600) {
   try {
     fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
     fs.writeSync(fd, content, 0, "utf8");
+    if (!IS_WIN) fs.fchmodSync(fd, mode);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
@@ -1225,11 +1226,19 @@ withLock(() => {
     const st = lstatOrNull(j.targetPath);
 
     if (j.op === "remove") {
+      const pre = j.preState || { existed: false };
+      const refState = isValidSha256(pre.sha256)
+        ? pre
+        : (planned && isValidSha256(planned.sha256) ? planned : null);
       let removedCompleted = false;
       if (j.origin === "created") {
         removedCompleted = st === null;
       } else if (j.origin === "shared") {
-        removedCompleted = Boolean(planned && isValidSha256(planned.sha256) && !targetMatches(j.targetPath, j.kind, planned));
+        if (pre.existed && refState) {
+          removedCompleted = !targetMatches(j.targetPath, j.kind, refState);
+        } else if (!pre.existed) {
+          removedCompleted = st === null;
+        }
       }
       if (removedCompleted) {
         delete base.entries[j.entryKey];
@@ -1238,11 +1247,41 @@ withLock(() => {
         fs.rmSync(journalPath, { force: true });
         process.exit(0);
       }
-      if (planned && isValidSha256(planned.sha256) && targetMatches(j.targetPath, j.kind, planned)) {
+      if (refState && targetMatches(j.targetPath, j.kind, refState)) {
         fs.rmSync(journalPath, { force: true });
         process.exit(0);
       }
       console.error(`Unfinished removal journal at ${journalPath} could not be reconciled safely.`);
+      process.exit(2);
+    }
+
+    if (j.op === "revert") {
+      const prevEntry = base.entries[j.entryKey];
+      const targetPrev = prevEntry?.previousState;
+      let reverted = false;
+      if (!targetPrev || !targetPrev.existed) {
+        reverted = st === null;
+      } else if (!targetPrev.isSymlink && isValidSha256(targetPrev.sha256)) {
+        reverted = targetMatches(j.targetPath, j.kind, targetPrev);
+      }
+      if (reverted) {
+        delete base.entries[j.entryKey];
+        base.updatedAt = new Date().toISOString();
+        writeAtomic(manifestPath, JSON.stringify(base, null, 2) + "\n");
+        fs.rmSync(journalPath, { force: true });
+        process.exit(0);
+      }
+      const rpre = j.preState || { existed: false };
+      const revertUntouched = !rpre.existed
+        ? st === null
+        : rpre.isSymlink
+          ? st !== null && st.isSymbolicLink()
+          : targetMatches(j.targetPath, j.kind, rpre);
+      if (revertUntouched) {
+        fs.rmSync(journalPath, { force: true });
+        process.exit(0);
+      }
+      console.error(`Unfinished revert journal at ${journalPath} could not be reconciled safely.`);
       process.exit(2);
     }
 
@@ -1538,11 +1577,11 @@ def snapshot_dir(d):
                 entries[rel] = f"symlink:{sha256_buf(target)}"
                 continue
             if stat.S_ISDIR(st.st_mode):
-                mode_part = "" if IS_WIN else f":mode={stat.S_IMODE(st.st_mode):o}"
+                mode_part = "" if IS_WIN else f":mode={st.st_mode & 0o777:o}"
                 entries[f"{rel}/"] = f"dir{mode_part}"
                 visit(full, rel)
             elif stat.S_ISREG(st.st_mode):
-                mode_part = "" if IS_WIN else f":mode={stat.S_IMODE(st.st_mode):o}"
+                mode_part = "" if IS_WIN else f":mode={st.st_mode & 0o777:o}"
                 entries[rel] = f"file:{sha256_file(full)}{mode_part}"
             else:
                 entries[rel] = f"special:{st.st_mode}"
@@ -1560,6 +1599,8 @@ def write_atomic(p, text, mode=0o600):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
+            if not IS_WIN:
+                os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
         os.replace(tmp, p)
     finally:
@@ -1604,19 +1645,19 @@ def capture_pre_state(target, kind):
     if not st:
         return {"existed": False}
     if stat.S_ISLNK(st.st_mode):
-        return {"existed": True, "isSymlink": True, "mode": stat.S_IMODE(st.st_mode)}
+        return {"existed": True, "isSymlink": True, "mode": st.st_mode & 0o777}
     if kind == "skill" and stat.S_ISDIR(st.st_mode):
         h, _, _ = snapshot_dir(target)
-        return {"existed": True, "isSymlink": False, "sha256": h, "mode": stat.S_IMODE(st.st_mode)}
+        return {"existed": True, "isSymlink": False, "sha256": h, "mode": st.st_mode & 0o777}
     if stat.S_ISREG(st.st_mode):
-        return {"existed": True, "isSymlink": False, "sha256": sha256_file(target), "mode": stat.S_IMODE(st.st_mode)}
-    return {"existed": True, "isSymlink": False, "mode": stat.S_IMODE(st.st_mode)}
+        return {"existed": True, "isSymlink": False, "sha256": sha256_file(target), "mode": st.st_mode & 0o777}
+    return {"existed": True, "isSymlink": False, "mode": st.st_mode & 0o777}
 
 def target_matches(target, kind, expected):
     st = lstat_or_none(target)
     if not st or stat.S_ISLNK(st.st_mode):
         return False
-    if has_mode_drift((expected or {}).get("mode"), stat.S_IMODE(st.st_mode)):
+    if has_mode_drift((expected or {}).get("mode"), st.st_mode & 0o777):
         return False
     exp_sha = (expected or {}).get("sha256")
     if kind == "skill":
@@ -1644,7 +1685,7 @@ def build_entry_from_disk(key, kind, origin, target, pre_state, cmd, installed_a
         entry["command"] = cmd
     st = lstat_or_none(resolved)
     if st and not stat.S_ISLNK(st.st_mode):
-        entry["mode"] = stat.S_IMODE(st.st_mode)
+        entry["mode"] = st.st_mode & 0o777
         if kind == "skill" and stat.S_ISDIR(st.st_mode):
             h, de, _ = snapshot_dir(resolved)
             entry["sha256"] = h
@@ -1682,21 +1723,53 @@ def run():
         st = lstat_or_none(target)
 
         if j.get("op") == "remove":
+            pre = j.get("preState") or {"existed": False}
+            ref_state = pre if is_valid_sha256(pre.get("sha256")) else (planned if planned and is_valid_sha256(planned.get("sha256")) else None)
             removed_completed = False
             if j.get("origin") == "created":
                 removed_completed = st is None
             elif j.get("origin") == "shared":
-                removed_completed = bool(planned and is_valid_sha256(planned.get("sha256")) and not target_matches(target, j["kind"], planned))
+                if pre.get("existed") and ref_state:
+                    removed_completed = not target_matches(target, j["kind"], ref_state)
+                elif not pre.get("existed"):
+                    removed_completed = st is None
             if removed_completed:
                 base["entries"].pop(j["entryKey"], None)
                 base["updatedAt"] = now_iso()
                 write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
                 os.unlink(journal_path)
                 sys.exit(0)
-            if planned and is_valid_sha256(planned.get("sha256")) and target_matches(target, j["kind"], planned):
+            if ref_state and target_matches(target, j["kind"], ref_state):
                 os.unlink(journal_path)
                 sys.exit(0)
             sys.stderr.write(f"Unfinished removal journal at {journal_path} could not be reconciled safely.\n")
+            sys.exit(2)
+
+        if j.get("op") == "revert":
+            prev_entry = base["entries"].get(j["entryKey"]) or {}
+            target_prev = prev_entry.get("previousState") or {}
+            reverted = False
+            if not target_prev.get("existed"):
+                reverted = st is None
+            elif not target_prev.get("isSymlink") and is_valid_sha256(target_prev.get("sha256")):
+                reverted = target_matches(target, j["kind"], target_prev)
+            if reverted:
+                base["entries"].pop(j["entryKey"], None)
+                base["updatedAt"] = now_iso()
+                write_atomic(manifest_path, json.dumps(base, indent=2) + "\n")
+                os.unlink(journal_path)
+                sys.exit(0)
+            rpre = j.get("preState") or {"existed": False}
+            if not rpre.get("existed"):
+                revert_untouched = st is None
+            elif rpre.get("isSymlink"):
+                revert_untouched = (st is not None) and stat.S_ISLNK(st.st_mode)
+            else:
+                revert_untouched = target_matches(target, j["kind"], rpre)
+            if revert_untouched:
+                os.unlink(journal_path)
+                sys.exit(0)
+            sys.stderr.write(f"Unfinished revert journal at {journal_path} could not be reconciled safely.\n")
             sys.exit(2)
 
         completed = False
@@ -1767,7 +1840,7 @@ def run():
         if canonicalize(target) != entry.get("canonicalPath"):
             sys.stderr.write(f"Refusing to overwrite {target}: canonical path mismatch.\n")
             sys.exit(2)
-        if has_mode_drift(entry.get("mode"), stat.S_IMODE(st.st_mode)):
+        if has_mode_drift(entry.get("mode"), st.st_mode & 0o777):
             sys.stderr.write(f"Preserving user-modified permissions at {target}.\n")
             sys.exit(2)
         if kind == "skill":
@@ -2903,6 +2976,7 @@ function writeAtomic(filePath, content, mode) {
   try {
     fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
     fs.writeSync(fd, content, 0, "utf8");
+    if (process.platform !== "win32") fs.fchmodSync(fd, mode);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
@@ -3750,6 +3824,7 @@ if [ "$skip_skills" -eq 0 ] && [ -n "$invocable_choice" ] && [ "$invocable_choic
             fi
             _inv_stage="${skills_tmp}/inv-${skill}-$$"
             rm -rf "$_inv_stage"
+            mkdir -p "$_inv_stage"
             cp -pR "${_skill_dir}/." "$_inv_stage/"
             _changed=0
             if [ -f "$_inv_stage/SKILL.md" ] && grep -q '^disable-model-invocation: true$' "$_inv_stage/SKILL.md"; then
