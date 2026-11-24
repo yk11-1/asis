@@ -8703,13 +8703,16 @@ const App: React.FC = () => {
             : undefined}
         />
 
-        <LookAndFeelAnnouncementDialog
-          isOpen={shouldShowLookAndFeelAnnouncement}
-          variant={lookAndFeelPrompt === 'moved' ? 'moved' : 'first-run'}
-          gridEnabled={gridEnabled}
-          onToggleGrid={(v) => configStore.set('gridEnabled', v)}
-          onDismiss={dismissLookAndFeelAnnouncement}
-        />
+        {/* Disabled in asis: Papel Puro is the default visual shell and upstream announcements stay hidden. */}
+        {false && (
+          <LookAndFeelAnnouncementDialog
+            isOpen={shouldShowLookAndFeelAnnouncement}
+            variant={lookAndFeelPrompt === 'moved' ? 'moved' : 'first-run'}
+            gridEnabled={gridEnabled}
+            onToggleGrid={(v) => configStore.set('gridEnabled', v)}
+            onDismiss={dismissLookAndFeelAnnouncement}
+          />
+        )}
 
         {/* Disabled in asis: upstream announcement dialogs fetch media from plannotator.ai/assets. */}
         {false && shouldShowTerminalToolsAnnouncement && (

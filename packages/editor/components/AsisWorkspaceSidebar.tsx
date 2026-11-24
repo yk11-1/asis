@@ -279,11 +279,20 @@ export const AsisWorkspaceSidebar: React.FC<AsisWorkspaceSidebarProps> = ({
       }
     };
 
+    const handleWindowBlur = () => {
+      if (document.activeElement?.tagName === 'IFRAME') {
+        setSwitcherOpen(false);
+        onPanelOpenChange(false);
+      }
+    };
+
     document.addEventListener('mousedown', handleDocClick, true);
     document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       document.removeEventListener('mousedown', handleDocClick, true);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, [activeCard, onPanelOpenChange, panelOpen, switcherOpen]);
 
