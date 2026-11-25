@@ -3,6 +3,8 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseMarkdownToBlocks } from '@plannotator/ui/utils/parser';
 import { resetSkillCatalogCache } from '@plannotator/ui/utils/skillCatalog';
+import { CompletionOverlay } from '@plannotator/ui/components/CompletionOverlay';
+import { setAutoCloseDelay } from '@plannotator/ui/utils/storage';
 import { deriveContextTree, validateEdgeConnection } from './AsisContextTreeView';
 
 const hasDom = typeof document !== 'undefined';
@@ -617,5 +619,165 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('[data-plannotator-confirm-dialog="true"]')).toBeNull();
     const editCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
     expect(JSON.stringify(editCall?.body)).toContain('EDICION_CANARIA');
+  });
+
+  test('R1: CompletionOverlay with disableAutoClose ignores plannotator-auto-close=3/0, never calls window.close(), and shows Recargar ahora', async () => {
+    setAutoCloseDelay('3');
+    const originalWindowClose = window.close;
+    let closeCalls = 0;
+    window.close = () => {
+      closeCalls += 1;
+    };
+
+    try {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+
+      await act(async () => {
+        root?.render(
+          <CompletionOverlay
+            submitted="denied"
+            title="Feedback Sent"
+            subtitle="Claude will revise the plan."
+            agentLabel="Claude"
+            disableAutoClose
+          />,
+        );
+      });
+      await settle();
+
+      const overlay = document.querySelector('[data-completion-state="denied"]');
+      expect(overlay).not.toBeNull();
+      expect(overlay?.textContent).toContain('Tu feedback ya llegó al agente.');
+      expect(overlay?.textContent).toContain('esperando la siguiente versión (v2)');
+      expect(overlay?.textContent).not.toContain('This tab will close in');
+      expect(overlay?.textContent).not.toContain('Auto-close this tab after 3 seconds');
+      expect(overlay?.querySelector('input[type="checkbox"]')).toBeNull();
+      const reloadBtn = [...(overlay?.querySelectorAll('button') ?? [])].find((b) =>
+        b.textContent?.includes('Recargar ahora'),
+      );
+      expect(reloadBtn).toBeDefined();
+      expect(closeCalls).toBe(0);
+
+      // Even with immediate auto-close ('0') and approved state, window.close() is never called
+      setAutoCloseDelay('0');
+      await act(async () => {
+        root?.render(
+          <CompletionOverlay
+            submitted="approved"
+            title="Plan Approved"
+            subtitle="Claude will proceed."
+            agentLabel="Claude"
+            disableAutoClose
+          />,
+        );
+      });
+      await settle();
+
+      const approvedOverlay = document.querySelector('[data-completion-state="approved"]');
+      expect(approvedOverlay?.textContent).toContain(
+        'Plan aprobado. Esta pestaña permanece abierta sin cerrarse sola.',
+      );
+      expect(approvedOverlay?.querySelector('input[type="checkbox"]')).toBeNull();
+      expect(closeCalls).toBe(0);
+    } finally {
+      window.close = originalWindowClose;
+      setAutoCloseDelay('off');
+    }
+  });
+
+  test('R1: CompletionOverlay autoReloadOnNextSession waits for disconnect before reloading on next 200 OK', async () => {
+    const originalSetInterval = globalThis.setInterval;
+    const originalClearInterval = globalThis.clearInterval;
+    const originalLocation = window.location;
+    let pollCallback: (() => void) | null = null;
+    let cleared = false;
+    let reloadCalls = 0;
+
+    globalThis.setInterval = ((fn: TimerHandler) => {
+      if (typeof fn === 'function') pollCallback = fn as () => void;
+      return 999 as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((id?: ReturnType<typeof setInterval>) => {
+      if (id === (999 as unknown as ReturnType<typeof setInterval>)) cleared = true;
+    }) as typeof clearInterval;
+
+    const responses: Array<'ok' | 'fail'> = ['ok', 'fail', 'ok'];
+    let pollCount = 0;
+    globalThis.fetch = (async () => {
+      const next = responses[pollCount++] ?? 'ok';
+      if (next === 'fail') throw new TypeError('Failed to fetch');
+      return new Response(JSON.stringify({ plan: 'v2' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...originalLocation,
+        reload: () => {
+          reloadCalls += 1;
+        },
+      },
+    });
+
+    try {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+
+      await act(async () => {
+        root?.render(
+          <CompletionOverlay
+            submitted="feedback"
+            title="Feedback Sent"
+            subtitle="Waiting for v2."
+            agentLabel="Claude"
+            disableAutoClose
+            autoReloadOnNextSession
+          />,
+        );
+      });
+      await settle();
+
+      expect(pollCallback).not.toBeNull();
+
+      // 1st poll: old session still returns 200 -> must NOT reload
+      await act(async () => {
+        pollCallback?.();
+        await Promise.resolve();
+      });
+      await settle();
+      expect(reloadCalls).toBe(0);
+
+      // 2nd poll: old session stopped (network error) -> sawDisconnect = true, no reload yet
+      await act(async () => {
+        pollCallback?.();
+        await Promise.resolve();
+      });
+      await settle();
+      expect(reloadCalls).toBe(0);
+
+      // 3rd poll: new v2 session responds 200 -> reloads once
+      await act(async () => {
+        pollCallback?.();
+        await Promise.resolve();
+      });
+      await settle();
+      expect(reloadCalls).toBe(1);
+
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+      expect(cleared).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+    }
   });
 });

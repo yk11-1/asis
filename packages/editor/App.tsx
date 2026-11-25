@@ -6567,10 +6567,16 @@ const App: React.FC = () => {
       // runs its own continuation, which posts the decision on its own.
       if (route === 'feedback' && isEditingMarkdown && (hasUnsavedSourceFileBuffers || hasDirectEdits) && !hasOtherUnsavedSourceFileBuffers) {
         autoCommitBufferEditsRef.current = true;
-        commitMarkdownEdits({ openPanel: false });
+        try {
+          commitMarkdownEdits({ openPanel: false });
+        } catch (err) {
+          autoCommitBufferEditsRef.current = false;
+          throw err;
+        }
         pendingDispatchInFlightRef.current = true;
-        void headerHandlersRef.current.handleDeny()
+        void Promise.resolve(headerHandlersRef.current.handleDeny())
           .finally(() => {
+            autoCommitBufferEditsRef.current = false;
             pendingDispatchInFlightRef.current = false;
             setPendingDecisionSubmit(null);
           });
@@ -6600,8 +6606,15 @@ const App: React.FC = () => {
     };
     if (route === 'feedback' && isEditingMarkdown && (hasUnsavedSourceFileBuffers || hasDirectEdits) && !hasOtherUnsavedSourceFileBuffers) {
       autoCommitBufferEditsRef.current = true;
-      commitMarkdownEdits({ openPanel: false });
-      void run();
+      try {
+        commitMarkdownEdits({ openPanel: false });
+      } catch (err) {
+        autoCommitBufferEditsRef.current = false;
+        throw err;
+      }
+      void Promise.resolve(run()).finally(() => {
+        autoCommitBufferEditsRef.current = false;
+      });
       return;
     }
     if (maybeConfirmUnsavedSourceFileEdits(route === 'approve' ? 'approve' : 'send-feedback', run)) return;
@@ -6635,8 +6648,15 @@ const App: React.FC = () => {
       if (hasFeedbackToSend) {
         if (isEditingMarkdown && (hasUnsavedSourceFileBuffers || hasDirectEdits) && !hasOtherUnsavedSourceFileBuffers) {
           autoCommitBufferEditsRef.current = true;
-          commitMarkdownEdits({ openPanel: false });
-          void headerHandlersRef.current.handleDeny();
+          try {
+            commitMarkdownEdits({ openPanel: false });
+          } catch (err) {
+            autoCommitBufferEditsRef.current = false;
+            throw err;
+          }
+          void Promise.resolve(headerHandlersRef.current.handleDeny()).finally(() => {
+            autoCommitBufferEditsRef.current = false;
+          });
           return;
         }
         void requestPlanDeny();
@@ -6653,8 +6673,15 @@ const App: React.FC = () => {
     }
     if (isEditingMarkdown && (hasUnsavedSourceFileBuffers || hasDirectEdits) && !hasOtherUnsavedSourceFileBuffers) {
       autoCommitBufferEditsRef.current = true;
-      commitMarkdownEdits({ openPanel: false });
-      void headerHandlersRef.current.handleAnnotateFeedback();
+      try {
+        commitMarkdownEdits({ openPanel: false });
+      } catch (err) {
+        autoCommitBufferEditsRef.current = false;
+        throw err;
+      }
+      void Promise.resolve(headerHandlersRef.current.handleAnnotateFeedback()).finally(() => {
+        autoCommitBufferEditsRef.current = false;
+      });
       return;
     }
     const sendFeedback = () => headerHandlersRef.current.handleAnnotateFeedback();
@@ -8663,6 +8690,8 @@ const App: React.FC = () => {
         {/* Completion overlay - shown after approve/deny */}
         <CompletionOverlay
           submitted={submitted}
+          disableAutoClose
+          autoReloadOnNextSession={isApiMode && submitted === 'denied'}
           title={
             archive.archiveMode ? 'Archive Closed'
             : submitted === 'exited' && agentClosed ? closedReviewCopy(agentClosed).title

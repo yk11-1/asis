@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { useAutoClose } from '../hooks/useAutoClose';
 
 // ---------------------------------------------------------------------------
@@ -47,14 +47,77 @@ interface CompletionOverlayProps {
    * or null: the done screen is exactly as before.
    */
   footer?: ReactNode;
+  /**
+   * Opt-in: disables auto-close completely regardless of any persisted
+   * `plannotator-auto-close` setting, hides the countdown/checkbox, and keeps
+   * the tab open with Spanish copy and a manual reload button.
+   */
+  disableAutoClose?: boolean;
+  /**
+   * Opt-in: when `submitted` is `'denied'` or `'feedback'`, polls `/api/plan`
+   * every 2500 ms while the tab is visible; after observing the previous
+   * session disconnect, automatically reloads once a new session answers 200 OK.
+   */
+  autoReloadOnNextSession?: boolean;
 }
 
-export function CompletionOverlay({ submitted, title, subtitle, agentLabel, links, footer }: CompletionOverlayProps) {
-  const { state, enableAndStart } = useAutoClose(!!submitted);
+export function CompletionOverlay({
+  submitted,
+  title,
+  subtitle,
+  agentLabel,
+  links,
+  footer,
+  disableAutoClose = false,
+  autoReloadOnNextSession = false,
+}: CompletionOverlayProps) {
+  const { state, enableAndStart } = useAutoClose(!disableAutoClose && !!submitted);
+  const isWaitingForNextSession =
+    autoReloadOnNextSession && (submitted === 'denied' || submitted === 'feedback');
+
+  useEffect(() => {
+    if (!isWaitingForNextSession) return;
+    let cancelled = false;
+    let sawDisconnect = false;
+    let inFlight = false;
+
+    const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      inFlight = true;
+      try {
+        const res = await fetch('/api/plan', { cache: 'no-store' });
+        if (cancelled) return;
+        if (res.ok) {
+          if (sawDisconnect) {
+            window.location.reload();
+          }
+        } else {
+          sawDisconnect = true;
+        }
+      } catch {
+        if (!cancelled) {
+          sawDisconnect = true;
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      void poll();
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [isWaitingForNextSession]);
 
   if (!submitted) return null;
 
   const isApproved = submitted === 'approved';
+  const isFeedback = submitted === 'denied' || submitted === 'feedback';
   const isDone = submitted === 'done';
   const sentNothing = isDone || submitted === 'exited';
   const hasFooter = footer !== undefined && footer !== null && footer !== false;
@@ -99,7 +162,24 @@ export function CompletionOverlay({ submitted, title, subtitle, agentLabel, link
         </div>
 
         <div className="pt-4 border-t border-border space-y-2">
-          {state.phase === 'counting' ? (
+          {disableAutoClose ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {isFeedback
+                  ? 'Tu feedback ya llegó al agente. Esta pestaña se queda abierta esperando la siguiente versión (v2).'
+                  : isApproved
+                    ? 'Plan aprobado. Esta pestaña permanece abierta sin cerrarse sola.'
+                    : 'Esta pestaña permanece abierta sin cerrarse sola.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+              >
+                Recargar ahora
+              </button>
+            </div>
+          ) : state.phase === 'counting' ? (
             <>
               <p className="text-sm text-muted-foreground">
                 This tab will close in <span className="text-foreground font-medium">{state.remaining}</span> second

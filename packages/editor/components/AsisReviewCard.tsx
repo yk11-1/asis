@@ -171,11 +171,24 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   const { resolvedMode, setMode } = useTheme();
   const cardRef = useRef<HTMLElement>(null);
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const copyDocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   const [openDisclosure, setOpenDisclosure] = useState<ReviewDisclosure>(null);
   const [commentText, setCommentText] = useState('');
   const [commentGeneralOnly, setCommentGeneralOnly] = useState(false);
   const [copiedDocument, setCopiedDocument] = useState(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyDocTimerRef.current !== null) {
+        clearTimeout(copyDocTimerRef.current);
+        copyDocTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Open comments disclosure when requested from Context Tree ("Feedback" or node note pill)
   useEffect(() => {
@@ -374,9 +387,18 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   const handleCopyDocClick = async () => {
     if (!onCopyDocument) return;
     const ok = await onCopyDocument();
+    if (!isMountedRef.current) return;
     if (ok !== false) {
       setCopiedDocument(true);
-      setTimeout(() => setCopiedDocument(false), 1800);
+      if (copyDocTimerRef.current !== null) {
+        clearTimeout(copyDocTimerRef.current);
+      }
+      copyDocTimerRef.current = setTimeout(() => {
+        copyDocTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopiedDocument(false);
+        }
+      }, 1800);
     }
   };
 
