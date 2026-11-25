@@ -184,6 +184,11 @@ html[data-review="closed"] .asis-shell .asis-review-lane.is-wide-pill-lane {
   cursor: crosshair;
 }
 
+.asis-shell.is-tree-view {
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
 .asis-center-stage {
   container-type: inline-size;
   min-width: 0;
@@ -197,6 +202,11 @@ html[data-review="closed"] .asis-shell .asis-review-lane.is-wide-pill-lane {
 
 .asis-center-stage.is-doc-scroll {
   overflow: visible;
+}
+
+.asis-center-stage.is-tree-view {
+  height: 100%;
+  overflow: hidden;
 }
 
 .asis-review-lane {
@@ -664,125 +674,186 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 }
 
 /* ==========================================================================
-   Vista 1: Árbol de Contexto (Workflow Blueprint)
+   Vista 1: Árbol de Contexto (Lienzo a pantalla completa + barra superior)
    ========================================================================== */
 .view-tree {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  width: 100%;
   height: 100%;
-  overflow-y: auto;
-  padding: 24px 28px 40px 28px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
   background: var(--asis-canvas);
   color: var(--asis-text);
 }
 
-.view-tree .tree-head {
-  max-width: 920px;
-  margin: 0 auto 18px auto;
+.view-tree .graph-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--asis-canvas);
   display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 16px;
-  border-bottom: 1px solid var(--asis-border);
-  padding-bottom: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.view-tree .tree-head > div {
+.view-tree .graph-topbar {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  background: var(--asis-surface);
+  border-bottom: 1px solid var(--asis-border);
+}
+
+.asis-shell.is-wide-mode:not(.is-review-closed) .view-tree .graph-topbar {
+  padding-right: calc(var(--review-width, 174px) + 28px);
+}
+
+.asis-shell.is-wide-mode.is-review-closed .view-tree .graph-topbar {
+  padding-right: 196px;
+}
+
+.view-tree .graph-topbar-ident {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
 
-.view-tree .tree-head h1 {
-  margin: 0 0 3px 0;
-  font-size: 18px;
-  font-weight: 800;
-  color: var(--asis-ink);
-}
-
-.view-tree .tree-head p {
+.view-tree .graph-title {
   margin: 0;
-  font-size: 12.5px;
-  color: var(--asis-text-muted);
+  font-size: 13.5px;
+  font-weight: 750;
+  line-height: 1.25;
+  color: var(--asis-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
-.view-tree .tree-head code {
+.view-tree .graph-title code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-size: 11.5px;
+  font-weight: 600;
   background: var(--asis-surface-raised);
   border: 1px solid var(--asis-border);
   padding: 1px 6px;
   border-radius: 4px;
+  color: var(--asis-ink);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.view-tree .tree-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.view-tree .graph-count {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--asis-text-muted);
+  white-space: nowrap;
 }
 
-.view-tree .tree-meta > span {
+.view-tree .graph-status-msg {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--asis-ink);
+  background: var(--asis-surface-raised);
   border: 1px solid var(--asis-border);
-  background: var(--asis-surface);
-  padding: 3px 8px;
-  border-radius: 5px;
-}
-
-.view-tree .graph-stage,
-.view-tree .graph-editor {
-  max-width: 920px;
-  margin: 0 auto 16px;
-  border: 1px solid var(--asis-border);
-  border-radius: 10px;
-  background: var(--asis-surface);
-}
-
-.view-tree .graph-stage {
+  border-radius: 999px;
+  padding: 2px 8px;
+  max-width: 280px;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.view-tree .graph-toolbar,
-.view-tree .graph-actions,
-.view-tree .graph-fields {
+.view-tree .graph-status-msg:empty {
+  display: none;
+}
+
+.view-tree .graph-topbar-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
-.view-tree .graph-toolbar {
-  justify-content: space-between;
-  padding: 10px 12px;
+.view-tree .graph-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
-.view-tree .graph-toolbar output {
-  min-width: 4ch;
+.view-tree .graph-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--asis-border);
+  flex: none;
+}
+
+.view-tree .graph-topbar output {
+  min-width: 3.8ch;
   text-align: center;
-  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--asis-text);
 }
 
 .view-tree .graph-btn {
-  min-height: 34px;
-  padding: 5px 10px;
+  appearance: none;
+  min-height: 28px;
+  padding: 4px 9px;
   border: 1px solid var(--asis-border);
   border-radius: 6px;
   background: var(--asis-surface);
   color: var(--asis-text);
-  font: 650 12px/1.3 system-ui, -apple-system, sans-serif;
+  font: 650 11.5px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
 
-.view-tree .graph-btn:enabled:hover {
+.view-tree .graph-btn-icon {
+  min-width: 28px;
+  padding: 4px 6px;
+}
+
+.view-tree .graph-btn-xs {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
+
+.view-tree .graph-btn:enabled:hover,
+.view-tree .graph-btn[aria-expanded="true"] {
   background: var(--asis-surface-hover);
   border-color: var(--asis-border-strong);
+  color: var(--asis-ink);
 }
 
 .view-tree .graph-btn:disabled {
-  opacity: 0.52;
+  opacity: 0.48;
   cursor: default;
 }
 
@@ -792,18 +863,191 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   border-color: var(--asis-ink);
 }
 
-.view-tree .graph-btn-primary:enabled:hover {
+.view-tree .graph-btn-primary:enabled:hover,
+.view-tree .graph-btn-primary[aria-expanded="true"] {
   background: var(--asis-ink);
   color: var(--asis-ink-inv);
-  opacity: 0.84;
+  border-color: var(--asis-ink);
+  opacity: 0.86;
+}
+
+/* Popovers flotantes anclados bajo la barra superior (nunca empujan el lienzo) */
+.view-tree .graph-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 14px;
+  z-index: 30;
+  width: min(360px, calc(100% - 28px));
+  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  background: var(--asis-surface);
+  border: 1px solid var(--asis-border);
+  border-radius: 10px;
+  box-shadow: var(--asis-popover-shadow);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  color: var(--asis-text);
+}
+
+.view-tree .graph-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--asis-border);
+  font-size: 12.5px;
+  color: var(--asis-ink);
+}
+
+.view-tree .graph-popover-close {
+  width: 24px;
+  height: 24px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.view-tree .graph-popover-origin {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .graph-popover-origin strong {
+  color: var(--asis-ink);
+}
+
+.view-tree .graph-step {
+  display: grid;
+  gap: 10px;
+}
+
+.view-tree .graph-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.view-tree .graph-fields label,
+.view-tree .graph-connect-label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--asis-text);
+}
+
+.view-tree .graph-fields :is(select, input, textarea),
+.view-tree .graph-connect-label select {
+  width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--asis-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: var(--asis-canvas);
+  color: var(--asis-text);
+  font: 450 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.view-tree .graph-fields :is(select, input, textarea):focus,
+.view-tree .graph-connect-label select:focus {
+  outline: none;
+  border-color: var(--asis-border-strong);
+}
+
+.view-tree .graph-fields textarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
+.view-tree .graph-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.view-tree .graph-connect-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.view-tree .graph-connect-label {
+  flex: 1 1 auto;
+}
+
+.view-tree .graph-popover-error {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--asis-border-strong);
+  background: var(--asis-surface-raised);
+  color: var(--asis-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.view-tree .graph-edge-list-wrap {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--asis-border);
+}
+
+.view-tree .graph-edge-list-head {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--asis-text-dim);
+}
+
+.view-tree .graph-edge-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.view-tree .graph-edge-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border: 1px solid var(--asis-border);
+  border-radius: 6px;
+  background: var(--asis-canvas);
+  font-size: 11.5px;
+}
+
+.view-tree .graph-edge-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--asis-text);
+}
+
+.view-tree .graph-help {
+  margin: 0;
+  color: var(--asis-text-muted);
+  font-size: 11.5px;
 }
 
 .view-tree .graph-viewport {
   position: relative;
-  height: clamp(320px, 52vh, 480px);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
   overflow: clip;
   isolation: isolate;
-  border-block: 1px solid var(--asis-border);
+  border: 0;
   background: radial-gradient(var(--asis-rail-branch) 0.75px, transparent 0.75px) var(--asis-canvas);
   background-size: 18px 18px;
   cursor: grab;
@@ -1066,133 +1310,6 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   pointer-events: none;
   margin: 0;
   color: var(--asis-text-muted);
-}
-
-.view-tree .graph-status {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--asis-text-muted);
-}
-
-.view-tree .graph-editor summary {
-  padding: 10px 12px;
-  cursor: pointer;
-  font-weight: 700;
-  color: var(--asis-ink);
-}
-
-.view-tree .graph-edit-body {
-  display: grid;
-  gap: 12px;
-  padding: 0 12px 12px;
-}
-
-.view-tree .graph-fields {
-  align-items: end;
-}
-
-.view-tree .graph-fields label {
-  display: grid;
-  gap: 3px;
-  flex: 1 1 140px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--asis-text);
-}
-
-.view-tree .graph-fields :is(select, input, textarea) {
-  width: 100%;
-  min-height: 34px;
-  border: 1px solid var(--asis-border);
-  border-radius: 6px;
-  padding: 5px 8px;
-  background: var(--asis-canvas);
-  color: var(--asis-text);
-  font: inherit;
-}
-
-.view-tree .graph-fields textarea {
-  resize: vertical;
-}
-
-.view-tree .graph-step {
-  display: grid;
-  gap: 8px;
-}
-
-.view-tree .graph-help {
-  margin: 0;
-  color: var(--asis-text-muted);
-  font-size: 12px;
-}
-
-.view-tree .inspector {
-  max-width: 920px;
-  margin: 0 auto 16px;
-  border: 1px solid var(--asis-border);
-  border-radius: 10px;
-  background: var(--asis-surface);
-  padding: 14px 18px;
-  display: grid;
-  grid-template-columns: 1.2fr 1fr auto;
-  gap: 16px;
-  align-items: center;
-}
-
-.view-tree .insp-k {
-  font-size: 10px;
-  font-weight: 750;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--asis-text-dim);
-  margin-bottom: 3px;
-}
-
-.view-tree .insp-title {
-  font-size: 14.5px;
-  font-weight: 750;
-  margin-bottom: 4px;
-  color: var(--asis-ink);
-}
-
-.view-tree .insp-desc {
-  font-size: 12.5px;
-  color: var(--asis-text-muted);
-  margin: 0;
-}
-
-.view-tree .insp-meta {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: var(--asis-text-muted);
-  line-height: 1.55;
-  border-left: 1px solid var(--asis-border);
-  padding-left: 14px;
-}
-
-.view-tree .insp-meta b {
-  color: var(--asis-text);
-}
-
-.view-tree .open-plan-btn {
-  appearance: none;
-  border: 1px solid var(--asis-ink);
-  background: var(--asis-ink);
-  color: var(--asis-ink-inv);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 9px 14px;
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.view-tree .open-plan-btn:hover {
-  opacity: 0.86;
 }
 
 /* ==========================================================================
@@ -1835,23 +1952,11 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 }
 
 @container (width < 640px) {
-  .view-tree {
-    padding: 16px 12px 32px;
+  .view-tree .graph-topbar {
+    padding: 8px 10px;
   }
-  .view-tree .inspector {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .view-tree .open-plan-btn {
-    white-space: normal;
-  }
-  .view-tree .tree-head,
-  .view-tree .inspector {
-    overflow-wrap: anywhere;
-  }
-  .view-tree .insp-meta {
-    border-left: none;
-    padding: 10px 0 0;
-    border-top: 1px solid var(--asis-border);
+  .view-tree .graph-sep {
+    display: none;
   }
 }
 
@@ -1859,6 +1964,9 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   .asis-shell {
     --panel-width: min(248px, calc(100vw - var(--rail-width)));
     grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  }
+  .asis-shell:not(.is-review-closed) .view-tree .graph-topbar {
+    padding-right: calc(min(196px, calc(100vw - var(--rail-width) - 24px)) + 20px);
   }
   .asis-review-lane {
     position: fixed;

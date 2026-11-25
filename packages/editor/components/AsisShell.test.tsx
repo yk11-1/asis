@@ -403,60 +403,164 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('#workspace-panel')).toBeNull();
   });
 
-  test('R3: Context Tree adds node, connects, rejects cycles, and jumps back to Plan', async () => {
+  test('R1–R3: Context Tree is fullscreen with topbar-only controls, no bottom blocks, functional sidebar, and full CRUD/connect/undo/zoom/Plan flow', async () => {
     await mountApp();
 
     // Open Context Tree via Timeline button
     await click(document.querySelector('#back-to-tree'));
     await settle();
-    expect(document.querySelector('#view-tree')).not.toBeNull();
+    const viewTree = document.querySelector('#view-tree');
+    expect(viewTree).not.toBeNull();
+    expect(document.querySelector('.asis-shell.is-tree-view')).not.toBeNull();
+    expect(document.querySelector('.asis-center-stage.is-tree-view')).not.toBeNull();
+
+    // R3: Zero legacy blocks below or outside canvas (.inspector, .graph-status, #graph-editor, .tree-head)
+    expect(document.querySelector('.inspector')).toBeNull();
+    expect(document.querySelector('.graph-status')).toBeNull();
+    expect(document.querySelector('#graph-editor')).toBeNull();
+    expect(document.querySelector('.tree-head')).toBeNull();
+
+    // Nothing after #graph-viewport inside .graph-stage, and .graph-stage is the only child of #view-tree
+    const stage = viewTree!.querySelector('.graph-stage');
+    expect(stage).not.toBeNull();
+    expect(viewTree!.children.length).toBe(1);
+    expect(stage!.lastElementChild?.id).toBe('graph-viewport');
+    expect(stage!.firstElementChild?.classList.contains('graph-topbar')).toBe(true);
+
+    // R1: Left sidebar stays present and opens its workspace panel on top of Context Tree
+    const skillsRailBtn = document.querySelector('[data-rail-open="card-skills"]');
+    expect(skillsRailBtn).not.toBeNull();
+    await click(skillsRailBtn);
+    await settle();
+    expect(document.querySelector('#workspace-panel')).not.toBeNull();
+    await click(skillsRailBtn);
+    await settle();
+    expect(document.querySelector('#workspace-panel')).toBeNull();
+
     const initialNodes = document.querySelectorAll('#graph-nodes .node-card');
     expect(initialNodes.length).toBe(4);
+    expect(document.querySelector('#graph-count')?.textContent).toContain('4 nodos');
 
-    // Open collapsible workflow editor and add a new node
-    const editor = document.querySelector<HTMLDetailsElement>('#graph-editor');
-    expect(editor).not.toBeNull();
-    editor!.open = true;
+    // R2: Zoom controls in topbar
+    const initialZoom = document.querySelector('#graph-zoom')?.textContent;
+    await click(document.querySelector('#graph-zoom-in'));
+    await settle();
+    expect(document.querySelector('#graph-zoom')?.textContent).not.toBe(initialZoom);
+    await click(document.querySelector('#graph-zoom-out'));
+    await settle();
+    await click(document.querySelector('#graph-fit'));
+    await settle();
 
+    // R2: Popover closes on Escape and outside click
+    await click(document.querySelector('#graph-add'));
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).toBeNull();
+
+    await click(document.querySelector('#graph-add'));
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
+    await act(async () => {
+      document.querySelector('#graph-viewport')?.dispatchEvent(new Event('mousedown', { bubbles: true }));
+    });
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).toBeNull();
+
+    // R2: Create a new node from topbar popover
     await click(document.querySelector('#graph-add'));
     await settle();
     const labelInput = document.querySelector<HTMLInputElement>('#graph-label');
     expect(labelInput).not.toBeNull();
     await setInputValue(labelInput!, 'QA Final');
+    await setInputValue(document.querySelector<HTMLTextAreaElement>('#graph-detail')!, 'Verificación final');
+    await setInputValue(document.querySelector<HTMLInputElement>('#graph-tool')!, 'qa-skill');
     await act(async () => {
       document.querySelector('#graph-step')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle();
+    expect(document.querySelector('#graph-node-popover')).toBeNull();
     expect(document.querySelectorAll('#graph-nodes .node-card').length).toBe(5);
+    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo agregado.');
 
-    // Connect two nodes via editor form
+    // R2: Edit selected node from topbar popover
+    await click(document.querySelector('#graph-edit'));
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
+    await setInputValue(document.querySelector<HTMLInputElement>('#graph-label')!, 'QA Final Editado');
+    await act(async () => {
+      document.querySelector('#graph-step')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(document.querySelector('#graph-node-popover')).toBeNull();
+    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo actualizado.');
+    expect(document.querySelector('#graph-nodes')?.textContent).toContain('QA Final Editado');
+
+    // R2: Connect first node -> newly created node via topbar Connect popover
     const nodes = [...document.querySelectorAll<HTMLElement>('#graph-nodes .node-card')];
     const firstId = nodes[0].dataset.node!;
     const lastId = nodes[nodes.length - 1].dataset.node!;
-    const sourceSelect = document.querySelector<HTMLSelectElement>('#graph-source')!;
-    const targetSelect = document.querySelector<HTMLSelectElement>('#graph-target')!;
 
-    await setInputValue(sourceSelect, firstId);
-    await setInputValue(targetSelect, lastId);
+    await click(nodes[0].querySelector('.node-select'));
+    await settle();
+    await click(document.querySelector('#graph-connect-toggle'));
+    await settle();
+    expect(document.querySelector('#graph-connect-popover')).not.toBeNull();
+    await setInputValue(document.querySelector<HTMLSelectElement>('#graph-target')!, lastId);
     await act(async () => {
       document.querySelector('#graph-connect-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle();
+    expect(document.querySelector('#graph-connect-popover')).toBeNull();
     expect(document.querySelector('#graph-message')?.textContent).toBe('Conexión agregada.');
+    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(4);
 
-    // Attempt reverse connection (cycle) -> rejected
-    await setInputValue(sourceSelect, lastId);
-    await setInputValue(targetSelect, firstId);
+    // Attempt reverse connection (lastId -> firstId, cycle) -> rejected & popover stays open with alert
+    await click(nodes[nodes.length - 1].querySelector('.node-select'));
+    await settle();
+    await click(document.querySelector('#graph-connect-toggle'));
+    await settle();
+    await setInputValue(document.querySelector<HTMLSelectElement>('#graph-target')!, firstId);
     await act(async () => {
       document.querySelector('#graph-connect-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle();
     expect(document.querySelector('#graph-message')?.textContent).toBe('Esta conexión crearía un ciclo.');
+    expect(document.querySelector('#graph-connect-error')?.textContent).toBe('Esta conexión crearía un ciclo.');
 
-    // Jump to Plan from a derived heading node
-    const planJumpBtn = document.querySelector('.node-plan');
-    expect(planJumpBtn).not.toBeNull();
-    await click(planJumpBtn);
+    // Disconnect the newly added edge from inside the Connect popover
+    const disconnectBtn = document.querySelector(`[data-disconnect-edge="${firstId}::${lastId}"]`);
+    expect(disconnectBtn).not.toBeNull();
+    await click(disconnectBtn);
+    await settle();
+    expect(document.querySelector('#graph-connect-popover')).toBeNull();
+    expect(document.querySelector('#graph-message')?.textContent).toBe('Conexión eliminada.');
+    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(3);
+
+    // Undo restores the disconnected edge
+    await click(document.querySelector('#graph-undo'));
+    await settle();
+    expect(document.querySelector('#graph-message')?.textContent).toBe('Último cambio deshecho.');
+    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(4);
+
+    // Remove the newly added local node, then undo or verify count drops to 4
+    await click(nodes[nodes.length - 1].querySelector('.node-select'));
+    await settle();
+    await click(document.querySelector('#graph-remove'));
+    await settle();
+    expect(document.querySelectorAll('#graph-nodes .node-card').length).toBe(4);
+    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo y sus conexiones eliminados.');
+
+    // Select a plan-linked heading node -> topbar #insp-open-btn is visible and jumps to Plan
+    const rootNodeCard = document.querySelector<HTMLElement>('#graph-nodes .node-card');
+    await click(rootNodeCard?.querySelector('.node-select'));
+    await settle();
+    const topbarPlanBtn = document.querySelector('#insp-open-btn');
+    expect(topbarPlanBtn).not.toBeNull();
+    await click(topbarPlanBtn);
     await settle();
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);

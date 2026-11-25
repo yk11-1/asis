@@ -7828,8 +7828,8 @@ const App: React.FC = () => {
         data-print-region="root"
         data-pn-browser-canvas={browserCanvas}
         data-pn-compact-touch-layout={usesDocumentScroll ? 'true' : undefined}
-        data-pn-document-scroll={usesDocumentScroll ? 'true' : undefined}
-        className={`pn-app-viewport flex flex-col ${usesDocumentScroll ? 'overflow-visible' : 'overflow-hidden'} ${browserCanvas === 'card' ? 'bg-card' : 'bg-background'}`}
+        data-pn-document-scroll={usesDocumentScroll && asisView !== 'tree' ? 'true' : undefined}
+        className={`pn-app-viewport flex flex-col ${usesDocumentScroll && asisView !== 'tree' ? 'overflow-visible' : 'overflow-hidden'} ${browserCanvas === 'card' ? 'bg-card' : 'bg-background'}`}
       >
         <AsisIconSprite />
         <RefHoverCards rootRef={refCardRootRef} onlyWithData />
@@ -7965,7 +7965,7 @@ const App: React.FC = () => {
         {/* Main 3-Column Asis Shell: Rail (56px) + Center Canvas + Compact Floating Review Card */}
         <div
           data-print-region="content"
-          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${wideModeType !== null ? ' is-wide-mode' : ''} ${isResizing ? 'select-none' : ''}`}
+          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
         >
           {/* Tater sprites — inside content wrapper so z-0 stacking context applies */}
           {taterMode && <TaterSpriteRunning />}
@@ -8033,7 +8033,7 @@ const App: React.FC = () => {
           )}
 
           {/* Column 2: Center Stage (Context Tree OR Plan/HTML Document Area + optional full AnnotationPanel) */}
-          <div className={`asis-center-stage${usesDocumentScroll ? ' is-doc-scroll' : ''}`}>
+          <div className={`asis-center-stage${usesDocumentScroll && asisView !== 'tree' ? ' is-doc-scroll' : ''}${asisView === 'tree' ? ' is-tree-view' : ''}`}>
           {asisView === 'tree' ? (
             <AsisContextTreeView
               repoDisplay={titleRepo?.display || headerDocumentName?.name || compactDocumentTitle || 'asis'}

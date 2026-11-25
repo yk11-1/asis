@@ -571,8 +571,11 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
   onOpenNodeFeedback,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const topbarRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const labelInputRef = useRef<HTMLInputElement>(null);
+  const targetSelectRef = useRef<HTMLSelectElement>(null);
 
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -582,14 +585,14 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
   const [history, setHistory] = useState<Array<{ graph: ContextTreeGraph; selected: string }>>([]);
   const [sequence, setSequence] = useState(0);
 
-  // Editor form state
+  // Topbar popover state (create / edit / connect)
+  const [activePopover, setActivePopover] = useState<'create' | 'edit' | 'connect' | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [formLabel, setFormLabel] = useState('');
   const [formDetail, setFormDetail] = useState('');
   const [formTool, setFormTool] = useState('');
-  const [connectSource, setConnectSource] = useState('');
   const [connectTarget, setConnectTarget] = useState('');
-  const [disconnectEdgeId, setDisconnectEdgeId] = useState('');
+  const [connectError, setConnectError] = useState('');
   const [cardSizesVersion, setCardSizesVersion] = useState(0);
 
   const fitOnResizeRef = useRef(true);
@@ -668,8 +671,8 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       }
       const rawZoom = Math.min(
         1,
-        (viewport.clientWidth - 40) / Math.max(1, right - left),
-        (viewport.clientHeight - 32) / Math.max(1, bottom - top),
+        (viewport.clientWidth - 64) / Math.max(1, right - left),
+        (viewport.clientHeight - 64) / Math.max(1, bottom - top),
       );
       const nextScale = Math.max(rawZoom, 0.2);
       setScale(nextScale);
@@ -870,17 +873,86 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
     [centerNode, commitGraph, graph, portSource, scale],
   );
 
-  const startEditing = useCallback((node: ContextTreeNode | null) => {
-    setEditingNodeId(node ? node.id : '');
-    setFormLabel(node ? node.data.label : '');
-    setFormDetail(node ? node.data.detail : '');
-    setFormTool(node ? node.data.tool : '');
-    requestAnimationFrame(() => labelInputRef.current?.focus());
+  const closePopovers = useCallback(() => {
+    setActivePopover(null);
+    setEditingNodeId(null);
+    setConnectError('');
   }, []);
 
-  const stopEditing = useCallback(() => {
+  // Close popovers on Escape or click outside
+  useEffect(() => {
+    if (!activePopover) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closePopovers();
+      }
+    };
+    const handleOutsidePointer = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (target.closest('[data-popover-trigger]')) return;
+      closePopovers();
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('pointerdown', handleOutsidePointer);
+    document.addEventListener('mousedown', handleOutsidePointer);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('pointerdown', handleOutsidePointer);
+      document.removeEventListener('mousedown', handleOutsidePointer);
+    };
+  }, [activePopover, closePopovers]);
+
+  // Reset connect fields when selected node changes
+  useEffect(() => {
+    setConnectTarget('');
+    setConnectError('');
+  }, [selectedNodeId]);
+
+  const openCreatePopover = useCallback(() => {
+    if (activePopover === 'create') {
+      closePopovers();
+      return;
+    }
+    setActivePopover('create');
+    setEditingNodeId('');
+    setFormLabel('');
+    setFormDetail('');
+    setFormTool('');
+    setConnectError('');
+    requestAnimationFrame(() => labelInputRef.current?.focus());
+  }, [activePopover, closePopovers]);
+
+  const openEditPopover = useCallback(() => {
+    if (!selectedNode) return;
+    if (activePopover === 'edit') {
+      closePopovers();
+      return;
+    }
+    setActivePopover('edit');
+    setEditingNodeId(selectedNode.id);
+    setFormLabel(selectedNode.data.label);
+    setFormDetail(selectedNode.data.detail);
+    setFormTool(selectedNode.data.tool);
+    setConnectError('');
+    requestAnimationFrame(() => labelInputRef.current?.focus());
+  }, [activePopover, closePopovers, selectedNode]);
+
+  const openConnectPopover = useCallback(() => {
+    if (!selectedNode || graph.nodes.length < 2) return;
+    if (activePopover === 'connect') {
+      closePopovers();
+      return;
+    }
+    setActivePopover('connect');
     setEditingNodeId(null);
-  }, []);
+    setConnectTarget('');
+    setConnectError('');
+    requestAnimationFrame(() => targetSelectRef.current?.focus());
+  }, [activePopover, closePopovers, graph.nodes.length, selectedNode]);
 
   const handleSaveNode = useCallback(
     (event: React.FormEvent) => {
@@ -893,7 +965,7 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       const detail = formDetail.trim();
       const tool = formTool.trim();
       const targetId = editingNodeId;
-      stopEditing();
+      closePopovers();
 
       if (targetId) {
         const nextNodes = graph.nodes.map((n) =>
@@ -940,6 +1012,7 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
     },
     [
       centerNode,
+      closePopovers,
       commitGraph,
       editingNodeId,
       formDetail,
@@ -950,13 +1023,12 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       scale,
       selectedNode,
       sequence,
-      stopEditing,
     ],
   );
 
   const handleRemoveNode = useCallback(() => {
     if (!selectedNodeId) return;
-    stopEditing();
+    closePopovers();
     const remainingNodes = graph.nodes.filter((n) => n.id !== selectedNodeId);
     const remainingEdges = graph.edges.filter(
       (e) => e.source !== selectedNodeId && e.target !== selectedNodeId,
@@ -966,18 +1038,18 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       remainingNodes[0]?.id ?? '',
       'Nodo y sus conexiones eliminados.',
     );
-  }, [commitGraph, graph, selectedNodeId, stopEditing]);
+  }, [closePopovers, commitGraph, graph, selectedNodeId]);
 
   const handleUndo = useCallback(() => {
     if (history.length === 0) return;
     const previous = history[history.length - 1];
     setHistory((prev) => prev.slice(0, -1));
-    stopEditing();
+    closePopovers();
     setPortSource('');
     onChangeGraph(previous.graph);
     onSelectNode(previous.selected);
     setMessage('Último cambio deshecho.');
-  }, [history, onChangeGraph, onSelectNode, stopEditing]);
+  }, [closePopovers, history, onChangeGraph, onSelectNode]);
 
   const handleExportJson = useCallback(() => {
     const payload = JSON.stringify(
@@ -997,20 +1069,30 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
   const handleConnectSubmit = useCallback(
     (event: React.FormEvent) => {
       event.preventDefault();
-      connectNodes(connectSource, connectTarget);
+      if (!selectedNode) return;
+      const err = connectNodes(selectedNode.id, connectTarget);
+      if (err) {
+        setConnectError(err);
+      } else {
+        setConnectTarget('');
+        setConnectError('');
+        closePopovers();
+      }
     },
-    [connectNodes, connectSource, connectTarget],
+    [closePopovers, connectNodes, connectTarget, selectedNode],
   );
 
-  const handleDisconnect = useCallback(() => {
-    if (!disconnectEdgeId) return;
-    commitGraph(
-      { ...graph, edges: graph.edges.filter((e) => e.id !== disconnectEdgeId) },
-      selectedNodeId,
-      'Conexión eliminada.',
-    );
-    setDisconnectEdgeId('');
-  }, [commitGraph, disconnectEdgeId, graph, selectedNodeId]);
+  const handleDisconnectEdge = useCallback(
+    (edgeId: string) => {
+      commitGraph(
+        { ...graph, edges: graph.edges.filter((e) => e.id !== edgeId) },
+        selectedNodeId,
+        'Conexión eliminada.',
+      );
+      closePopovers();
+    },
+    [closePopovers, commitGraph, graph, selectedNodeId],
+  );
 
   // Compute SVG paths for edges
   const renderedEdges = useMemo(() => {
@@ -1038,98 +1120,331 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       .filter((item): item is { edge: ContextTreeEdge; d: string } => item !== null);
   }, [cardSizesVersion, getCardSize, graph.edges, graph.nodes]);
 
-  // Inspector dependencies
-  const inspectorDeps = useMemo(() => {
-    if (!selectedNode) return { incoming: [] as ContextTreeNode[], outgoing: [] as ContextTreeNode[] };
-    const nodeMap = new Map<string, ContextTreeNode>(graph.nodes.map((n) => [n.id, n]));
-    const incoming = graph.edges
-      .filter((e) => e.target === selectedNode.id)
-      .map((e) => nodeMap.get(e.source))
-      .filter((n): n is ContextTreeNode => Boolean(n));
-    const outgoing = graph.edges
-      .filter((e) => e.source === selectedNode.id)
-      .map((e) => nodeMap.get(e.target))
-      .filter((n): n is ContextTreeNode => Boolean(n));
-    return { incoming, outgoing };
-  }, [graph.edges, graph.nodes, selectedNode]);
-
   const nodeOptionLabel = (node: ContextTreeNode) =>
     `${node.code.split(' · ')[0]} · ${node.data.label}`;
 
-  const sourceBadge =
-    graph.sourceKind === 'fenced-json'
-      ? 'context-tree.json'
-      : graph.sourceKind === 'bundle'
-        ? 'bundle multi-archivo'
-        : graph.sourceKind === 'headings'
-          ? 'derivado del plan'
-          : 'documento actual';
+  const selectedNodeEdges = useMemo(() => {
+    if (!selectedNode) return [];
+    const nodeMap = new Map<string, ContextTreeNode>(graph.nodes.map((n) => [n.id, n]));
+    return graph.edges
+      .filter((e) => e.source === selectedNode.id || e.target === selectedNode.id)
+      .map((edge) => ({
+        edge,
+        sourceNode: nodeMap.get(edge.source),
+        targetNode: nodeMap.get(edge.target),
+      }));
+  }, [graph.edges, graph.nodes, selectedNode]);
+
+  const connectTargetOptions = useMemo(
+    () => (selectedNode ? graph.nodes.filter((n) => n.id !== selectedNode.id) : []),
+    [graph.nodes, selectedNode],
+  );
+
+  const selectedNodeCanOpenPlan = Boolean(
+    selectedNode && (selectedNode.sectionBlockId || selectedNode.bundleFileIndex != null),
+  );
 
   const gridSpacing = 18 * scale;
 
   return (
     <section className="view-tree" id="view-tree" aria-label="Árbol de Contexto">
-      <div className="tree-head">
-        <div>
-          <h1 id="tree-heading" tabIndex={-1}>
-            Árbol de Contexto · <code id="tree-repo-code">{repoDisplay}</code>
-          </h1>
-          <p>Selecciona un nodo para inspeccionarlo, editar conexiones o abrir su sección en el Plan.</p>
-        </div>
-        <div className="tree-meta">
-          <span>{sourceBadge}</span>
-          <button
-            type="button"
-            id="graph-feedback"
-            className="graph-btn"
-            aria-controls="review-comments"
-            onClick={() => onOpenNodeFeedback(selectedNode?.id ?? '')}
-          >
-            Feedback
-          </button>
-        </div>
-      </div>
-
-      <section className="graph-stage" aria-label="Workflow Blueprint">
-        <div className="graph-toolbar">
-          <div className="graph-actions" role="group" aria-label="Controles del lienzo">
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-zoom-out"
-              aria-label="Alejar"
-              onClick={() => zoomGraph(0.8)}
-            >
-              −
-            </button>
-            <output id="graph-zoom" aria-label="Nivel de zoom">
-              {Math.round(scale * 100)}%
-            </output>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-zoom-in"
-              aria-label="Acercar"
-              onClick={() => zoomGraph(1.25)}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-fit"
-              onClick={() => {
-                fitOnResizeRef.current = false;
-                fitGraph(false);
-              }}
-            >
-              Encuadrar
-            </button>
+      <section className="graph-stage" aria-label="Lienzo del Árbol de Contexto">
+        <div className="graph-topbar" ref={topbarRef}>
+          <div className="graph-topbar-ident">
+            <h1 id="tree-heading" className="graph-title" tabIndex={-1}>
+              Árbol · <code id="tree-repo-code">{repoDisplay}</code>
+            </h1>
+            <span id="graph-count" className="graph-count">
+              {graph.nodes.length} {graph.nodes.length === 1 ? 'nodo' : 'nodos'} · {graph.edges.length}{' '}
+              {graph.edges.length === 1 ? 'conexión' : 'conexiones'}
+            </span>
+            <span id="graph-message" className="graph-status-msg" role="status" aria-live="polite">
+              {message}
+            </span>
           </div>
-          <span id="graph-count" className="graph-help">
-            {graph.nodes.length} {graph.nodes.length === 1 ? 'nodo' : 'nodos'} · {graph.edges.length}{' '}
-            {graph.edges.length === 1 ? 'conexión' : 'conexiones'}
-          </span>
+
+          <div className="graph-topbar-controls">
+            <div className="graph-actions" role="group" aria-label="Controles de zoom">
+              <button
+                type="button"
+                className="graph-btn graph-btn-icon"
+                id="graph-zoom-out"
+                aria-label="Alejar"
+                onClick={() => zoomGraph(0.8)}
+              >
+                −
+              </button>
+              <output id="graph-zoom" aria-label="Nivel de zoom">
+                {Math.round(scale * 100)}%
+              </output>
+              <button
+                type="button"
+                className="graph-btn graph-btn-icon"
+                id="graph-zoom-in"
+                aria-label="Acercar"
+                onClick={() => zoomGraph(1.25)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-fit"
+                onClick={() => {
+                  fitOnResizeRef.current = false;
+                  fitGraph(false);
+                }}
+              >
+                Encuadrar
+              </button>
+            </div>
+
+            <span className="graph-sep" aria-hidden="true" />
+
+            <div className="graph-actions" role="group" aria-label="Acciones de nodos">
+              <button
+                type="button"
+                className="graph-btn graph-btn-primary"
+                id="graph-add"
+                data-popover-trigger="create"
+                aria-expanded={activePopover === 'create'}
+                aria-controls="graph-node-popover"
+                onClick={openCreatePopover}
+              >
+                + Nodo
+              </button>
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-edit"
+                data-popover-trigger="edit"
+                disabled={!selectedNode}
+                aria-expanded={activePopover === 'edit'}
+                aria-controls="graph-node-popover"
+                onClick={openEditPopover}
+              >
+                Editar
+              </button>
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-connect-toggle"
+                data-popover-trigger="connect"
+                disabled={!selectedNode || graph.nodes.length < 2}
+                aria-expanded={activePopover === 'connect'}
+                aria-controls="graph-connect-popover"
+                onClick={openConnectPopover}
+              >
+                Conectar
+              </button>
+              {selectedNodeCanOpenPlan && selectedNode && (
+                <button
+                  type="button"
+                  className="graph-btn"
+                  id="insp-open-btn"
+                  onClick={() => onOpenNodeInPlan(selectedNode)}
+                >
+                  Plan →
+                </button>
+              )}
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-remove"
+                disabled={!selectedNode}
+                onClick={handleRemoveNode}
+              >
+                Eliminar
+              </button>
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-undo"
+                disabled={history.length === 0}
+                onClick={handleUndo}
+              >
+                Deshacer
+              </button>
+            </div>
+
+            <span className="graph-sep" aria-hidden="true" />
+
+            <div className="graph-actions graph-topbar-extras" role="group" aria-label="Utilidades">
+              <button
+                type="button"
+                id="graph-feedback"
+                className="graph-btn"
+                aria-controls="review-comments"
+                onClick={() => onOpenNodeFeedback(selectedNode?.id ?? '')}
+              >
+                Feedback
+              </button>
+              <button
+                type="button"
+                className="graph-btn"
+                id="graph-export"
+                onClick={handleExportJson}
+              >
+                JSON
+              </button>
+            </div>
+          </div>
+
+          {(activePopover === 'create' || activePopover === 'edit') && (
+            <div
+              ref={popoverRef}
+              className="graph-popover"
+              id="graph-node-popover"
+              role="dialog"
+              aria-label={activePopover === 'create' ? 'Crear nodo' : 'Editar nodo'}
+            >
+              <div className="graph-popover-head">
+                <strong>
+                  {activePopover === 'create'
+                    ? 'Nuevo nodo'
+                    : `Editar · ${selectedNode ? selectedNode.code : 'Nodo'}`}
+                </strong>
+                <button
+                  type="button"
+                  className="icon-btn graph-popover-close"
+                  aria-label="Cerrar"
+                  onClick={closePopovers}
+                >
+                  ×
+                </button>
+              </div>
+              <form className="graph-step" id="graph-step" onSubmit={handleSaveNode}>
+                <div className="graph-fields">
+                  <label>
+                    Nombre
+                    <input
+                      ref={labelInputRef}
+                      id="graph-label"
+                      required
+                      maxLength={60}
+                      placeholder="Nombre del nodo"
+                      value={formLabel}
+                      onChange={(e) => setFormLabel(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Detalle
+                    <textarea
+                      id="graph-detail"
+                      rows={2}
+                      maxLength={160}
+                      placeholder="Opcional: contexto o archivos"
+                      value={formDetail}
+                      onChange={(e) => setFormDetail(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Skill / etiqueta
+                    <input
+                      id="graph-tool"
+                      maxLength={40}
+                      placeholder="Opcional: skill o herramienta"
+                      value={formTool}
+                      onChange={(e) => setFormTool(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="graph-popover-actions">
+                  <button type="submit" className="graph-btn graph-btn-primary" id="graph-save">
+                    Guardar
+                  </button>
+                  <button type="button" className="graph-btn" id="graph-cancel" onClick={closePopovers}>
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {activePopover === 'connect' && selectedNode && (
+            <div
+              ref={popoverRef}
+              className="graph-popover"
+              id="graph-connect-popover"
+              role="dialog"
+              aria-label="Conectar nodos"
+            >
+              <div className="graph-popover-head">
+                <strong>Conectar desde {selectedNode.code.split(' · ')[0]}</strong>
+                <button
+                  type="button"
+                  className="icon-btn graph-popover-close"
+                  aria-label="Cerrar"
+                  onClick={closePopovers}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="graph-popover-origin">
+                Origen: <strong>{nodeOptionLabel(selectedNode)}</strong>
+              </p>
+              <form className="graph-connect-row" id="graph-connect-form" onSubmit={handleConnectSubmit}>
+                <label className="graph-connect-label">
+                  Destino
+                  <select
+                    ref={targetSelectRef}
+                    id="graph-target"
+                    required
+                    value={connectTarget}
+                    onChange={(e) => {
+                      setConnectTarget(e.target.value);
+                      setConnectError('');
+                    }}
+                  >
+                    <option value="">Elige nodo destino</option>
+                    {connectTargetOptions.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {nodeOptionLabel(node)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="submit"
+                  className="graph-btn graph-btn-primary"
+                  id="graph-connect"
+                  disabled={!connectTarget}
+                >
+                  Conectar
+                </button>
+              </form>
+              {connectError && (
+                <p className="graph-popover-error" id="graph-connect-error" role="alert">
+                  {connectError}
+                </p>
+              )}
+              <div className="graph-edge-list-wrap">
+                <div className="graph-edge-list-head">Conexiones de este nodo</div>
+                {selectedNodeEdges.length === 0 ? (
+                  <p className="graph-help">Sin conexiones aún.</p>
+                ) : (
+                  <ul className="graph-edge-list">
+                    {selectedNodeEdges.map(({ edge, sourceNode, targetNode }) => (
+                      <li key={edge.id} className="graph-edge-item">
+                        <span className="graph-edge-label">
+                          {sourceNode ? nodeOptionLabel(sourceNode) : edge.source} →{' '}
+                          {targetNode ? nodeOptionLabel(targetNode) : edge.target}
+                        </span>
+                        <button
+                          type="button"
+                          className="graph-btn graph-btn-xs"
+                          data-disconnect-edge={edge.id}
+                          onClick={() => handleDisconnectEdge(edge.id)}
+                        >
+                          Desconectar
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div
@@ -1139,7 +1454,6 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
           tabIndex={0}
           role="group"
           aria-label="Lienzo del Árbol de Contexto"
-          aria-describedby="graph-help"
           style={{
             backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
             backgroundPosition: `${offset.x}px ${offset.y}px`,
@@ -1280,7 +1594,7 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
                         setPortSource(next);
                         setMessage(
                           next
-                            ? 'Elige un puerto de entrada o usa el editor.'
+                            ? 'Elige un puerto de entrada o usa Conectar.'
                             : 'Conexión cancelada.',
                         );
                       }}
@@ -1297,273 +1611,7 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
             </p>
           )}
         </div>
-
-        <div className="graph-status">
-          <span id="graph-help">
-            Arrastra el fondo o usa las flechas. Con un nodo enfocado, usa Alt + flechas para moverlo.
-          </span>
-          <span id="graph-message" role="status">
-            {message}
-          </span>
-        </div>
       </section>
-
-      <div className="inspector">
-        <div>
-          <div className="insp-k" id="insp-k">
-            {selectedNode ? `NODO ${selectedNode.code} · ${selectedNode.status.toUpperCase()}` : 'INSPECTOR'}
-          </div>
-          <div className="insp-title" id="insp-title">
-            {selectedNode ? selectedNode.data.label : 'Sin nodo seleccionado'}
-          </div>
-          <p className="insp-desc" id="insp-desc">
-            {selectedNode
-              ? selectedNode.data.description || selectedNode.data.detail || 'Nodo del Árbol de Contexto.'
-              : 'Selecciona un nodo en el lienzo o en el editor.'}
-          </p>
-        </div>
-
-        {selectedNode && (
-          <div className="insp-meta" id="insp-meta">
-            {inspectorDeps.incoming.length > 0 && (
-              <div>
-                <b>Depende de:</b> {inspectorDeps.incoming.map(nodeOptionLabel).join(', ')}
-              </div>
-            )}
-            {inspectorDeps.outgoing.length > 0 && (
-              <div>
-                <b>Desbloquea:</b> {inspectorDeps.outgoing.map(nodeOptionLabel).join(', ')}
-              </div>
-            )}
-            {selectedNode.data.skills && selectedNode.data.skills.length > 0 && (
-              <div>
-                <b>Skills:</b> {selectedNode.data.skills.join(', ')}
-              </div>
-            )}
-            {selectedNode.data.files && selectedNode.data.files.length > 0 && (
-              <div>
-                <b>Archivos:</b> {selectedNode.data.files.join(', ')}
-              </div>
-            )}
-            {!inspectorDeps.incoming.length &&
-              !inspectorDeps.outgoing.length &&
-              !selectedNode.data.skills?.length &&
-              !selectedNode.data.files?.length &&
-              selectedNode.data.tool && (
-                <div>
-                  <b>Contexto:</b> {selectedNode.data.tool}
-                </div>
-              )}
-          </div>
-        )}
-
-        {selectedNode && (selectedNode.sectionBlockId || selectedNode.bundleFileIndex != null) && (
-          <button
-            type="button"
-            className="open-plan-btn"
-            id="insp-open-btn"
-            onClick={() => onOpenNodeInPlan(selectedNode)}
-          >
-            Ir a este nodo en Plan →
-          </button>
-        )}
-      </div>
-
-      <details className="graph-editor" id="graph-editor">
-        <summary>Editar Workflow</summary>
-        <div className="graph-edit-body">
-          <p className="graph-help">
-            Los cambios viven en esta sesión. Exporta el JSON para guardarlos en disco.
-          </p>
-          {message && (
-            <p className="graph-help" id="graph-editor-message" aria-live="polite">
-              {message}
-            </p>
-          )}
-          <div className="graph-actions">
-            <button type="button" className="graph-btn" id="graph-add" onClick={() => startEditing(null)}>
-              Agregar nodo
-            </button>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-undo"
-              disabled={history.length === 0}
-              onClick={handleUndo}
-            >
-              Deshacer
-            </button>
-            <button
-              type="button"
-              className="graph-btn graph-btn-primary"
-              id="graph-export"
-              onClick={handleExportJson}
-            >
-              Exportar JSON
-            </button>
-          </div>
-
-          <div className="graph-fields">
-            <label>
-              Nodo seleccionado
-              <select
-                id="graph-selected"
-                value={selectedNodeId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  onSelectNode(id);
-                  const found = graph.nodes.find((n) => n.id === id);
-                  if (found) centerNode(found, Math.max(0.9, scale));
-                }}
-              >
-                <option value="">Sin selección</option>
-                {graph.nodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {nodeOptionLabel(node)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-edit"
-              disabled={!selectedNode}
-              onClick={() => selectedNode && startEditing(selectedNode)}
-            >
-              Editar nodo
-            </button>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-remove"
-              disabled={!selectedNode}
-              onClick={handleRemoveNode}
-            >
-              Eliminar nodo
-            </button>
-          </div>
-
-          {editingNodeId !== null && (
-            <form className="graph-step" id="graph-step" onSubmit={handleSaveNode}>
-              <div className="graph-fields">
-                <label>
-                  Nombre
-                  <input
-                    ref={labelInputRef}
-                    id="graph-label"
-                    required
-                    maxLength={60}
-                    value={formLabel}
-                    onChange={(e) => setFormLabel(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Detalle
-                  <textarea
-                    id="graph-detail"
-                    rows={2}
-                    maxLength={160}
-                    value={formDetail}
-                    onChange={(e) => setFormDetail(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Skill o herramienta
-                  <input
-                    id="graph-tool"
-                    maxLength={40}
-                    value={formTool}
-                    onChange={(e) => setFormTool(e.target.value)}
-                  />
-                </label>
-              </div>
-              <div className="graph-actions">
-                <button type="submit" className="graph-btn graph-btn-primary">
-                  Guardar nodo
-                </button>
-                <button type="button" className="graph-btn" id="graph-cancel" onClick={stopEditing}>
-                  Cancelar
-                </button>
-              </div>
-            </form>
-          )}
-
-          <form className="graph-fields" id="graph-connect-form" onSubmit={handleConnectSubmit}>
-            <label>
-              Origen
-              <select
-                id="graph-source"
-                required
-                value={connectSource}
-                onChange={(e) => setConnectSource(e.target.value)}
-              >
-                <option value="">Elige origen</option>
-                {graph.nodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {nodeOptionLabel(node)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Destino
-              <select
-                id="graph-target"
-                required
-                value={connectTarget}
-                onChange={(e) => setConnectTarget(e.target.value)}
-              >
-                <option value="">Elige destino</option>
-                {graph.nodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {nodeOptionLabel(node)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="submit"
-              className="graph-btn"
-              id="graph-connect"
-              disabled={graph.nodes.length < 2}
-            >
-              Conectar
-            </button>
-          </form>
-
-          <div className="graph-fields">
-            <label>
-              Conexiones
-              <select
-                id="graph-link"
-                value={disconnectEdgeId}
-                onChange={(e) => setDisconnectEdgeId(e.target.value)}
-              >
-                <option value="">Elige conexión</option>
-                {graph.edges.map((edge) => {
-                  const s = graph.nodes.find((n) => n.id === edge.source);
-                  const t = graph.nodes.find((n) => n.id === edge.target);
-                  return (
-                    <option key={edge.id} value={edge.id}>
-                      {s ? nodeOptionLabel(s) : edge.source} → {t ? nodeOptionLabel(t) : edge.target}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="graph-btn"
-              id="graph-disconnect"
-              disabled={!disconnectEdgeId}
-              onClick={handleDisconnect}
-            >
-              Desconectar
-            </button>
-          </div>
-        </div>
-      </details>
     </section>
   );
 };
