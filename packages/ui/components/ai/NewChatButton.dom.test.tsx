@@ -112,6 +112,8 @@ describe.if(hasDom)('Ask AI "New chat"', () => {
     const bridge = buttonModule!.newChatLabels(true);
     expect(button!.textContent).toContain(bridge.label);
     expect(button!.title).toBe(bridge.title);
+    expect(bridge.title).toContain('Asis');
+    expect(bridge.title).not.toContain('Plannotator');
     expect(bridge.title).toContain('still remembers');
     expect(bridge.label).not.toBe(buttonModule!.newChatLabels(false).label);
   });

@@ -2324,7 +2324,7 @@ const App: React.FC = () => {
           ? "Images open only from this page's own folder."
           : intent.reason === 'no-asset-root'
             ? "This page's local images aren't available here."
-            : 'Only markdown, text and HTML documents open in Plannotator.',
+            : 'Only markdown, text and HTML documents open in Asis.',
       });
       return;
     }
@@ -3220,13 +3220,13 @@ const App: React.FC = () => {
 
     if (changedOrMissing.length > 0) {
       toast('Some saved edit context was not restored', {
-        description: 'Those files changed or disappeared after Plannotator saved them.',
+        description: 'Those files changed or disappeared after Asis saved them.',
         duration: 5000,
       });
     }
     if (result.unverified.length > 0) {
       toast('Some saved edit context could not be verified', {
-        description: 'Plannotator kept it for now and will check again before sending feedback.',
+        description: 'Asis kept it for now and will check again before sending feedback.',
         duration: 5000,
       });
     }
@@ -3831,7 +3831,7 @@ const App: React.FC = () => {
       editableDocuments.clearSavedFileChanges(stale.map((entry) => entry.change.key));
       scheduleDraftSave();
       toast.error('Saved edits changed on disk', {
-        description: 'Plannotator removed the stale edit context. Nothing was sent.',
+        description: 'Asis removed the stale edit context. Nothing was sent.',
       });
       return null;
     }
@@ -3913,7 +3913,7 @@ const App: React.FC = () => {
         }
         if (result.clearedSavedChange) {
           toast('File updated from disk', {
-            description: `${result.record.basename} changed outside Plannotator, so its old Edits card was cleared.`,
+            description: `${result.record.basename} changed outside Asis, so its old Edits card was cleared.`,
           });
         }
       } else if (event.type === 'conflict') {
@@ -6278,18 +6278,18 @@ const App: React.FC = () => {
               }
               scheduleDraftSave();
               toast('File updated from disk', {
-                description: `${result.record.basename} changed outside Plannotator, so it was reloaded instead of saved.`,
+                description: `${result.record.basename} changed outside Asis, so it was reloaded instead of saved.`,
               });
             } else if (!editableDocuments.getDocument(activeDocument.key)?.diskConflict) {
               editableDocuments.markError(activeDocument.key, message);
               toast.error('File changed on disk', {
-                description: 'Plannotator could not load the latest disk version. Try saving again.',
+                description: 'Asis could not load the latest disk version. Try saving again.',
               });
             }
           } else {
             editableDocuments.markError(activeDocument.key, message);
             toast.error('File changed on disk', {
-              description: 'Plannotator could not load the latest disk version. Try saving again.',
+              description: 'Asis could not load the latest disk version. Try saving again.',
             });
           }
         } else {
@@ -8684,7 +8684,7 @@ const App: React.FC = () => {
               ? <>You have unsaved file edits. They are not saved to disk and will be lost if you close this session.</>
               : <>You have unsaved file edits. They are not saved to disk, and {agentName} won't get them if you {sourceFileEditWarningAction === 'approve' ? 'approve' : 'send feedback'}.</>
           }
-          subMessage="Save or discard the file edits first if you want Plannotator to keep them."
+          subMessage="Save or discard the file edits first if you want Asis to keep them."
           confirmText={
             sourceFileEditWarningAction === 'approve'
               ? 'Approve Anyway'
@@ -8842,7 +8842,7 @@ const App: React.FC = () => {
             : submitted === 'exited'
               ? 'Annotation session closed without feedback.'
               : archive.archiveMode
-                ? 'You can reopen with plannotator archive.'
+                ? 'You can reopen with asis archive.'
                 : goalSetupMode
                   ? `${agentName} will use your answers to continue.`
                 : submitted === 'approved'

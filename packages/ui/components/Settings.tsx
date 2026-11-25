@@ -1730,7 +1730,7 @@ export const Settings: React.FC<SettingsProps> = ({ taterMode, onTaterModeChange
                           checked={(autoUpdateSetting.env ?? autoUpdate) && updateChecksOn}
                           onChange={(v) => configStore.set('autoUpdate', v)}
                           disabled={autoUpdateSetting.env !== undefined || !updateChecksOn}
-                          label="Keep Plannotator up to date"
+                          label="Keep Asis up to date"
                           description={
                             autoUpdateSetting.env !== undefined
                               ? 'Set by PLANNOTATOR_AUTO_UPDATE in your environment.'
@@ -1754,7 +1754,7 @@ export const Settings: React.FC<SettingsProps> = ({ taterMode, onTaterModeChange
                             checked={cookieHostSetting.on}
                             onChange={(v) => cookieHostSetting.onChange(v)}
                             disabled={cookieHostSetting.env !== undefined || cookieHostSetting.urlHost !== undefined}
-                            label="Open Plannotator at plannotator.localhost"
+                            label="Open Asis at plannotator.localhost"
                             description={cookieHostDescription(cookieHostSetting)}
                           />
                           {cookieHostSetting.error && (

@@ -228,7 +228,7 @@ export const AnnotationToolstrip: React.FC<AnnotationToolstripProps> = ({
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  How Plannotator Works
+                  How Asis Works
                 </button>
               </div>
               <button
@@ -249,7 +249,7 @@ export const AnnotationToolstrip: React.FC<AnnotationToolstripProps> = ({
                   ? 'https://www.youtube-nocookie.com/embed/ZNt9jtfx9TY?autoplay=1'
                   : 'https://www.youtube-nocookie.com/embed/a_AT7cEN_9I?autoplay=1'
                 }
-                title={helpTab === 'selection' ? 'How Selection Modes Work' : 'How Plannotator Works'}
+                title={helpTab === 'selection' ? 'How Selection Modes Work' : 'How Asis Works'}
                 frameBorder="0"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen

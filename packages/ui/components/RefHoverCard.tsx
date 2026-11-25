@@ -88,7 +88,7 @@ export function refKindName(ref: Pick<ForgeRef, 'platform' | 'kind'>): string {
 const BITBUCKET_FAILURE_TEXT: Record<ForgeRefCardError, string> = {
   unsupported: 'Details show for Bitbucket Cloud pull requests in the Inbox.',
   cli_missing: "Details couldn't load right now.",
-  signed_out: "Plannotator couldn't sign in to Bitbucket. Check its API token setup to see details here.",
+  signed_out: "Asis couldn't sign in to Bitbucket. Check its API token setup to see details here.",
   not_found: "Your Bitbucket API token can't see this one, or it doesn't exist.",
   rate_limited: 'Bitbucket asked for a short break. Details come back in a minute.',
   unavailable: "Details couldn't load right now.",

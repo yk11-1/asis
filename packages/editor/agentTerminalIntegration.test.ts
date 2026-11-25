@@ -64,6 +64,8 @@ describe("agent terminal integration helpers", () => {
       scopedQuestion: "Re: Intro\nSource: /repo/README.md\n\nSelected text:\n```\nold intro\n```\n\nWhat should change?",
     });
 
+    expect(prompt).toStartWith("# Asis Ask\n");
+    expect(prompt).not.toContain("# Plannotator Ask");
     expect(prompt).toContain("read this file from the current workspace: /repo/README.md");
     expect(prompt).toContain("Selected text:");
     expect(prompt).toContain("old intro");

@@ -108,13 +108,13 @@ export class PortInUseError extends Error {
 
   get cliMessage(): string {
     if (this.range) {
-      return `Plannotator: every port in PLANNOTATOR_PORT ${this.range[0]}-${this.range[1]} is already in use, most likely by other Plannotator sessions. Finish or close one, or widen the range.`;
+      return `Asis: every port in ASIS_PORT/PLANNOTATOR_PORT ${this.range[0]}-${this.range[1]} is already in use, most likely by other Asis sessions. Finish or close one, or widen the range.`;
     }
     const what = this.fromEnv
-      ? `port ${this.port} (PLANNOTATOR_PORT)`
+      ? `port ${this.port} (ASIS_PORT/PLANNOTATOR_PORT)`
       : `port ${this.port}`;
     const why = this.fromEnv ? "" : " (remote mode uses a fixed port so it can be forwarded)";
-    return `Plannotator: ${what} is already in use, most likely by another Plannotator session${why}. Finish or close that session, or set PLANNOTATOR_PORT to a different port.`;
+    return `Asis: ${what} is already in use, most likely by another Asis session${why}. Finish or close that session, or set ASIS_PORT (or PLANNOTATOR_PORT) to a different port.`;
   }
 }
 
@@ -182,7 +182,7 @@ function getServerPortConfiguration(): {
       return { ports: parsed.ports, isRange: parsed.kind === "range" };
     }
     console.error(
-      `[Plannotator] Warning: Invalid PLANNOTATOR_PORT "${envPort}", using default`
+      `[Asis] Warning: Invalid ASIS_PORT/PLANNOTATOR_PORT "${envPort}", using default`
     );
   }
 

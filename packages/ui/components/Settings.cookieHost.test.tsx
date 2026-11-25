@@ -79,6 +79,7 @@ describe('Settings cookie switch', () => {
       await mount(mode, { cookieHost: { on: false } });
       expect(row()?.getAttribute('data-cookie-host-setting')).toBe('off');
       expect(toggle()?.getAttribute('aria-checked')).toBe('false');
+      expect(row()?.textContent).toContain('Open Asis at plannotator.localhost');
       expect(row()?.textContent).toContain('plannotator.localhost');
       expect(row()?.textContent).toContain('Keeps Plannotator\'s cookies away from your other localhost apps');
       await act(async () => toggle()?.click());

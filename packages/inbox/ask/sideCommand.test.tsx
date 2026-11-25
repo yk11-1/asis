@@ -332,7 +332,7 @@ test.skipIf(!hasDom)("the built-ins are one group above the person's skills: one
   expect(icon('side').classList.contains('text-primary')).toBe(true);
   expect(icon('side').outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
   // The glyph adds nothing to what the option says.
-  expect(row('side')!.textContent).toBe(`side${row('side')!.querySelector('[data-skill-item-part="description"]')!.textContent}Plannotator`);
+  expect(row('side')!.textContent).toBe(`side${row('side')!.querySelector('[data-skill-item-part="description"]')!.textContent}Asis`);
 
   // Typing keeps the built-ins on top, whatever the match ("w" starts write-better, and is only inside review-walkthrough and side's line).
   await type(replyBox()!, '/w');

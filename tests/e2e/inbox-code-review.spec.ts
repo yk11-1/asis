@@ -173,8 +173,8 @@ const REVIEW_GUIDE = {
 
 const expectStart = (text: string, start: string) => expect(text.slice(0, start.length)).toBe(start);
 
-/** The "/" list's options from Plannotator (its right column reads "Plannotator"). */
-const plannotatorOptions = (page: Page) => page.locator('[data-skill-menu] [role="option"]').filter({ hasText: 'Plannotator' });
+/** The "/" list's options from Asis (its right column reads "Asis"). */
+const plannotatorOptions = (page: Page) => page.locator('[data-skill-menu] [role="option"]').filter({ hasText: 'Asis' });
 
 /** The thread's reply box, opened from the foot's Reply when it is folded. */
 async function replyBox(page: Page) {

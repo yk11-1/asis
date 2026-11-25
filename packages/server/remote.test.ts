@@ -394,7 +394,9 @@ describe("PortInUseError", () => {
     try {
       const error = await startBunServerOnAvailablePort(startTestBunServer).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(PortInUseError);
-      expect((error as PortInUseError).cliMessage).toContain(`port ${start} (PLANNOTATOR_PORT) is already in use`);
+      expect((error as PortInUseError).cliMessage).toContain(`Asis: port ${start} (ASIS_PORT/PLANNOTATOR_PORT) is already in use`);
+      expect((error as PortInUseError).cliMessage).toContain("another Asis session");
+      expect((error as PortInUseError).cliMessage).not.toContain("Plannotator");
       expect((error as PortInUseError).cliMessage).not.toContain("\n");
     } finally {
       await closeServer(servers[0]);
@@ -403,14 +405,35 @@ describe("PortInUseError", () => {
 
   test("the remote-mode default port names why it is fixed and how to move off it", () => {
     const message = new PortInUseError("Port 19432 in use after 5 retries", 19432, null, false).cliMessage;
-    expect(message).toContain("port 19432 is already in use");
+    expect(message).toContain("Asis: port 19432 is already in use");
+    expect(message).toContain("another Asis session");
     expect(message).toContain("remote mode uses a fixed port");
+    expect(message).toContain("ASIS_PORT");
     expect(message).toContain("PLANNOTATOR_PORT");
+    expect(message).not.toContain("Plannotator");
   });
 
-  test("an exhausted range names the range", () => {
+  test("an exhausted range names the range and Asis prefix", () => {
     const message = new PortInUseError("Port selection 9000-9002 exhausted", 9002, [9000, 9002], true).cliMessage;
-    expect(message).toContain("9000-9002");
+    expect(message).toContain("Asis: every port in ASIS_PORT/PLANNOTATOR_PORT 9000-9002");
+    expect(message).toContain("other Asis sessions");
+    expect(message).not.toContain("Plannotator");
+  });
+
+  test("invalid ASIS_PORT logs an [Asis] warning", () => {
+    clearEnv();
+    process.env.ASIS_PORT = "not-a-port";
+    const originalError = console.error;
+    const errors: string[] = [];
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
+    try {
+      expect(getServerPort()).toBe(0);
+      expect(errors.some((line) => line.includes('[Asis] Warning: Invalid ASIS_PORT/PLANNOTATOR_PORT "not-a-port", using default'))).toBe(true);
+    } finally {
+      console.error = originalError;
+    }
   });
 });
 

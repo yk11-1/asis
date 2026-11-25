@@ -88,7 +88,10 @@ describe.if(hasDom)('Ask this session notices in the document chat panel', () =>
     const onSessionAskAction = mock((_questionId: string, _action: string) => {});
     for (const [errorCode, kind] of [['session_gone', 'gone'], ['session_blocked', 'blocked']] as const) {
       const el = render({ messages: [entry({ error: 'unreachable', errorCode })], onSessionAskAction });
-      expect(el.querySelector(`[data-session-ask-unreachable="${kind}"]`)).not.toBeNull();
+      const unreachable = el.querySelector(`[data-session-ask-unreachable="${kind}"]`);
+      expect(unreachable).not.toBeNull();
+      expect(unreachable?.textContent).toContain('Asis');
+      expect(unreachable?.textContent).not.toContain('Plannotator');
       expect(el.querySelector('[data-session-ask-actions]')).toBeNull();
       expect(el.querySelectorAll('[data-ai-message] button').length).toBe(0);
       act(() => root?.unmount());

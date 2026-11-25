@@ -54,6 +54,8 @@ describe('planAskDocumentContext', () => {
 
   test('a switch names the new path and the earlier ones, never the text', () => {
     const notes = askAlong([file('/w/alpha.md', 'ALPHA SECRET TEXT'), file('/w/beta.md', 'BETA SECRET TEXT')]);
+    expect(notes[1]).toStartWith('[Asis] ');
+    expect(notes[1]).not.toContain('[Plannotator]');
     expect(notes[1]).toContain('/w/beta.md');
     expect(notes[1]).toContain('read the file');
     expect(notes[1]).toContain('Viewed earlier in this chat, most recent first: /w/alpha.md.');

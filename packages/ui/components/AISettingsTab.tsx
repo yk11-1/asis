@@ -78,7 +78,7 @@ export const AISettingsTab: React.FC<AISettingsTabProps> = ({
         <div>
           <div className="text-sm font-medium">AI Provider</div>
           <div className="text-xs text-muted-foreground">
-            Ask AI is answered by the agent session that opened Plannotator.
+            Ask AI is answered by the agent session that opened Asis.
           </div>
         </div>
         <div
@@ -91,7 +91,7 @@ export const AISettingsTab: React.FC<AISettingsTabProps> = ({
           <div className="text-sm font-medium">{meta.label}</div>
         </div>
         <div className="text-[10px] text-muted-foreground/70">
-          Your provider choice applies when Plannotator is opened without an attached session.
+          Your provider choice applies when Asis is opened without an attached session.
         </div>
       </>
     );
@@ -176,7 +176,7 @@ export const AISettingsTab: React.FC<AISettingsTabProps> = ({
       </div>
 
       <div className="text-[10px] text-muted-foreground/70">
-        Providers are detected from installed CLI tools. No API keys are managed by Plannotator — you must be authenticated with each CLI independently.{' '}
+        Providers are detected from installed CLI tools. No API keys are managed by Asis — you must be authenticated with each CLI independently.{' '}
         <a href="https://plannotator.ai/docs/guides/ai-features/" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Learn more</a>
       </div>
     </>

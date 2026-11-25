@@ -205,7 +205,7 @@ export function planAskDocumentContext(
   }
 
   const earlier = [latch.current, ...latch.history].filter((e): e is AskDocument => !!e);
-  const lines = [`[Plannotator] ${currentLine(doc, earlier, options.sessionBridge)}`];
+  const lines = [`[Asis] ${currentLine(doc, earlier, options.sessionBridge)}`];
   if (history.length > 0) {
     // Distinct names only: two texts of one agent message read the same.
     const names = [...new Set(history.map(h => nameOf(h, options.sessionBridge)))];

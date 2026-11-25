@@ -21,7 +21,7 @@ export function newChatLabels(sessionBridge: boolean): { label: string; title: s
   return sessionBridge
     ? {
         label: 'Clear chat',
-        title: 'Clear this panel. The session that opened Plannotator still remembers earlier questions.',
+        title: 'Clear this panel. The session that opened Asis still remembers earlier questions.',
       }
     : {
         label: 'New chat',
