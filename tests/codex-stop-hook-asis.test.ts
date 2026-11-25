@@ -3,14 +3,14 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { NO_BROWSER } from "./helpers/no-browser";
-import { removeStubbedHtml, stubHookDistHtml, type StubbedHtmlFile } from "./helpers/hook-dist-stub";
+import { removeStubbedHtml, stubHookDistHtml } from "./helpers/hook-dist-stub";
 import { closeServer, occupyConsecutivePorts } from "./helpers/ports";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const HOOK_ENTRYPOINT = join(REPO_ROOT, "apps/hook/server/index.ts");
 const ASIS_TEST_BIN = process.env.ASIS_TEST_BIN?.trim() || undefined;
 
-let stubbedHtml: StubbedHtmlFile[] = [];
+let stubbedHtml: string[] = [];
 
 beforeAll(() => {
   if (!ASIS_TEST_BIN) {
@@ -45,6 +45,7 @@ function buildSandboxEnv(
     XDG_DATA_HOME: join(homeDir, ".local", "share"),
     ASIS_DATA_DIR: dataDir,
     PLANNOTATOR_DATA_DIR: dataDir,
+    ASIS_REMOTE: "0",
     ASIS_BROWSER: NO_BROWSER,
     PLANNOTATOR_BROWSER: NO_BROWSER,
     PLANNOTATOR_RELAY_URL: "http://127.0.0.1:9",
