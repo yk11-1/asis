@@ -106,6 +106,11 @@ html[data-review="closed"] .asis-shell {
   --review-lane: 0px;
 }
 
+.asis-shell.is-review-docked {
+  --review-lane: 0px;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+}
+
 .asis-shell.is-wide-mode {
   --rail-width: 0px;
   --review-lane: 0px;
@@ -1313,14 +1318,59 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 }
 
 /* ==========================================================================
-   Vista 2: Timeline vertical acoplada al scroll junto al Viewer
+   Vista 2: Columna sticky izquierda (Revisión + Timeline) junto al Viewer
    ========================================================================== */
+.asis-plan-area-with-timeline {
+  padding: 14px 20px 32px 14px;
+}
+
+@media (min-width: 1280px) {
+  .asis-plan-area-with-timeline {
+    padding: 14px 28px 32px 14px;
+  }
+}
+
 .asis-plan-with-timeline {
   display: flex;
   align-items: flex-start;
-  justify-content: center;
-  gap: 20px;
+  justify-content: flex-start;
+  gap: 24px;
   width: 100%;
+}
+
+.asis-plan-with-timeline > :not(.asis-plan-left-stack) {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-inline: auto;
+}
+
+.asis-plan-left-stack {
+  position: sticky;
+  top: 14px;
+  width: 204px;
+  flex: 0 0 204px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
+  z-index: 55;
+  overflow: visible;
+}
+
+.asis-review-docked {
+  width: 100%;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.asis-plan-left-stack .review-bar.is-docked {
+  position: static;
+  top: auto;
+  margin: 0;
+  width: 100%;
+  max-height: calc(100vh - 120px);
+  max-height: calc(100dvh - 120px);
 }
 
 .asis-plan-timeline.v-metro {
@@ -1329,6 +1379,17 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   width: 204px;
   flex: 0 0 204px;
   padding: 10px 6px;
+}
+
+.asis-plan-left-stack .asis-plan-timeline.v-metro {
+  position: static;
+  top: auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 204px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .asis-plan-timeline .vm-head {
@@ -1949,6 +2010,9 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   .asis-plan-timeline.v-metro {
     display: none;
   }
+  .asis-plan-left-stack:not(:has(.review-bar)) {
+    display: none;
+  }
 }
 
 @container (width < 640px) {
@@ -1997,6 +2061,8 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 @media print {
   .asis-sidebar,
   .asis-review-lane,
+  .asis-review-docked,
+  .asis-plan-left-stack,
   .asis-plan-timeline {
     display: none !important;
   }

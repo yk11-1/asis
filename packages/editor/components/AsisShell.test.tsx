@@ -884,4 +884,98 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       globalThis.clearInterval = originalClearInterval;
     }
   });
+
+  test('R1 & R2: docks AsisReviewCard above AsisPlanTimeline in Plan view without right lane duplication, preserves 204px timeline, supports close/reopen, and keeps Tree & Wide/Focus fallbacks', async () => {
+    await mountApp({ mode: 'annotate', gate: true });
+
+    // Shell marks review as docked left and removes right-lane duplication
+    const shell = document.querySelector('.asis-shell');
+    expect(shell?.classList.contains('is-review-docked')).toBe(true);
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
+    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
+
+    // Plan container uses tight left-padding layout anchored to the 56px rail
+    expect(document.querySelector('.asis-plan-area-with-timeline')).not.toBeNull();
+
+    // Left stack places AsisReviewCard directly above AsisPlanTimeline
+    const leftStack = document.querySelector('.asis-plan-left-stack');
+    expect(leftStack).not.toBeNull();
+    const dockedReview = leftStack!.querySelector('.asis-review-docked[data-review-placement="docked-left"]');
+    const timeline = leftStack!.querySelector('.asis-plan-timeline.v-metro');
+    expect(dockedReview).not.toBeNull();
+    expect(timeline).not.toBeNull();
+    expect(leftStack!.children[0]).toBe(dockedReview);
+    expect(leftStack!.children[1]).toBe(timeline);
+    expect(dockedReview!.querySelector('#review-bar.is-docked')).not.toBeNull();
+
+    // Timeline SVG scale/geometry remains untouched (viewBox width 202 matching 204px rail)
+    const svgViewBox = timeline!.querySelector('svg.v-metro-svg')?.getAttribute('viewBox') ?? '';
+    expect(svgViewBox.startsWith('0 0 202 ')).toBe(true);
+
+    // CSS preserves 204px timeline width and left-aligned stack geometry
+    const shellCss = await Bun.file(new URL('../styles/asis-shell.css', import.meta.url)).text();
+    expect(shellCss).toContain('.asis-plan-left-stack {\n  position: sticky;\n  top: 14px;\n  width: 204px;');
+    expect(shellCss).toContain('.asis-plan-left-stack .asis-plan-timeline.v-metro {\n  position: static;\n  top: auto;\n  flex: 0 1 auto;\n  min-height: 0;\n  width: 204px;');
+    expect(shellCss).toContain('.asis-shell.is-review-docked {\n  --review-lane: 0px;\n  grid-template-columns: var(--rail-width) minmax(0, 1fr);');
+
+    // All disclosures remain functional while docked above Timeline
+    await click(document.querySelector('#review-approval-toggle'));
+    await settle();
+    expect(document.querySelector('#review-approval')).not.toBeNull();
+
+    await click(document.querySelector('#review-comments-toggle'));
+    await settle();
+    expect(document.querySelector('#review-comments')).not.toBeNull();
+
+    await click(document.querySelector('#review-options-toggle'));
+    await settle();
+    expect(document.querySelector('#review-options')).not.toBeNull();
+
+    // Close (×) removes docked card while keeping Timeline intact, and rail #review-open reopens it above Timeline
+    await click(document.querySelector('#review-close'));
+    await settle();
+    expect(document.querySelector('#review-bar')).toBeNull();
+    expect(document.querySelector('.asis-plan-left-stack .asis-plan-timeline.v-metro')).not.toBeNull();
+    const reopenBtn = document.querySelector('#review-open');
+    expect(reopenBtn).not.toBeNull();
+
+    await click(reopenBtn);
+    await settle();
+    expect(document.querySelector('.asis-plan-left-stack .asis-review-docked #review-bar.is-docked')).not.toBeNull();
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
+
+    // Fallback 1: Context Tree renders AsisReviewCard in right .asis-review-lane
+    await click(document.querySelector('#back-to-tree'));
+    await settle();
+    expect(document.querySelector('#view-tree')).not.toBeNull();
+    expect(document.querySelector('.asis-shell.is-review-docked')).toBeNull();
+    expect(document.querySelector('.asis-review-lane[data-review-placement="lane"] #review-bar')).not.toBeNull();
+    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
+
+    // Return to Plan -> docks back above Timeline
+    await click(document.querySelector('[data-rail-open="card-plan"]'));
+    await settle();
+    await click(document.querySelector('[data-switch-view="plan"]'));
+    await settle();
+    expect(document.querySelector('.asis-shell.is-review-docked')).not.toBeNull();
+    expect(document.querySelector('.asis-plan-left-stack #review-bar.is-docked')).not.toBeNull();
+
+    // Fallback 2: Focus / Wide mode renders AsisReviewCard in .asis-review-lane (fixed top-right)
+    await click(document.querySelector('#review-options-toggle'));
+    await settle();
+    const focusBtn = [...document.querySelectorAll('#review-options button')].find((b) => b.textContent?.trim() === 'Foco');
+    await click(focusBtn);
+    await settle();
+    expect(document.querySelector('.asis-shell.is-wide-mode')).not.toBeNull();
+    expect(document.querySelector('.asis-shell.is-review-docked')).toBeNull();
+    expect(document.querySelector('.asis-review-lane[data-review-placement="lane"] #review-bar')).not.toBeNull();
+    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
+
+    // Exit Focus -> returns cleanly to docked above Timeline
+    await click(document.querySelector('#review-exit-wide'));
+    await settle();
+    expect(document.querySelector('.asis-shell.is-wide-mode')).toBeNull();
+    expect(document.querySelector('.asis-shell.is-review-docked')).not.toBeNull();
+    expect(document.querySelector('.asis-plan-left-stack #review-bar.is-docked')).not.toBeNull();
+  });
 });

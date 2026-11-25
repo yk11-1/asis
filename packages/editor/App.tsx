@@ -1001,6 +1001,7 @@ const App: React.FC = () => {
     agentToolAnnouncementPendingThisLoad,
   );
   const isMobile = useIsMobile();
+  const isNarrowReviewViewport = useIsMobile(900);
   const isBelowAgentTerminalBreakpoint = useIsMobile(AGENT_TERMINAL_LG_BREAKPOINT);
   const isCompactTouchLayout = useCompactTouchLayout();
   const usesDocumentScroll = isCompactTouchLayout;
@@ -7698,6 +7699,8 @@ const App: React.FC = () => {
     !isCompactTouchLayout &&
     tocHeadings(blocks).length >= 2;
 
+  const isReviewDockedLeft = showPlanTimeline && !isNarrowReviewViewport;
+
   // Region cards (#2100) show a crop of their image, loaded the way the
   // document loads it.
   const regionImageBaseDir = linkedDocHook.isActive ? activeDocBaseDir : imageBaseDir;
@@ -7787,6 +7790,82 @@ const App: React.FC = () => {
       })}
       askSessionSetupHint={isAgentTerminalReady ? null : askSessionSetupHint(origin, aiProviders)}
       onNewChat={isAgentTerminalReady ? undefined : startNewAIChat}
+    />
+  );
+
+  const renderAsisReviewCard = (placement: 'lane' | 'docked-left') => (
+    <AsisReviewCard
+      placement={placement}
+      isOpen={isReviewCardOpen}
+      onClose={() => handleReviewCardOpenChange(false)}
+      onReopen={() => handleReviewCardOpenChange(true)}
+      activeView={asisView}
+      shortScopeTitle={annotateMode ? (headerDocumentName?.name || compactDocumentTitle) : null}
+      versionInfo={activeDiffVersionInfo}
+      isApiMode={isApiMode}
+      isSharedSession={isSharedSession}
+      annotateMode={annotateMode}
+      archiveMode={archive.archiveMode}
+      goalSetupMode={goalSetupMode}
+      documentReadOnly={documentReadOnly}
+      isSubmitting={isSubmitting}
+      isExiting={isExiting}
+      submitted={submitted}
+      planDecision={annotateMode ? undefined : planDecision}
+      annotateDecision={annotateMode ? annotateDecision : undefined}
+      hasFeedbackToSend={hasFeedbackToSend}
+      onOpenDecisionComposer={(id) => setCompactDecisionComposer(id)}
+      onOpenDecisionConfirm={(id) => setCompactDecisionConfirm(id)}
+      onAnnotateExit={handleHeaderAnnotateExit}
+      onSendWithComment={handleSendWithComment}
+      goalSetupCanSubmit={goalSetupAction.canSubmit}
+      goalSetupIsSubmitting={goalSetupAction.isSubmitting}
+      goalSetupSubmitLabel={goalSetupAction.submitLabel}
+      onGoalSetupSubmit={handleGoalSetupSubmit}
+      onGoalSetupExit={handleGoalSetupExit}
+      onArchiveDone={archive.done}
+      onArchiveCopy={archive.copy}
+      callbackConfig={callbackConfig}
+      callbackShareUrlReady={callbackShareUrlReady}
+      onCallbackApprove={handleCallbackApprove}
+      onCallbackFeedback={handleCallbackFeedback}
+      annotations={allAnnotations}
+      annotationCount={feedbackAnnotationCount}
+      selectedTreeNode={selectedTreeNode}
+      isAnnotationPanelOpen={isRightPanelVisible && rightSidebarTab === 'annotations'}
+      onToggleAnnotationPanel={handleAnnotationPanelToggle}
+      onSelectAnnotation={handleSelectAnnotation}
+      onAddQuickComment={handleAddQuickComment}
+      openCommentsRequest={reviewCommentsRequest}
+      onOpenSkills={() => {
+        setWorkspaceActiveCard('skills');
+        handleWorkspacePanelOpenChange(true);
+      }}
+      canShowDiff={planDiff.hasPreviousVersion || (!liveApp && !!htmlDiffHtml)}
+      isPlanDiffActive={isPlanDiffActive}
+      onTogglePlanDiff={() => setIsPlanDiffActive((prev) => !prev)}
+      inputMethod={effectiveInputMethod}
+      onInputMethodChange={handleInputMethodChange}
+      isHtmlSurface={isHtmlSurface}
+      htmlAnnotateArmed={htmlAnnotateArmed}
+      onToggleHtmlAnnotate={isHtmlSurface && !documentReadOnly ? handleHtmlAnnotateToggle : undefined}
+      canRefreshHtml={htmlRefresh.canRefresh}
+      isRefreshingHtml={htmlRefresh.isRefreshing}
+      onRefreshHtml={() => { void htmlRefresh.refresh(); }}
+      htmlLinkedDocBackTarget={htmlLinkedDocBackTarget}
+      onHtmlLinkedDocBack={htmlLinkedDocBackTarget ? handleLinkedDocBack : undefined}
+      canEditMarkdown={canEditMarkdown}
+      isEditingMarkdown={isEditingMarkdown}
+      onEditToggle={handleEditExitClick}
+      canUseWideMode={canUseWideMode}
+      wideModeType={wideModeType}
+      onToggleViewMode={toggleViewMode}
+      onExitWideMode={exitWideMode}
+      onCopyDocument={handleCopyDocument}
+      onOpenExport={handleOpenExport}
+      agentInstructionsEnabled={isApiMode && !archive.archiveMode && !goalSetupMode}
+      onCopyAgentInstructions={handleHeaderCopyAgentInstructions}
+      onOpenSettings={handleOpenSettings}
     />
   );
 
@@ -7962,10 +8041,10 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Main 3-Column Asis Shell: Rail (56px) + Center Canvas + Compact Floating Review Card */}
+        {/* Main Asis Shell: Rail (56px) + Center Canvas + Compact Floating Review Card (or docked above Timeline) */}
         <div
           data-print-region="content"
-          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
+          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${isReviewDockedLeft ? ' is-review-docked' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
         >
           {/* Tater sprites — inside content wrapper so z-0 stacking context applies */}
           {taterMode && <TaterSpriteRunning />}
@@ -8069,7 +8148,7 @@ const App: React.FC = () => {
               cancelText="Dismiss"
               showCancel
             />
-            <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
+            <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanTimeline ? 'asis-plan-area-with-timeline min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
               {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
               {goalSetupBundle && (
                 <div className="w-full flex justify-center">
@@ -8265,13 +8344,16 @@ const App: React.FC = () => {
                 ) : (
                   <div className={showPlanTimeline ? 'asis-plan-with-timeline' : 'w-full flex justify-center'}>
                     {showPlanTimeline && (
-                      <AsisPlanTimeline
-                        blocks={blocks}
-                        annotations={allAnnotations}
-                        activeSection={activeSection}
-                        onNavigate={handleTocNavigate}
-                        onOpenTree={() => setAsisView('tree')}
-                      />
+                      <div className="asis-plan-left-stack" data-print-hide>
+                        {isReviewDockedLeft && renderAsisReviewCard('docked-left')}
+                        <AsisPlanTimeline
+                          blocks={blocks}
+                          annotations={allAnnotations}
+                          activeSection={activeSection}
+                          onNavigate={handleTocNavigate}
+                          onOpenTree={() => setAsisView('tree')}
+                        />
+                      </div>
                     )}
                     <Viewer
                     key={viewerContentKey}
@@ -8423,79 +8505,8 @@ const App: React.FC = () => {
           </div>
           </div>
 
-          {/* Column 3: Compact Floating Review Card (always reachable even in Wide/Focus) */}
-          <AsisReviewCard
-            isOpen={isReviewCardOpen}
-            onClose={() => handleReviewCardOpenChange(false)}
-            onReopen={() => handleReviewCardOpenChange(true)}
-            activeView={asisView}
-            shortScopeTitle={annotateMode ? (headerDocumentName?.name || compactDocumentTitle) : null}
-            versionInfo={activeDiffVersionInfo}
-            isApiMode={isApiMode}
-            isSharedSession={isSharedSession}
-            annotateMode={annotateMode}
-            archiveMode={archive.archiveMode}
-            goalSetupMode={goalSetupMode}
-            documentReadOnly={documentReadOnly}
-            isSubmitting={isSubmitting}
-            isExiting={isExiting}
-            submitted={submitted}
-            planDecision={annotateMode ? undefined : planDecision}
-            annotateDecision={annotateMode ? annotateDecision : undefined}
-            hasFeedbackToSend={hasFeedbackToSend}
-            onOpenDecisionComposer={(id) => setCompactDecisionComposer(id)}
-            onOpenDecisionConfirm={(id) => setCompactDecisionConfirm(id)}
-            onAnnotateExit={handleHeaderAnnotateExit}
-            onSendWithComment={handleSendWithComment}
-            goalSetupCanSubmit={goalSetupAction.canSubmit}
-            goalSetupIsSubmitting={goalSetupAction.isSubmitting}
-            goalSetupSubmitLabel={goalSetupAction.submitLabel}
-            onGoalSetupSubmit={handleGoalSetupSubmit}
-            onGoalSetupExit={handleGoalSetupExit}
-            onArchiveDone={archive.done}
-            onArchiveCopy={archive.copy}
-            callbackConfig={callbackConfig}
-            callbackShareUrlReady={callbackShareUrlReady}
-            onCallbackApprove={handleCallbackApprove}
-            onCallbackFeedback={handleCallbackFeedback}
-            annotations={allAnnotations}
-            annotationCount={feedbackAnnotationCount}
-            selectedTreeNode={selectedTreeNode}
-            isAnnotationPanelOpen={isRightPanelVisible && rightSidebarTab === 'annotations'}
-            onToggleAnnotationPanel={handleAnnotationPanelToggle}
-            onSelectAnnotation={handleSelectAnnotation}
-            onAddQuickComment={handleAddQuickComment}
-            openCommentsRequest={reviewCommentsRequest}
-            onOpenSkills={() => {
-              setWorkspaceActiveCard('skills');
-              handleWorkspacePanelOpenChange(true);
-            }}
-            canShowDiff={planDiff.hasPreviousVersion || (!liveApp && !!htmlDiffHtml)}
-            isPlanDiffActive={isPlanDiffActive}
-            onTogglePlanDiff={() => setIsPlanDiffActive((prev) => !prev)}
-            inputMethod={effectiveInputMethod}
-            onInputMethodChange={handleInputMethodChange}
-            isHtmlSurface={isHtmlSurface}
-            htmlAnnotateArmed={htmlAnnotateArmed}
-            onToggleHtmlAnnotate={isHtmlSurface && !documentReadOnly ? handleHtmlAnnotateToggle : undefined}
-            canRefreshHtml={htmlRefresh.canRefresh}
-            isRefreshingHtml={htmlRefresh.isRefreshing}
-            onRefreshHtml={() => { void htmlRefresh.refresh(); }}
-            htmlLinkedDocBackTarget={htmlLinkedDocBackTarget}
-            onHtmlLinkedDocBack={htmlLinkedDocBackTarget ? handleLinkedDocBack : undefined}
-            canEditMarkdown={canEditMarkdown}
-            isEditingMarkdown={isEditingMarkdown}
-            onEditToggle={handleEditExitClick}
-            canUseWideMode={canUseWideMode}
-            wideModeType={wideModeType}
-            onToggleViewMode={toggleViewMode}
-            onExitWideMode={exitWideMode}
-            onCopyDocument={handleCopyDocument}
-            onOpenExport={handleOpenExport}
-            agentInstructionsEnabled={isApiMode && !archive.archiveMode && !goalSetupMode}
-            onCopyAgentInstructions={handleHeaderCopyAgentInstructions}
-            onOpenSettings={handleOpenSettings}
-          />
+          {/* Column 3: Compact Floating Review Card (fallback when not docked above Timeline) */}
+          {!isReviewDockedLeft && renderAsisReviewCard('lane')}
         </div>
         </ScrollViewportProvider>
 

@@ -16,6 +16,8 @@ export interface AsisDecisionBinding {
 }
 
 export interface AsisReviewCardProps {
+  /** 'lane' renders in right Column 3 (.asis-review-lane); 'docked-left' stacks above AsisPlanTimeline in the sticky left column. */
+  placement?: 'lane' | 'docked-left';
   isOpen: boolean;
   onClose: () => void;
   onReopen?: () => void;
@@ -100,6 +102,7 @@ export interface AsisReviewCardProps {
 type ReviewDisclosure = 'approval' | 'comments' | 'options' | null;
 
 export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
+  placement = 'lane',
   isOpen,
   onClose,
   onReopen,
@@ -408,10 +411,12 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
 
   const recentComments = annotations.slice(-4).reverse();
 
+  const isDockedLeft = placement === 'docked-left';
+
   if (!isOpen) {
-    if (wideModeType === null) return null;
+    if (isDockedLeft || wideModeType === null) return null;
     return (
-      <div className="asis-review-lane is-wide-pill-lane" data-print-hide>
+      <div className="asis-review-lane is-wide-pill-lane" data-review-placement="lane" data-print-hide>
         <div className="asis-wide-pill" id="review-wide-pill" role="region" aria-label="Controles de foco">
           <button
             type="button"
@@ -450,10 +455,14 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   }
 
   return (
-    <div className="asis-review-lane" data-print-hide>
+    <div
+      className={isDockedLeft ? 'asis-review-docked' : 'asis-review-lane'}
+      data-review-placement={placement}
+      data-print-hide
+    >
       <aside
         ref={cardRef}
-        className="review-bar"
+        className={`review-bar${isDockedLeft ? ' is-docked' : ''}`}
         id="review-bar"
         aria-label="Revisión contextual"
       >
