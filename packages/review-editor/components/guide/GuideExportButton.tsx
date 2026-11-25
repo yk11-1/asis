@@ -118,7 +118,7 @@ export const GuideExportButton: React.FC<GuideExportButtonProps> = ({ jobId }) =
         href={`/api/guide/${encoded}/export`}
         download={info.filename}
         className={HEADER_CONTROL_CLASS}
-        title="Download this guide as one portable HTML file — opens anywhere, no Plannotator needed"
+        title="Download this guide as one portable HTML file — opens anywhere, no Asis needed"
         data-testid="guide-export"
       >
         <Download size={13} />

@@ -249,7 +249,7 @@ export const GuideShareDialog: React.FC<GuideShareDialogProps> = ({
                 link later.{' '}
                 {created.recorded ? (
                   <>
-                    Use Remove link here while this Plannotator remembers it, or{' '}
+                    Use Remove link here while this Asis instance remembers it, or{' '}
                     <code className="font-mono text-[11px]">plannotator guide unshare {created.id} --token …</code> anywhere.
                   </>
                 ) : (
@@ -273,7 +273,7 @@ export const GuideShareDialog: React.FC<GuideShareDialogProps> = ({
             <div className="flex flex-col gap-4">
               <DialogDescription>
                 This uploads the guide and the diff it describes ({formatShareBytes(bytes)}) to {host}. Anyone
-                with the link can open it, without Plannotator.
+                with the link can open it, without Asis.
               </DialogDescription>
               <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/25 p-3">
                 <Lock size={14} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
