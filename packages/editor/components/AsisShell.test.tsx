@@ -533,7 +533,7 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await settle();
     expect(document.querySelector('[data-node-kind="past-capsule"]')).not.toBeNull();
 
-    // Zoom controls in topbar
+    // Zoom controls in topbar (kept as backup)
     const initialZoom = document.querySelector('#graph-zoom')?.textContent;
     await click(document.querySelector('#graph-zoom-in'));
     await settle();
@@ -542,6 +542,55 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await settle();
     await click(document.querySelector('#graph-fit'));
     await settle();
+
+    // Plain mouse wheel zooms canvas without Ctrl, and respects Ctrl+wheel (Brave native zoom)
+    const viewport = document.querySelector<HTMLElement>('#graph-viewport')!;
+    const zoomBeforeWheel = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
+    const wheelInEvent = new WheelEvent('wheel', {
+      deltaY: -100,
+      clientX: 300,
+      clientY: 220,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      viewport.dispatchEvent(wheelInEvent);
+    });
+    await settle();
+    expect(wheelInEvent.defaultPrevented).toBe(true);
+    const zoomAfterIn = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
+    expect(zoomAfterIn).toBeGreaterThan(zoomBeforeWheel);
+
+    const wheelOutEvent = new WheelEvent('wheel', {
+      deltaY: 100,
+      clientX: 300,
+      clientY: 220,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      viewport.dispatchEvent(wheelOutEvent);
+    });
+    await settle();
+    expect(wheelOutEvent.defaultPrevented).toBe(true);
+    const zoomAfterOut = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
+    expect(zoomAfterOut).toBe(zoomBeforeWheel);
+
+    // Ctrl+wheel must NOT be hijacked (leaves Brave browser zoom intact)
+    const ctrlWheelEvent = new WheelEvent('wheel', {
+      deltaY: -100,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    // happy-dom's WheelEvent constructor omits MouseEventInit.ctrlKey; define explicitly for the shim
+    Object.defineProperty(ctrlWheelEvent, 'ctrlKey', { value: true });
+    await act(async () => {
+      viewport.dispatchEvent(ctrlWheelEvent);
+    });
+    await settle();
+    expect(ctrlWheelEvent.defaultPrevented).toBe(false);
+    expect(Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10)).toBe(zoomAfterOut);
 
     // Click concept node -> illuminates root-to-node path and opens Study Drawer with 4 Evidence blocks
     expect(document.querySelector('#tree-study-drawer')).toBeNull();
@@ -554,6 +603,21 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('#tree-drawer-why')?.textContent).toContain('En validación canaria');
     expect(document.querySelector('[data-node="tree-root"]')?.classList.contains('is-on-path')).toBe(true);
     expect(document.querySelector('[data-node="arbol-v2"]')?.classList.contains('is-on-path')).toBe(true);
+
+    // Wheel inside Study Drawer must scroll the drawer, NOT zoom the canvas
+    const drawer = document.querySelector<HTMLElement>('#tree-study-drawer')!;
+    const zoomBeforeDrawerWheel = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
+    const drawerWheelEvent = new WheelEvent('wheel', {
+      deltaY: -100,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      drawer.dispatchEvent(drawerWheelEvent);
+    });
+    await settle();
+    expect(drawerWheelEvent.defaultPrevented).toBe(false);
+    expect(Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10)).toBe(zoomBeforeDrawerWheel);
 
     // Escape closes Study Drawer
     await act(async () => {
