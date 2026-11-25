@@ -183,7 +183,12 @@ export function refuseRealDataDir(dir: string | undefined, what: string): string
  * so a test that pointed the env somewhere real fails instead of reaching it.
  */
 export function assertSandboxedDataDir(what = "Plannotator test"): string {
-  return refuseRealDataDir(process.env.PLANNOTATOR_DATA_DIR, what);
+  const asisDir = process.env.ASIS_DATA_DIR?.trim();
+  const planDir = refuseRealDataDir(process.env.PLANNOTATOR_DATA_DIR, what);
+  if (asisDir) {
+    return refuseRealDataDir(asisDir, what);
+  }
+  return planDir;
 }
 
 /**

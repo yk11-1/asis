@@ -18,6 +18,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isScratchDataDir, refuseRealDataDir, TEST_SANDBOX_ENV } from "../helpers/real-data-dir";
 
+const asisCurrent = process.env.ASIS_DATA_DIR?.trim();
+if (process.env.ASIS_DATA_DIR !== undefined && (!asisCurrent || !isScratchDataDir(asisCurrent))) {
+  if (asisCurrent) {
+    process.stderr.write(`tests/setup/sandbox-data-dir.ts: ASIS_DATA_DIR=${asisCurrent} is not a scratch folder; clearing it so the test sandbox is used instead.\n`);
+  }
+  delete process.env.ASIS_DATA_DIR;
+}
+
 const current = process.env.PLANNOTATOR_DATA_DIR?.trim();
 if (!current || !isScratchDataDir(current)) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-test-")));
@@ -31,5 +39,8 @@ if (!current || !isScratchDataDir(current)) {
       // Best effort: it is a temp folder.
     }
   });
+}
+if (process.env.ASIS_DATA_DIR?.trim()) {
+  refuseRealDataDir(process.env.ASIS_DATA_DIR, "tests/setup/sandbox-data-dir.ts");
 }
 refuseRealDataDir(process.env.PLANNOTATOR_DATA_DIR, "tests/setup/sandbox-data-dir.ts");

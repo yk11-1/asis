@@ -11,6 +11,20 @@ import { isScratchDataDir } from "../helpers/real-data-dir";
  * different directory can set and restore the env var inside their bodies.
  */
 const testDataDir = mkdtempSync(join(tmpdir(), "plannotator-test-"));
+// Clear ASIS_* overrides that take precedence over PLANNOTATOR_* in production
+// code (getEnvDataDir, resolveBrowserIntent, getAsisEnv, resolveSpacesUrl) so a
+// contributor's shell export never escapes the test sandbox. Delete instead of
+// setting them so tests that mutate PLANNOTATOR_* inside their bodies are not
+// shadowed by a sticky ASIS_* value.
+delete process.env.ASIS_DATA_DIR;
+delete process.env.ASIS_STATE_DIR;
+delete process.env.ASIS_ALLOW_UPSTREAM_SHARE;
+delete process.env.ASIS_ALLOW_UPSTREAM_ICONS;
+delete process.env.ASIS_ALLOW_UPSTREAM_RELAY;
+delete process.env.ASIS_ALLOW_JINA;
+delete process.env.ASIS_SHARE_URL;
+delete process.env.ASIS_PASTE_URL;
+delete process.env.ASIS_GUIDE_SHARE_URL;
 process.env.PLANNOTATOR_DATA_DIR = testDataDir;
 // Marks the sandbox for tests/helpers/real-data-dir.ts (the scratch check the
 // Inbox helpers and tests/setup/sandbox-data-dir.ts apply).
@@ -46,11 +60,13 @@ afterAll(() => {
 
 // Keep the archive off by default, even when enabled in the contributor's shell.
 // Archive tests opt back in inside their bodies and restore it in afterEach.
+delete process.env.ASIS_FEEDBACK_HISTORY;
 process.env.PLANNOTATOR_FEEDBACK_HISTORY = "0";
 
 // The agent tool switch decides whether the plannotator tool is registered at
 // all; a contributor who set it in their shell must not change what the tests
 // see (host defaults apply). Tests that need it on set it in their bodies.
+delete process.env.ASIS_AGENT_TOOL;
 delete process.env.PLANNOTATOR_AGENT_TOOL;
 
 // The Inbox makes a relay mailbox at a phone's first pairing (packages/server/
@@ -62,13 +78,16 @@ process.env.PLANNOTATOR_RELAY_URL = "http://127.0.0.1:9";
 // "Share this space" sends a plan to a Spaces host (packages/shared/spaces/). Tests never reach one: a closed
 // loopback port refuses at once. A test of the share hands its client a stand-in (tests/helpers/fake-spaces.ts).
 // tests/spaces-host-pin.test.ts guards this.
+delete process.env.ASIS_SPACES_URL;
 process.env.PLANNOTATOR_SPACES_URL = "http://127.0.0.1:9";
 
 // The Inbox publishes itself over the tailnet when this is on: a contributor
 // who set it in their shell must not make every Inbox test run the real
 // `tailscale` CLI. Tests that need it inject a scripted runner.
+delete process.env.ASIS_INBOX_TAILSCALE;
 delete process.env.PLANNOTATOR_INBOX_TAILSCALE;
 // The same for sessions: every spawned review/annotate would run `tailscale serve`.
+delete process.env.ASIS_TAILSCALE;
 delete process.env.PLANNOTATOR_TAILSCALE;
 
 // `plannotator inbox` connects the agents it finds on PATH (packages/server/
@@ -112,4 +131,5 @@ process.env.PLANNOTATOR_RELEASE_DOWNLOAD_URL = "http://127.0.0.1:9/download";
 // Overrides a contributor's own value too (a VS Code terminal sets one that
 // routes every session into an editor tab). Tests of the browser launch set
 // and restore their own value inside their bodies.
+delete process.env.ASIS_BROWSER;
 process.env.PLANNOTATOR_BROWSER = NO_BROWSER;
