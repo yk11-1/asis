@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "project": {
+    "name": "Asis",
+    "repoDisplay": "yk11-1/asis",
+    "githubUrl": "https://github.com/yk11-1/asis",
+    "defaultBranch": "main"
+  },
+  "pillars": [
+    {
+      "id": "motor",
+      "label": "Motor de Plan",
+      "colorToken": "chart-1",
+      "summary": "Flujo de revisión real, compuerta gate, aprobación y envío de feedback sin auto-cierre."
+    },
+    {
+      "id": "ui",
+      "label": "UI & Foco",
+      "colorToken": "chart-2",
+      "summary": "Shell Papel Puro con rail de 56 px, Review Card acoplada al Timeline y barra unificada."
+    },
+    {
+      "id": "arbol",
+      "label": "Árbol de Contexto",
+      "colorToken": "chart-3",
+      "summary": "Mapa vivo abajo → arriba sin diagramación manual, escalable a 20+ fases."
+    },
+    {
+      "id": "metodo",
+      "label": "Método Evidencia",
+      "colorToken": "chart-4",
+      "summary": "Crónica versionada (.asis/tree.json + .asis/TREE.md) y 4 bloques verificables por concepto."
+    }
+  ],
+  "phases": [
+    {
+      "id": "sesion-1",
+      "order": 1,
+      "label": "Sesión 1 · Shell Papel Puro",
+      "status": "closed-main",
+      "date": "2026-11-24",
+      "branch": "main",
+      "commitSha": "361b1417d",
+      "summary": "Rail de 56 px, Review Card acoplada sobre Timeline de 204 px, Pinpoint activo por defecto y recarga v2 sin cerrar pestañas."
+    },
+    {
+      "id": "sesion-2",
+      "order": 2,
+      "label": "Sesión 2 · Árbol v2 & Crónica",
+      "status": "active",
+      "date": "2026-11-25",
+      "branch": "feat/asis-ui-fase-1",
+      "summary": "Árbol de Contexto abajo → arriba con cápsula histórica, barra única con Aprobar integrado, Study Drawer y espejo citable .asis/TREE.md.",
+      "whyNotInMain": "En desarrollo y validación canaria headless en worktree aislado (feat/asis-ui-fase-1) antes de revisión y merge."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "shell-papel-puro",
+      "title": "Shell Papel Puro y Timeline",
+      "subtitle": "Rail 56 px + Review Card acoplada sobre Timeline 204 px",
+      "pillarId": "ui",
+      "phaseId": "sesion-1",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "361b1417d",
+      "githubPath": "packages/editor/styles/asis-shell.css",
+      "evidence": {
+        "whatIs": "Interfaz Papel Puro sin header heredado, con Review Card acoplada al Timeline en Plan y modo foco minimalista.",
+        "whatIsNot": "No modifica el parser Markdown ni rompe los modos de ancho completo o lectura.",
+        "backing": "packages/editor/App.tsx · packages/editor/components/AsisReviewCard.tsx · packages/editor/styles/asis-shell.css",
+        "gapsAndGit": "Integrado y sellado en main @ 361b1417d.",
+        "verification": "DOM_TESTS=1 bun test packages/editor/components/AsisShell.test.tsx en verde."
+      }
+    },
+    {
+      "id": "motor-decision-topbar",
+      "title": "Aprobar y Feedback en Barra Única",
+      "subtitle": "placement=\"topbar\" con Comentarios, Skills, ··· y ✓ Aprobar ▾",
+      "pillarId": "motor",
+      "phaseId": "sesion-2",
+      "status": "active",
+      "branch": "feat/asis-ui-fase-1",
+      "whyNotInMain": "Pendiente de validación visual y merge desde feat/asis-ui-fase-1.",
+      "githubPath": "packages/editor/components/AsisReviewCard.tsx",
+      "evidence": {
+        "whatIs": "Variante horizontal placement=\"topbar\" de AsisReviewCard integrada en .graph-topbar, conectada a /api/approve, /api/deny y /api/feedback.",
+        "whatIsNot": "No altera el comportamiento de placement=\"lane\" ni \"docked-left\" en vista Plan.",
+        "backing": "packages/editor/components/AsisReviewCard.tsx · packages/editor/App.tsx",
+        "gapsAndGit": "En rama feat/asis-ui-fase-1 sin tocar endpoints del servidor de Fase 2.",
+        "verification": "Test DOM de aprobación/feedback desde vista Árbol + captura canaria 1440×900."
+      }
+    },
+    {
+      "id": "ui-lienzo-sin-herramientas",
+      "title": "Lienzo Limpio 100% Ancho",
+      "subtitle": "Cero botones abstractos, cero puertos manuales, cero carril derecho",
+      "pillarId": "ui",
+      "phaseId": "sesion-2",
+      "status": "active",
+      "branch": "feat/asis-ui-fase-1",
+      "whyNotInMain": "Pendiente de validación canaria headless y revisión de diff.",
+      "githubPath": "packages/editor/components/AsisContextTreeView.tsx",
+      "evidence": {
+        "whatIs": "Vista Árbol de ancho completo junto al rail de 56 px con una única barra superior (repo, ↗ GitHub, Foco|Todo, zoom y reviewSlot) y Study Drawer flotante.",
+        "whatIsNot": "No es un editor manual de diagramas (+ Nodo, Conectar, Eliminar, JSON o puertos data-port fueron eliminados).",
+        "backing": "packages/editor/components/AsisContextTreeView.tsx · packages/editor/styles/asis-shell.css",
+        "gapsAndGit": "En rama feat/asis-ui-fase-1; mantiene compatibilidad con Plan y Timeline.",
+        "verification": "Playwright headless confirma 0 botones abstractos, 0 carril derecho y 0 bloques bajo el lienzo."
+      }
+    },
+    {
+      "id": "arbol-bottom-up",
+      "title": "Motor Abajo → Arriba y Foco",
+      "subtitle": "Raíz main abajo, pasado plegado en cápsula y conceptos arriba",
+      "pillarId": "arbol",
+      "phaseId": "sesion-2",
+      "status": "active",
+      "branch": "feat/asis-ui-fase-1",
+      "whyNotInMain": "En rama feat/asis-ui-fase-1 hasta completar verificación integral.",
+      "githubPath": "packages/shared/asis-context-tree.ts",
+      "evidence": {
+        "whatIs": "Motor determinista computeBottomUpTreeLayout con y_root > y_past > y_active > y_concepts, curvas Bézier centro-arriba → centro-abajo y fallback compacto sin .asis/tree.json.",
+        "whatIsNot": "No permite solapamientos ni vuelca 24 cajas H1–H3 desordenadas.",
+        "backing": "packages/shared/asis-context-tree.ts · packages/shared/asis-context-tree.test.ts",
+        "gapsAndGit": "Escala a 20+ fases cerradas en <= 8 cajas visibles en modo Foco.",
+        "verification": "bun test packages/shared/asis-context-tree.test.ts con prueba de 20 fases y 0 colisiones."
+      }
+    },
+    {
+      "id": "metodo-cronica-github",
+      "title": "Crónica GitHub y Study Drawer",
+      "subtitle": ".asis/tree.json + .asis/TREE.md + 4 bloques de Evidencia al clic",
+      "pillarId": "metodo",
+      "phaseId": "sesion-2",
+      "status": "active",
+      "branch": "feat/asis-ui-fase-1",
+      "whyNotInMain": "Generado en feat/asis-ui-fase-1; listo para revisión antes de entrar a main.",
+      "prdPath": ".asis/TREE.md",
+      "githubPath": "scripts/generate-asis-tree-md.ts",
+      "evidence": {
+        "whatIs": "Contrato universal .asis/tree.json con generador < 1 s hacia .asis/TREE.md (flowchart BT + tabla cronológica + fichas) y Study Drawer al hacer clic en cualquier nodo.",
+        "whatIsNot": "No requiere backend nuevo: la UI lee .asis/tree.json vía GET /api/doc existente.",
+        "backing": ".asis/tree.json · .asis/TREE.md · scripts/generate-asis-tree-md.ts",
+        "gapsAndGit": "Alineado con Planificación Basada en Evidencia y aislado de Fase 2.",
+        "verification": "bun scripts/generate-asis-tree-md.ts --check en verde y Study Drawer probado con Escape/X."
+      }
+    }
+  ]
+}

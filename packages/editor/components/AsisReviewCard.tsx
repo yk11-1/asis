@@ -16,8 +16,8 @@ export interface AsisDecisionBinding {
 }
 
 export interface AsisReviewCardProps {
-  /** 'lane' renders in right Column 3 (.asis-review-lane); 'docked-left' stacks above AsisPlanTimeline in the sticky left column. */
-  placement?: 'lane' | 'docked-left';
+  /** 'lane' renders in right Column 3 (.asis-review-lane); 'docked-left' stacks above AsisPlanTimeline in the sticky left column; 'topbar' renders inline horizontally inside the Context Tree topbar. */
+  placement?: 'lane' | 'docked-left' | 'topbar';
   isOpen: boolean;
   onClose: () => void;
   onReopen?: () => void;
@@ -201,24 +201,37 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
     requestAnimationFrame(() => commentTextareaRef.current?.focus());
   }, [openCommentsRequest]);
 
-  // Collapse disclosures when card closes
+  // Collapse disclosures when card closes (except inline topbar placement which stays mounted)
   useEffect(() => {
-    if (!isOpen) setOpenDisclosure(null);
-  }, [isOpen]);
+    if (!isOpen && placement !== 'topbar') setOpenDisclosure(null);
+  }, [isOpen, placement]);
 
-  // Escape closes active disclosure inside the review card
+  // Escape (and outside click in topbar placement) closes active disclosure inside the review card
   useEffect(() => {
-    if (!isOpen || !openDisclosure) return;
+    if ((!isOpen && placement !== 'topbar') || !openDisclosure) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (cardRef.current?.contains(event.target as Node | null)) {
+      if (placement === 'topbar' || cardRef.current?.contains(event.target as Node | null)) {
         setOpenDisclosure(null);
         event.preventDefault();
       }
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (placement !== 'topbar') return;
+      if (cardRef.current?.contains(event.target as Node | null)) return;
+      setOpenDisclosure(null);
+    };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, openDisclosure]);
+    if (placement === 'topbar') {
+      document.addEventListener('pointerdown', onPointerDown);
+    }
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (placement === 'topbar') {
+        document.removeEventListener('pointerdown', onPointerDown);
+      }
+    };
+  }, [isOpen, openDisclosure, placement]);
 
   const busy = isSubmitting || isExiting || goalSetupIsSubmitting;
   const activeDecision = annotateMode ? annotateDecision : planDecision;
@@ -410,6 +423,402 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   };
 
   const recentComments = annotations.slice(-4).reverse();
+
+  if (placement === 'topbar') {
+    return (
+      <div
+        ref={cardRef as React.RefObject<HTMLDivElement>}
+        className="asis-review-topbar"
+        id="review-bar"
+        data-review-placement="topbar"
+        data-print-hide
+        role="region"
+        aria-label="Revisión contextual"
+      >
+        <span
+          className="sr-only"
+          id="review-status"
+          role="status"
+          data-state={statusInfo.state}
+        >
+          {statusInfo.text}
+        </span>
+
+        {/* Comentarios */}
+        {!goalSetupMode && (
+          <div className="review-topbar-slot">
+            <button
+              type="button"
+              className="review-topbar-btn"
+              id="review-comments-toggle"
+              aria-label={annotationCount ? `Comentarios (${annotationCount})` : 'Comentarios'}
+              title={annotationCount ? `Comentarios (${annotationCount})` : 'Comentarios'}
+              aria-controls="review-comments"
+              aria-expanded={openDisclosure === 'comments'}
+              onClick={() => handleToggleDisclosure('comments')}
+            >
+              <AsisIcon id="review-chat-icon" className="ui-icon review-btn-icon" />
+              <span>Comentarios</span>
+              {annotationCount > 0 && (
+                <span className="review-row-badge" id="review-comments-count">
+                  {annotationCount}
+                </span>
+              )}
+            </button>
+
+            {openDisclosure === 'comments' && (
+              <div className="review-disclosure review-topbar-popover" id="review-comments">
+                {!documentReadOnly && (
+                  <form id="review-comment-form" onSubmit={handleCommentSubmit}>
+                    <div className="review-anchor-row">
+                      <span className="review-comment-context" id="review-comment-context" title={anchorLabel}>
+                        {anchorLabel}
+                      </span>
+                      {activeView === 'tree' && selectedTreeNode && (
+                        <button
+                          type="button"
+                          className="review-link-btn"
+                          id="review-comment-general"
+                          onClick={() => setCommentGeneralOnly((v) => !v)}
+                        >
+                          {commentGeneralOnly ? 'Anclar' : 'General'}
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      ref={commentTextareaRef}
+                      id="review-comment"
+                      className="review-comment-textarea"
+                      aria-label="Comentario"
+                      aria-describedby="review-comment-context"
+                      placeholder={
+                        activeAnchorNode
+                          ? `Nota para ${activeAnchorNode.code.split(' · ')[0]}...`
+                          : 'Agregar comentario global...'
+                      }
+                      maxLength={1000}
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      required
+                    />
+                    <div className="review-comment-actions">
+                      <button
+                        type="submit"
+                        className="review-btn review-btn-compact"
+                        title="Guarda la nota en el borrador local"
+                      >
+                        Agregar nota
+                      </button>
+                      {!goalSetupMode && !archiveMode && !useCallbackMode && (annotationCount > 0 || commentText.trim().length > 0 || Boolean(hasFeedbackToSend)) && (
+                        <button
+                          type="button"
+                          className="review-btn review-btn-primary review-btn-compact review-btn-send-inline"
+                          id="review-comments-send"
+                          disabled={busy}
+                          onClick={handleSendFromComments}
+                        >
+                          <AsisIcon id="iconoir-send" className="ui-icon review-btn-icon" />
+                          <span>Enviar feedback</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="review-comment-hint">
+                      Agregar nota guarda en el borrador local; usa Enviar feedback para enviarlo.
+                    </p>
+                  </form>
+                )}
+
+                {documentReadOnly && !goalSetupMode && !archiveMode && !useCallbackMode && (annotationCount > 0 || Boolean(hasFeedbackToSend)) && (
+                  <button
+                    type="button"
+                    className="review-btn review-btn-primary review-btn-compact review-btn-send-inline"
+                    id="review-comments-send"
+                    disabled={busy}
+                    onClick={handleSendFromComments}
+                  >
+                    <AsisIcon id="iconoir-send" className="ui-icon review-btn-icon" />
+                    <span>Enviar feedback</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className={`review-sub-btn${isAnnotationPanelOpen ? ' is-active' : ''}`}
+                  id="review-open-annotation-panel"
+                  onClick={onToggleAnnotationPanel}
+                >
+                  {isAnnotationPanelOpen
+                    ? 'Ocultar panel completo'
+                    : `Panel de anotaciones${annotationCount > 0 ? ` (${annotationCount})` : ''}`}
+                </button>
+
+                {recentComments.length > 0 && (
+                  <ul className="review-comments-list" id="review-comments-list" aria-live="polite">
+                    {recentComments.map((ann) => (
+                      <li key={ann.id} className="review-comment-item">
+                        <button
+                          type="button"
+                          className="review-comment-tag"
+                          onClick={() => {
+                            onSelectAnnotation(ann.id);
+                            if (!isAnnotationPanelOpen) onToggleAnnotationPanel();
+                          }}
+                        >
+                          {ann.type === 'GLOBAL_COMMENT' ? 'Global' : ann.type === 'DELETION' ? 'Eliminar' : 'Nota'}
+                        </button>
+                        <p className="review-comment-text">
+                          {ann.text || ann.originalText || '(sin texto)'}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Skills */}
+        <button
+          type="button"
+          className="review-topbar-btn"
+          id="review-skills"
+          aria-label="Ver skills del plan"
+          title="Skills del plan"
+          onClick={onOpenSkills}
+        >
+          <AsisIcon id="iconoir-spark" className="ui-icon review-btn-icon" />
+          <span>Skills</span>
+        </button>
+
+        {/* Opciones (···) */}
+        <div className="review-topbar-slot">
+          <button
+            type="button"
+            className="review-topbar-btn review-topbar-btn-icon"
+            id="review-options-toggle"
+            aria-label="Opciones"
+            title="Opciones"
+            aria-controls="review-options"
+            aria-expanded={openDisclosure === 'options'}
+            onClick={() => handleToggleDisclosure('options')}
+          >
+            <AsisIcon id="review-options-icon" className="ui-icon review-btn-icon" />
+          </button>
+
+          {openDisclosure === 'options' && (
+            <div className="review-disclosure review-topbar-popover" id="review-options">
+              <button
+                type="button"
+                className="review-sub-btn"
+                id="mode-toggle"
+                onClick={handleThemeToggle}
+              >
+                Tema <span id="mode-lbl">{resolvedMode === 'light' ? 'oscuro' : 'blanco'}</span>
+              </button>
+
+              {canShowDiff && (
+                <button
+                  type="button"
+                  className={`review-sub-btn${isPlanDiffActive ? ' is-active' : ''}`}
+                  id="review-toggle-diff"
+                  onClick={onTogglePlanDiff}
+                >
+                  {isPlanDiffActive ? 'Ocultar cambios' : 'Show changes'}
+                </button>
+              )}
+
+              {canUseWideMode && (
+                <button
+                  type="button"
+                  className={`review-sub-btn${wideModeType === 'focus' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setOpenDisclosure(null);
+                    onToggleViewMode('focus');
+                  }}
+                >
+                  {wideModeType === 'focus' ? 'Salir de foco' : 'Foco'}
+                </button>
+              )}
+
+              {onCopyDocument && (
+                <button
+                  type="button"
+                  className="review-sub-btn"
+                  id="review-copy-document"
+                  onClick={() => { void handleCopyDocClick(); }}
+                >
+                  {copiedDocument ? '✓ Documento copiado' : 'Copiar documento'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="review-sub-btn"
+                id="review-export"
+                onClick={() => {
+                  setOpenDisclosure(null);
+                  onOpenExport();
+                }}
+              >
+                Exportar / Compartir
+              </button>
+
+              {agentInstructionsEnabled && (
+                <button
+                  type="button"
+                  className="review-sub-btn"
+                  id="review-copy-instructions"
+                  onClick={() => {
+                    setOpenDisclosure(null);
+                    onCopyAgentInstructions();
+                  }}
+                >
+                  Copiar instrucciones
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="review-sub-btn"
+                id="review-settings"
+                onClick={() => {
+                  setOpenDisclosure(null);
+                  onOpenSettings();
+                }}
+              >
+                Ajustes
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Primary Approve Split Button (Papel Puro #0a0a0a) */}
+        <div className="review-topbar-slot review-topbar-approval">
+          <div className="review-approval-actions">
+            <button
+              type="button"
+              className={`review-btn review-btn-primary review-approve-btn${hasApprovalDropdown ? '' : ' is-solo'}`}
+              id="review-approve"
+              title={primaryTitle}
+              aria-describedby="review-status"
+              disabled={primaryDisabled}
+              onClick={handlePrimaryClick}
+            >
+              <AsisIcon id={primaryIconId} className="ui-icon review-btn-icon" />
+              <span id="review-approve-lbl">{primaryLabel}</span>
+            </button>
+
+            {hasApprovalDropdown && (
+              <button
+                type="button"
+                className="review-btn review-btn-primary review-approval-menu review-topbar-approval-caret"
+                id="review-approval-toggle"
+                aria-label="Opciones de aprobación"
+                title="Más acciones de decisión"
+                aria-controls="review-approval"
+                aria-expanded={openDisclosure === 'approval'}
+                disabled={busy}
+                onClick={() => handleToggleDisclosure('approval')}
+              >
+                <AsisIcon id="iconoir-nav-arrow-down" className="ui-icon review-btn-icon" />
+              </button>
+            )}
+          </div>
+
+          {openDisclosure === 'approval' && hasApprovalDropdown && (
+            <div className="review-disclosure review-topbar-popover" id="review-approval">
+              {goalSetupMode && (
+                <button
+                  type="button"
+                  className="review-sub-btn"
+                  onClick={() => {
+                    setOpenDisclosure(null);
+                    onGoalSetupExit();
+                  }}
+                >
+                  Salir sin enviar
+                </button>
+              )}
+
+              {archiveMode && (
+                <button
+                  type="button"
+                  className="review-sub-btn"
+                  onClick={() => {
+                    setOpenDisclosure(null);
+                    onArchiveCopy();
+                  }}
+                >
+                  Copiar plan
+                </button>
+              )}
+
+              {useCallbackMode && (
+                <button
+                  type="button"
+                  className="review-sub-btn"
+                  disabled={busy || !callbackShareUrlReady}
+                  onClick={() => {
+                    setOpenDisclosure(null);
+                    onCallbackFeedback();
+                  }}
+                >
+                  Enviar feedback
+                </button>
+              )}
+
+              {!goalSetupMode && !archiveMode && !useCallbackMode && activeDecision && (
+                <>
+                  {activeDecision.spec.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="review-sub-btn"
+                      data-review-action={item.id}
+                      disabled={busy || item.muted}
+                      title={item.subtitle}
+                      onClick={() => handleDecisionMenuItem(item)}
+                    >
+                      <span>{item.label}</span>
+                      {item.subtitle && (
+                        <span className="review-sub-desc">{item.subtitle}</span>
+                      )}
+                    </button>
+                  ))}
+
+                  {activeDecision.menuFooter && (
+                    <div className="pt-1 border-t border-border/60">
+                      {typeof activeDecision.menuFooter === 'function'
+                        ? activeDecision.menuFooter({
+                            closeMenu: () => setOpenDisclosure(null),
+                          })
+                        : activeDecision.menuFooter}
+                    </div>
+                  )}
+
+                  {annotateMode && onAnnotateExit && (
+                    <button
+                      type="button"
+                      className="review-sub-btn"
+                      data-review-action="annotate-exit"
+                      title={activeDecision.closeTitle || 'Cerrar sin enviar'}
+                      onClick={() => {
+                        setOpenDisclosure(null);
+                        onAnnotateExit();
+                      }}
+                    >
+                      Cerrar sin enviar
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const isDockedLeft = placement === 'docked-left';
 
