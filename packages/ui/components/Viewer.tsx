@@ -13,6 +13,13 @@ import { buildHeadingSlugMap } from '../utils/slugify';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { getRichCopyEnabled } from '../utils/richCopyPolicy';
 import { BlockRenderer } from './BlockRenderer';
+import {
+  computeRoundHighlights,
+  isRoundHighlightVisible,
+  roundPaletteIndex,
+  type RoundFilter,
+  type RoundSnapshot,
+} from '../utils/roundHighlightEngine';
 import { FootnoteList, FootnoteProvider, useFootnotes } from './footnotes/Footnotes';
 import { sourceLineAttrs } from '../utils/sourceLineAttrs';
 import { BELOW_TITLE_SLOT_MARKER } from '../utils/belowTitleSlot';
@@ -544,6 +551,12 @@ export interface ViewerProps {
    * shell renders those controls in its own surface. Default false.
    */
   hideDocumentActions?: boolean;
+  /** Chronological saved snapshots (v1..vN) for cumulative round highlighting. */
+  roundSnapshots?: readonly RoundSnapshot[];
+  /** Optional controlled filter for round highlights ('all' | 'clean' | roundNumber). */
+  roundFilter?: RoundFilter;
+  /** Optional callback when the user switches the round highlight filter. */
+  onRoundFilterChange?: (filter: RoundFilter) => void;
 }
 
 export interface ViewerHandle {
@@ -992,6 +1005,9 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
   onHostDraft,
   belowTitle,
   hideDocumentActions = false,
+  roundSnapshots,
+  roundFilter: controlledRoundFilter,
+  onRoundFilterChange,
 }, ref) => {
   // Annotation authoring is off when read-only, and when the host only wants
   // answers (`answerOnly`); question cards and checkboxes follow `readOnly`.
@@ -1947,6 +1963,57 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     if (ids.length > 0) onRestoreReport({ attempted: ids, unanchored: ids });
   }, [annotations, diagramBlockKey, onRestoreReport]);
 
+  // Cumulative per-round highlights (Asis Fase 2 · R4): only active when 2+
+  // chronological snapshots are supplied and at least one round has changes.
+  const [internalRoundFilter, setInternalRoundFilter] = useState<RoundFilter>('all');
+  const roundSnapshotsCount = roundSnapshots?.length ?? 0;
+  useEffect(() => {
+    setInternalRoundFilter('all');
+  }, [roundSnapshotsCount]);
+
+  const activeRoundFilter: RoundFilter = controlledRoundFilter ?? internalRoundFilter;
+  const handleRoundFilterSelect = useCallback(
+    (next: RoundFilter) => {
+      if (controlledRoundFilter === undefined) {
+        setInternalRoundFilter(next);
+      }
+      onRoundFilterChange?.(next);
+    },
+    [controlledRoundFilter, onRoundFilterChange],
+  );
+
+  const visibleBlocks = footnotes ? footnotes.bodyBlocks : blocks;
+  const roundHighlights = useMemo(() => {
+    if (!roundSnapshots || roundSnapshots.length < 2) return null;
+    return computeRoundHighlights(roundSnapshots, markdown, visibleBlocks);
+  }, [roundSnapshots, markdown, visibleBlocks]);
+
+  const wrapWholeBlockRound = (blockId: string, node: React.ReactNode): React.ReactNode => {
+    const hl = roundHighlights?.byBlockId.get(blockId);
+    if (!hl || hl.wholeBlockRound === null) return node;
+    const r = hl.wholeBlockRound;
+    const palette = roundPaletteIndex(r);
+    const active = isRoundHighlightVisible(r, activeRoundFilter);
+    return (
+      <div
+        key={`round-wrap-${blockId}`}
+        className={`relative asis-round-block asis-round-r${palette}`}
+        data-asis-round={String(r)}
+        data-asis-round-block={String(r)}
+        data-asis-round-active={active ? 'true' : 'false'}
+      >
+        {node}
+        <span
+          className="asis-round-block-badge annotation-exclude select-none"
+          data-pinpoint-ignore=""
+          aria-hidden="true"
+        >
+          R{r}
+        </span>
+      </div>
+    );
+  };
+
   // The host's `belowTitle` slot (see the prop). Absent → the block list is
   // returned as is, so the DOM is the one without the prop. The wrapper's
   // attribute carries utils/belowTitleSlot's per-load marker, which is how
@@ -2070,9 +2137,55 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
             )}
           </>
         )}
+        {roundHighlights && roundHighlights.rounds.length > 0 && (
+          <div
+            className="asis-round-filter-bar annotation-exclude select-none"
+            data-asis-round-filter-bar="true"
+            data-pinpoint-ignore=""
+            data-print-hide=""
+            role="toolbar"
+            aria-label="Remarcado por ronda"
+          >
+            <button
+              type="button"
+              className={`asis-round-pill${activeRoundFilter === 'all' ? ' is-active' : ''}`}
+              data-round-filter="all"
+              aria-pressed={activeRoundFilter === 'all'}
+              onClick={() => handleRoundFilterSelect('all')}
+            >
+              Todas
+            </button>
+            {roundHighlights.rounds.map((r) => {
+              const palette = roundPaletteIndex(r);
+              const selected = activeRoundFilter === r;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  className={`asis-round-pill asis-round-r${palette}${selected ? ' is-active' : ''}`}
+                  data-round-filter={String(r)}
+                  aria-pressed={selected}
+                  onClick={() => handleRoundFilterSelect(r)}
+                >
+                  <span className="asis-round-dot" aria-hidden="true" />
+                  <span>R{r}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className={`asis-round-pill${activeRoundFilter === 'clean' ? ' is-active' : ''}`}
+              data-round-filter="clean"
+              aria-pressed={activeRoundFilter === 'clean'}
+              onClick={() => handleRoundFilterSelect('clean')}
+            >
+              Limpia
+            </button>
+          </div>
+        )}
         {frontmatter && <><div className="clear-right md:hidden" /><FrontmatterCard frontmatter={frontmatter} markdown={markdown} /></>}
         {!frontmatter && blocks.length > 0 && blocks[0].type !== 'heading' && <div className="mt-4" />}
-        {withBelowTitle(groupBlocks(footnotes ? footnotes.bodyBlocks : blocks).map(group =>
+        {withBelowTitle(groupBlocks(visibleBlocks).map(group =>
           group.type === 'list-group' ? (
             (() => {
               const indices = computeListIndices(group.blocks);
@@ -2084,6 +2197,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                       onImageClick={onBlockImageClick}
                       key={block.id}
                       block={block}
+                      roundHighlight={roundHighlights?.byBlockId.get(block.id)}
+                      activeRoundFilter={activeRoundFilter}
                       orderedIndex={indices[i]}
                       onOpenLinkedDoc={onOpenLinkedDoc}
                       onOpenCodeFile={onOpenCodeFile}
@@ -2147,80 +2262,86 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
               </Suspense>
             </LazyBlockBoundary>
           ) : group.block.type === 'table' ? (
-            <TableBlock
-              key={group.block.id}
-              block={group.block}
-              imageBaseDir={imageBaseDir}
-              onImageClick={onBlockImageClick}
-              onOpenLinkedDoc={onOpenLinkedDoc}
-              onOpenCodeFile={onOpenCodeFile}
-              githubRepo={linkRepo?.display}
-              repoHost={linkRepo?.host}
-              onNavigateAnchor={scrollToAnchor}
-              onHover={(element) => {
-                if (tableHoverTimeoutRef.current) {
-                  clearTimeout(tableHoverTimeoutRef.current);
-                  tableHoverTimeoutRef.current = null;
-                }
-                setIsTableToolbarExiting(false);
-                if (!toolbarState && !hostComposes) {
-                  setHoveredTable({ block: group.block, element });
-                }
-              }}
-              onLeave={() => {
-                tableHoverTimeoutRef.current = setTimeout(() => {
-                  setIsTableToolbarExiting(true);
-                  setTimeout(() => {
-                    setHoveredTable(null);
-                    setIsTableToolbarExiting(false);
-                  }, 150);
-                }, 100);
-              }}
-            />
+            wrapWholeBlockRound(
+              group.block.id,
+              <TableBlock
+                key={group.block.id}
+                block={group.block}
+                imageBaseDir={imageBaseDir}
+                onImageClick={onBlockImageClick}
+                onOpenLinkedDoc={onOpenLinkedDoc}
+                onOpenCodeFile={onOpenCodeFile}
+                githubRepo={linkRepo?.display}
+                repoHost={linkRepo?.host}
+                onNavigateAnchor={scrollToAnchor}
+                onHover={(element) => {
+                  if (tableHoverTimeoutRef.current) {
+                    clearTimeout(tableHoverTimeoutRef.current);
+                    tableHoverTimeoutRef.current = null;
+                  }
+                  setIsTableToolbarExiting(false);
+                  if (!toolbarState && !hostComposes) {
+                    setHoveredTable({ block: group.block, element });
+                  }
+                }}
+                onLeave={() => {
+                  tableHoverTimeoutRef.current = setTimeout(() => {
+                    setIsTableToolbarExiting(true);
+                    setTimeout(() => {
+                      setHoveredTable(null);
+                      setIsTableToolbarExiting(false);
+                    }, 150);
+                  }, 100);
+                }}
+              />,
+            )
           ) : group.block.type === 'code' ? (
-            <CodeBlock
-              key={group.block.id}
-              block={group.block}
-              onHover={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : (element) => {
-                // Clear any pending leave timeout
-                if (hoverTimeoutRef.current) {
-                  clearTimeout(hoverTimeoutRef.current);
-                  hoverTimeoutRef.current = null;
-                }
-                // Cancel exit animation if re-entering
-                setIsCodeBlockToolbarExiting(false);
-                // Only show hover toolbar if no selection toolbar is active
-                if (
-                  !toolbarState
+            wrapWholeBlockRound(
+              group.block.id,
+              <CodeBlock
+                key={group.block.id}
+                block={group.block}
+                onHover={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : (element) => {
+                  // Clear any pending leave timeout
+                  if (hoverTimeoutRef.current) {
+                    clearTimeout(hoverTimeoutRef.current);
+                    hoverTimeoutRef.current = null;
+                  }
+                  // Cancel exit animation if re-entering
+                  setIsCodeBlockToolbarExiting(false);
+                  // Only show hover toolbar if no selection toolbar is active
+                  if (
+                    !toolbarState
+                    && !vimOwnsDocumentNavigation
+                    && !keyboardCodeBlockToolbarOpen
+                  ) {
+                    setCodeBlockToolbar({
+                      block: group.block,
+                      element,
+                      activation: 'pointer',
+                    });
+                  }
+                }}
+                onLeave={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : () => {
+                  if (keyboardCodeBlockToolbarOpen) return;
+                  // Delay then start exit animation
+                  hoverTimeoutRef.current = setTimeout(() => {
+                    setIsCodeBlockToolbarExiting(true);
+                    // After exit animation, unmount
+                    setTimeout(() => {
+                      setCodeBlockToolbar(null);
+                      setIsCodeBlockToolbarExiting(false);
+                    }, 150);
+                  }, 100);
+                }}
+                isHovered={
+                  !authoringOff
+                  && inputMethod !== 'pinpoint'
                   && !vimOwnsDocumentNavigation
-                  && !keyboardCodeBlockToolbarOpen
-                ) {
-                  setCodeBlockToolbar({
-                    block: group.block,
-                    element,
-                    activation: 'pointer',
-                  });
+                  && codeBlockToolbar?.block.id === group.block.id
                 }
-              }}
-              onLeave={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : () => {
-                if (keyboardCodeBlockToolbarOpen) return;
-                // Delay then start exit animation
-                hoverTimeoutRef.current = setTimeout(() => {
-                  setIsCodeBlockToolbarExiting(true);
-                  // After exit animation, unmount
-                  setTimeout(() => {
-                    setCodeBlockToolbar(null);
-                    setIsCodeBlockToolbarExiting(false);
-                  }, 150);
-                }, 100);
-              }}
-              isHovered={
-                !authoringOff
-                && inputMethod !== 'pinpoint'
-                && !vimOwnsDocumentNavigation
-                && codeBlockToolbar?.block.id === group.block.id
-              }
-            />
+              />,
+            )
           ) : (
             (() => {
               const question = questionIndex.byBlock.get(group.block.id);
@@ -2242,6 +2363,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   onImageClick={onBlockImageClick}
                   key={group.block.id}
                   block={group.block}
+                  roundHighlight={roundHighlights?.byBlockId.get(group.block.id)}
+                  activeRoundFilter={activeRoundFilter}
                   onOpenLinkedDoc={onOpenLinkedDoc}
                   onOpenCodeFile={onOpenCodeFile}
                   onNavigateAnchor={scrollToAnchor}

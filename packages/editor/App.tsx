@@ -74,7 +74,14 @@ import { storage } from '@plannotator/ui/utils/storage';
 import { getIdentity } from '@plannotator/ui/utils/identity';
 import { copyTextToClipboard } from '@plannotator/ui/utils/clipboard';
 import { configStore, useConfigValue } from '@plannotator/ui/config';
-import { CompletionOverlay } from '@plannotator/ui/components/CompletionOverlay';
+import {
+  CompletionOverlay,
+  consumeReloadScrollPosition,
+  saveReloadScrollPosition,
+  useLiveNextSessionReload,
+  type LiveSessionSignature,
+} from '@plannotator/ui/components/CompletionOverlay';
+import type { RoundSnapshot } from '@plannotator/ui/utils/roundHighlightEngine';
 import { useStarAskDoneScreen } from '@plannotator/ui/components/StarAskDoneScreen';
 import { useUpdateCheck } from '@plannotator/ui/hooks/useUpdateCheck';
 import { useUpdateToast } from '@plannotator/ui/hooks/useUpdateToast';
@@ -931,6 +938,7 @@ const App: React.FC = () => {
   const [planDiffMode, setPlanDiffMode] = useState<PlanDiffMode>('classic');
   const [previousPlan, setPreviousPlan] = useState<string | null>(null);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
+  const [roundSnapshots, setRoundSnapshots] = useState<RoundSnapshot[]>([]);
   // Plan review on a host that pushes revised plans into the open tab (Pi):
   // `planRevision` from /api/plan, null when the server never revises.
   const [initialPlanRevision, setInitialPlanRevision] = useState<number | null>(null);
@@ -3845,6 +3853,9 @@ const App: React.FC = () => {
     onSaved: useCallback((saved: LiveAnnotateVersion) => {
       setPreviousPlan(saved.previousPlan);
       setVersionInfo(saved.versionInfo);
+      if (saved.roundSnapshots) {
+        setRoundSnapshots(saved.roundSnapshots);
+      }
       setLiveSavedVersion(saved.versionInfo.version);
     }, []),
   });
@@ -4083,7 +4094,7 @@ const App: React.FC = () => {
         if (!res.ok) throw new Error('Not in API mode');
         return res.json();
       })
-      .then((data: { plan: string; origin?: Origin; mode?: 'annotate' | 'annotate-last' | 'annotate-folder' | 'annotate-app' | 'annotate-bundle' | 'archive' | 'goal-setup'; bundle?: unknown; goalSetup?: GoalSetupBundle; filePath?: string; appUrl?: string; targetUrl?: string; liveToken?: string; sourceInfo?: string; title?: string; sourceConverted?: boolean; sourceSave?: SourceSaveCapability; gate?: boolean; approvalNotesSupported?: boolean; clientLease?: AnnotateClientLeaseConfig; renderAs?: DocumentRenderAs; rawHtml?: string; shareHtml?: string; diffHtml?: string; convertHtml?: boolean; sharingEnabled?: boolean; shareBaseUrl?: string; pasteApiUrl?: string; repoInfo?: { display: string; branch?: string; host?: string }; previousPlan?: string | null; versionInfo?: { version: number; totalVersions: number; project: string }; liveVersions?: boolean; planRevision?: number; serverSession?: string; archivePlans?: ArchivedPlan[]; projectRoot?: string; planDir?: string; planPath?: string; planFilePath?: string; isWSL?: boolean; notion?: boolean; markdownExtensions?: string[]; documentDrafts?: boolean; serverConfig?: { displayName?: string; gitUser?: string; annotateView?: unknown; autoUpdate?: boolean; autoUpdateEnv?: boolean; updateCheck?: boolean; updateCheckEnv?: boolean }; autoUpdateNotice?: unknown; updateAvailable?: unknown; updateCheckFailing?: unknown; autoUpdateSupported?: boolean; autoUpdateActive?: boolean; recentMessages?: PickerMessage[]; agentTerminal?: AgentTerminalCapability; feedbackTemplates?: AnnotateFeedbackTemplates }) => {
+      .then((data: { plan: string; origin?: Origin; mode?: 'annotate' | 'annotate-last' | 'annotate-folder' | 'annotate-app' | 'annotate-bundle' | 'archive' | 'goal-setup'; bundle?: unknown; goalSetup?: GoalSetupBundle; filePath?: string; appUrl?: string; targetUrl?: string; liveToken?: string; sourceInfo?: string; title?: string; sourceConverted?: boolean; sourceSave?: SourceSaveCapability; gate?: boolean; approvalNotesSupported?: boolean; clientLease?: AnnotateClientLeaseConfig; renderAs?: DocumentRenderAs; rawHtml?: string; shareHtml?: string; diffHtml?: string; convertHtml?: boolean; sharingEnabled?: boolean; shareBaseUrl?: string; pasteApiUrl?: string; repoInfo?: { display: string; branch?: string; host?: string }; previousPlan?: string | null; versionInfo?: { version: number; totalVersions: number; project: string }; roundSnapshots?: RoundSnapshot[]; liveVersions?: boolean; planRevision?: number; serverSession?: string; archivePlans?: ArchivedPlan[]; projectRoot?: string; planDir?: string; planPath?: string; planFilePath?: string; isWSL?: boolean; notion?: boolean; markdownExtensions?: string[]; documentDrafts?: boolean; serverConfig?: { displayName?: string; gitUser?: string; annotateView?: unknown; autoUpdate?: boolean; autoUpdateEnv?: boolean; updateCheck?: boolean; updateCheckEnv?: boolean }; autoUpdateNotice?: unknown; updateAvailable?: unknown; updateCheckFailing?: unknown; autoUpdateSupported?: boolean; autoUpdateActive?: boolean; recentMessages?: PickerMessage[]; agentTerminal?: AgentTerminalCapability; feedbackTemplates?: AnnotateFeedbackTemplates }) => {
         // Initialize config store with server-provided values (config file > cookie > default)
         configStore.init(data.serverConfig);
         // Save to Notion: offered only when the server has NOTION_TOKEN and the session is local.
@@ -4251,6 +4262,9 @@ const App: React.FC = () => {
         }
         if (data.versionInfo) {
           setVersionInfo(data.versionInfo);
+        }
+        if (Array.isArray(data.roundSnapshots)) {
+          setRoundSnapshots(data.roundSnapshots);
         }
         // Plan review only (the plan server names no mode for it).
         if (data.mode === undefined && typeof data.planRevision === 'number') {
@@ -7793,6 +7807,51 @@ const App: React.FC = () => {
     />
   );
 
+  const isLiveFeedbackWait = isApiMode && submitted === 'denied';
+  const liveWaitBaselineRef = useRef<LiveSessionSignature | null>(null);
+  if (!isLiveFeedbackWait) {
+    liveWaitBaselineRef.current = {
+      serverSession: currentServerSession() ?? null,
+      version: versionInfo?.version ?? null,
+      plan: markdown,
+    };
+  }
+
+  const getCurrentScrollY = useCallback(() => {
+    if (usesDocumentScroll) {
+      return typeof window !== 'undefined' ? window.scrollY : 0;
+    }
+    return mainViewportRef.current?.scrollTop ?? (typeof window !== 'undefined' ? window.scrollY : 0);
+  }, [usesDocumentScroll]);
+
+  const handleReloadNextRound = useCallback(() => {
+    saveReloadScrollPosition(getCurrentScrollY);
+    window.location.reload();
+  }, [getCurrentScrollY]);
+
+  useLiveNextSessionReload({
+    enabled: isLiveFeedbackWait,
+    baseline: isLiveFeedbackWait ? liveWaitBaselineRef.current : null,
+    getScrollY: getCurrentScrollY,
+  });
+
+  const restoredReloadScrollRef = useRef(false);
+  useEffect(() => {
+    if (restoredReloadScrollRef.current || !isApiMode) return;
+    const savedY = consumeReloadScrollPosition();
+    restoredReloadScrollRef.current = true;
+    if (savedY === null || savedY <= 0) return;
+    requestAnimationFrame(() => {
+      if (usesDocumentScroll) {
+        window.scrollTo(0, savedY);
+      } else if (mainViewportRef.current) {
+        mainViewportRef.current.scrollTop = savedY;
+      } else {
+        window.scrollTo(0, savedY);
+      }
+    });
+  }, [isApiMode, usesDocumentScroll]);
+
   const renderAsisReviewCard = (placement: 'lane' | 'docked-left') => (
     <AsisReviewCard
       placement={placement}
@@ -7811,6 +7870,7 @@ const App: React.FC = () => {
       isSubmitting={isSubmitting}
       isExiting={isExiting}
       submitted={submitted}
+      onReloadNextRound={handleReloadNextRound}
       planDecision={annotateMode ? undefined : planDecision}
       annotateDecision={annotateMode ? annotateDecision : undefined}
       hasFeedbackToSend={hasFeedbackToSend}
@@ -8149,6 +8209,27 @@ const App: React.FC = () => {
               showCancel
             />
             <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanTimeline ? 'asis-plan-area-with-timeline min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
+              {isLiveFeedbackWait && (
+                <div
+                  className="asis-live-wait-banner"
+                  data-asis-live-wait="true"
+                  data-print-hide=""
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="asis-live-wait-dot" aria-hidden="true" />
+                  <span className="asis-live-wait-text">
+                    Feedback enviado · esperando la siguiente ronda…
+                  </span>
+                  <button
+                    type="button"
+                    className="asis-live-wait-btn"
+                    onClick={handleReloadNextRound}
+                  >
+                    Recargar ahora
+                  </button>
+                </div>
+              )}
               {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
               {goalSetupBundle && (
                 <div className="w-full flex justify-center">
@@ -8439,6 +8520,11 @@ const App: React.FC = () => {
                     onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
                     readOnly={documentReadOnly}
                     hideDocumentActions
+                    roundSnapshots={
+                      !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && roundSnapshots.length >= 2
+                        ? roundSnapshots
+                        : undefined
+                    }
                   />
                   </div>
                 )}
@@ -8698,11 +8784,11 @@ const App: React.FC = () => {
           />
         )}
 
-        {/* Completion overlay - shown after approve/deny */}
+        {/* Completion overlay - kept for approved/done/exited; feedback wait stays non-blocking (R3) */}
         <CompletionOverlay
-          submitted={submitted}
+          submitted={isLiveFeedbackWait ? null : submitted}
           disableAutoClose
-          autoReloadOnNextSession={isApiMode && submitted === 'denied'}
+          autoReloadOnNextSession={false}
           title={
             archive.archiveMode ? 'Archive Closed'
             : submitted === 'exited' && agentClosed ? closedReviewCopy(agentClosed).title

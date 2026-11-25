@@ -1,6 +1,14 @@
 import React from "react";
 import type { Block } from "../types";
 import { InlineMarkdown, SourceLikeInlineContext } from "./InlineMarkdown";
+import {
+  isRoundHighlightVisible,
+  roundPaletteIndex,
+  splitSegmentsByParagraphs,
+  type BlockRoundHighlight,
+  type RoundFilter,
+  type RoundInlineSegment,
+} from "../utils/roundHighlightEngine";
 import { ListItemBody } from "./ListItemBody";
 import { imageRowProps, ImageRowsContext } from "./imageRow";
 import { inlineHtmlDrawsNothing, opensDroppedHtmlTag } from "../utils/inlineHtmlTags";
@@ -28,8 +36,84 @@ const standaloneQuestion = (block: Block, contractLines: boolean): IndexedQuesti
   return indexed ? { ...indexed, number: 0 } : undefined;
 };
 
+export interface RoundInlineProps {
+  onOpenLinkedDoc?: (path: string) => void;
+  onOpenCodeFile?: (path: string) => void;
+  imageBaseDir?: string;
+  onImageClick?: (src: string, alt: string) => void;
+  githubRepo?: string;
+  repoHost?: string;
+  onNavigateAnchor?: (hash: string) => void;
+}
+
+export const RoundInlineSegments: React.FC<{
+  segments: readonly RoundInlineSegment[];
+  activeRoundFilter: RoundFilter;
+  inlineProps: RoundInlineProps;
+}> = ({ segments, activeRoundFilter, inlineProps }) => (
+  <>
+    {segments.map((seg, idx) => {
+      if (seg.round === null) {
+        return (
+          <React.Fragment key={idx}>
+            <InlineMarkdown {...inlineProps} text={seg.text} />
+          </React.Fragment>
+        );
+      }
+      const palette = roundPaletteIndex(seg.round);
+      const active = isRoundHighlightVisible(seg.round, activeRoundFilter);
+      return (
+        <span
+          key={idx}
+          className={`asis-round-hl asis-round-r${palette}`}
+          data-asis-round={String(seg.round)}
+          data-asis-round-active={active ? 'true' : 'false'}
+        >
+          <InlineMarkdown {...inlineProps} text={seg.text} />
+          <sup
+            className="asis-round-badge annotation-exclude select-none"
+            data-pinpoint-ignore=""
+            aria-hidden="true"
+          >
+            R{seg.round}
+          </sup>
+        </span>
+      );
+    })}
+  </>
+);
+
+const wholeBlockRoundAttrs = (
+  roundHighlight: BlockRoundHighlight | undefined,
+  activeRoundFilter: RoundFilter,
+) => {
+  const r = roundHighlight?.wholeBlockRound;
+  if (r == null) return { className: '', attrs: {} as Record<string, string | undefined>, badge: null as React.ReactNode };
+  const palette = roundPaletteIndex(r);
+  const active = isRoundHighlightVisible(r, activeRoundFilter);
+  return {
+    className: ` asis-round-block asis-round-r${palette}`,
+    attrs: {
+      'data-asis-round': String(r),
+      'data-asis-round-block': String(r),
+      'data-asis-round-active': active ? 'true' : 'false',
+    },
+    badge: (
+      <span
+        className="asis-round-block-badge annotation-exclude select-none"
+        data-pinpoint-ignore=""
+        aria-hidden="true"
+      >
+        R{r}
+      </span>
+    ),
+  };
+};
+
 const BlockRendererBody: React.FC<{
   block: Block;
+  roundHighlight?: BlockRoundHighlight;
+  activeRoundFilter?: RoundFilter;
   onOpenLinkedDoc?: (path: string) => void;
   onOpenCodeFile?: (path: string) => void;
   imageBaseDir?: string;
@@ -85,9 +169,11 @@ const BlockRendererBody: React.FC<{
   questionPictureSize?: QuestionBlockProps['pictureSize'];
   /** Accept recommended, gentler (see `QuestionBlock` `acceptBehavior`). */
   questionAcceptBehavior?: QuestionBlockProps['acceptBehavior'];
-}> = ({ block, onOpenLinkedDoc, onOpenCodeFile, imageBaseDir, onImageClick, onToggleCheckbox, checkboxOverrides, orderedIndex, githubRepo, repoHost, headingAnchorId, onNavigateAnchor, question, questionTotal, questionAnswer, onAnswerQuestion, onSaveQuestionAnswer, saveQuestionAnswerLabel, renderQuestionFooter, questionDecisionRecording, questionDecisionScope, onToggleQuestionDecisionRecording, onOpenQuestionDecision, questionStatusTag, questionStatusLabel, renderQuestionBelowPrompt, renderQuestionAfterChoices, questionContractLines = false, questionPictureChoices, questionPictureBadge, onQuestionPictureZoom, questionPictureSize, questionAcceptBehavior }) => {
+}> = ({ block, roundHighlight, activeRoundFilter = 'all', onOpenLinkedDoc, onOpenCodeFile, imageBaseDir, onImageClick, onToggleCheckbox, checkboxOverrides, orderedIndex, githubRepo, repoHost, headingAnchorId, onNavigateAnchor, question, questionTotal, questionAnswer, onAnswerQuestion, onSaveQuestionAnswer, saveQuestionAnswerLabel, renderQuestionFooter, questionDecisionRecording, questionDecisionScope, onToggleQuestionDecisionRecording, onOpenQuestionDecision, questionStatusTag, questionStatusLabel, renderQuestionBelowPrompt, renderQuestionAfterChoices, questionContractLines = false, questionPictureChoices, questionPictureBadge, onQuestionPictureZoom, questionPictureSize, questionAcceptBehavior }) => {
   const imageRows = React.useContext(ImageRowsContext);
   const sourceLike = React.useContext(SourceLikeInlineContext);
+  const inlineProps: RoundInlineProps = { imageBaseDir, onImageClick, onOpenLinkedDoc, onOpenCodeFile, githubRepo, repoHost, onNavigateAnchor };
+  const wholeBlock = wholeBlockRoundAttrs(roundHighlight, activeRoundFilter);
   switch (block.type) {
     case 'heading': {
       const Tag = `h${block.level || 1}` as React.ElementType;
@@ -99,19 +185,29 @@ const BlockRendererBody: React.FC<{
       return (
         <Tag
           id={headingAnchorId}
-          className={`${styles} [overflow-wrap:anywhere]`}
+          className={`${styles} [overflow-wrap:anywhere]${wholeBlock.className}`}
           data-block-id={block.id}
           data-block-type="heading"
+          {...wholeBlock.attrs}
           {...sourceLineAttrs(block)}
         >
-          <InlineMarkdown imageBaseDir={imageBaseDir} onImageClick={onImageClick} text={block.content} onOpenLinkedDoc={onOpenLinkedDoc} onOpenCodeFile={onOpenCodeFile} githubRepo={githubRepo} repoHost={repoHost} onNavigateAnchor={onNavigateAnchor} />
+          {roundHighlight?.segments ? (
+            <RoundInlineSegments
+              segments={roundHighlight.segments}
+              activeRoundFilter={activeRoundFilter}
+              inlineProps={inlineProps}
+            />
+          ) : (
+            <InlineMarkdown {...inlineProps} text={block.content} />
+          )}
+          {wholeBlock.badge}
         </Tag>
       );
     }
 
     case 'blockquote': {
       if (block.alertKind) {
-        return (
+        const alertEl = (
           <AlertBlock
             blockId={block.id}
             sourceBlock={block}
@@ -126,12 +222,20 @@ const BlockRendererBody: React.FC<{
             onNavigateAnchor={onNavigateAnchor}
           />
         );
+        return wholeBlock.badge ? (
+          <div className={`relative${wholeBlock.className}`} {...wholeBlock.attrs}>
+            {alertEl}
+            {wholeBlock.badge}
+          </div>
+        ) : alertEl;
       }
       // One quote whatever it holds: its content is the quote's own markdown
       // (paragraphs, code fences, lists, nested quotes), see BlockquoteBlock.
       return (
         <BlockquoteBlock
           block={block}
+          roundHighlight={roundHighlight}
+          activeRoundFilter={activeRoundFilter}
           onOpenLinkedDoc={onOpenLinkedDoc}
           onOpenCodeFile={onOpenCodeFile}
           imageBaseDir={imageBaseDir}
@@ -151,16 +255,20 @@ const BlockRendererBody: React.FC<{
         : block.checked;
       const isInteractive = isCheckbox && !!onToggleCheckbox;
       const textClass = `text-sm leading-relaxed [overflow-wrap:anywhere] ${isCheckbox && isChecked ? 'text-muted-foreground line-through' : 'text-foreground/90'}`;
-      const inlineProps = { imageBaseDir, onImageClick, onOpenLinkedDoc, onOpenCodeFile, githubRepo, repoHost, onNavigateAnchor };
+      const paragraphSegments = roundHighlight?.segments
+        ? splitSegmentsByParagraphs(roundHighlight.segments)
+        : null;
+      let renderedParaIdx = 0;
       return (
         <div
-          className="relative flex items-start gap-3 my-1.5"
+          className={`relative flex items-start gap-3 my-1.5${wholeBlock.className}`}
           data-block-id={block.id}
           data-rich-list-level={block.level || 0}
           data-rich-list-kind={block.ordered ? 'ol' : 'ul'}
           data-rich-list-index={orderedIndex ?? undefined}
           data-rich-list-checked={isCheckbox ? String(isChecked) : undefined}
           style={{ marginLeft: `${indent}rem` }}
+          {...wholeBlock.attrs}
           {...sourceLineAttrs(block)}
         >
           <ListItemBody
@@ -172,8 +280,21 @@ const BlockRendererBody: React.FC<{
             onToggle={isInteractive ? () => onToggleCheckbox!(block.id, !isChecked) : undefined}
             textClassName={textClass}
             content={block.content}
-            renderInline={(text) => <InlineMarkdown {...inlineProps} text={text} />}
+            renderInline={(text) => {
+              const segs = paragraphSegments?.[renderedParaIdx++];
+              if (segs && segs.length > 0) {
+                return (
+                  <RoundInlineSegments
+                    segments={segs}
+                    activeRoundFilter={activeRoundFilter}
+                    inlineProps={inlineProps}
+                  />
+                );
+              }
+              return <InlineMarkdown {...inlineProps} text={text} />;
+            }}
           />
+          {wholeBlock.badge}
         </div>
       );
     }
@@ -281,7 +402,7 @@ const BlockRendererBody: React.FC<{
     const imageRow = imageRowProps(block.content, imageRows);
     return (
       <p
-        className={`relative mb-4 leading-relaxed text-foreground/90 text-[15px] [overflow-wrap:anywhere]${imageRow.className ? ` ${imageRow.className}` : ''}`}
+        className={`relative mb-4 leading-relaxed text-foreground/90 text-[15px] [overflow-wrap:anywhere]${imageRow.className ? ` ${imageRow.className}` : ''}${wholeBlock.className}`}
         data-image-row={imageRow['data-image-row']}
         // Only raw HTML the sanitizer drops (`<script>…</script>` after a heading): no gap, still a `<p>`.
         // In a view of the source (the rendered diff) it prints, as it did before.
@@ -291,9 +412,19 @@ const BlockRendererBody: React.FC<{
         // previous block's bottom margin (mb-4), so the gap is max(the two), i.e. N lines, not N lines plus 1rem.
         style={block.blankLinesBefore ? { marginTop: `${block.blankLinesBefore}lh` } : undefined}
         data-blank-lines={block.blankLinesBefore}
+        {...wholeBlock.attrs}
         {...sourceLineAttrs(block)}
       >
-        <InlineMarkdown imageBaseDir={imageBaseDir} onImageClick={onImageClick} text={block.content} onOpenLinkedDoc={onOpenLinkedDoc} onOpenCodeFile={onOpenCodeFile} githubRepo={githubRepo} repoHost={repoHost} onNavigateAnchor={onNavigateAnchor} />
+        {roundHighlight?.segments ? (
+          <RoundInlineSegments
+            segments={roundHighlight.segments}
+            activeRoundFilter={activeRoundFilter}
+            inlineProps={inlineProps}
+          />
+        ) : (
+          <InlineMarkdown {...inlineProps} text={block.content} />
+        )}
+        {wholeBlock.badge}
       </p>
     );
   }

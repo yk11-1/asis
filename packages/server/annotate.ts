@@ -14,7 +14,7 @@
 import { crossOriginRefusalBody, isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
 import { likelyAppHtmlEncoding, prewarmAppHtml } from "@plannotator/shared/app-html";
 import { openPackedApp, packedAppResponse } from "@plannotator/shared/packed-app";
-import { isRemoteSession, getServerHostname, startBunServerOnAvailablePort, buildAdvertisedUrl, getLocalUrlHostname } from "./remote";
+import { isRemoteSession, getServerHostname, startBunServerOnAvailablePort, buildAdvertisedUrl, getLocalUrlHostname, deriveDeterministicLocalPort } from "./remote";
 import { createRequestHostGuard } from "./request-host-guard";
 import { withPlannotatorServerHeader } from "./plannotator-server-marker";
 import { isSameOriginRequest, refuseCrossOriginWrite } from "./request-origin-guard";
@@ -66,7 +66,7 @@ import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, sa
 import { getAutoUpdateAdvert, getUpdateAdvert, handleUpdateRoute } from "./auto-update";
 import { appendFeedbackRecord, type FeedbackDecision, type FeedbackSurface } from "@plannotator/shared/feedback-archive";
 import { isFaviconStyle, type FaviconStyle } from "@plannotator/shared/favicon";
-import { existsSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { dirname, resolve as resolvePath } from "path";
 import { htmlAssetFileState } from "@plannotator/shared/html-assets-node";
 import { isWSL } from "./browser";
@@ -910,6 +910,49 @@ export async function startAnnotateServer(
   let liveSessionToken = "";
   let liveAppUrl = "";
 
+  const MAX_ROUND_SNAPSHOT_VERSIONS = 12;
+  const MAX_ROUND_SNAPSHOTS_TOTAL_BYTES = 2 * 1024 * 1024;
+  function loadRoundSnapshots(
+    history: AnnotateHistoryResult | null,
+  ): Array<{ version: number; plan: string }> | undefined {
+    if (!history || history.versionInfo.totalVersions < 2) return undefined;
+    const listed = listVersions(annotateProjectName, history.slug);
+    if (listed.length < 2) return undefined;
+    const recent = listed.slice(-MAX_ROUND_SNAPSHOT_VERSIONS);
+    const collected: Array<{ version: number; plan: string }> = [];
+    let totalBytes = 0;
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const version = recent[i].version;
+      const content = getPlanVersion(annotateProjectName, history.slug, version);
+      if (content === null) continue;
+      const bytes = Buffer.byteLength(content, "utf8");
+      if (totalBytes + bytes > MAX_ROUND_SNAPSHOTS_TOTAL_BYTES) {
+        if (collected.length >= 2) break;
+        return undefined;
+      }
+      totalBytes += bytes;
+      collected.push({ version, plan: content });
+    }
+    if (collected.length < 2) return undefined;
+    collected.reverse();
+    return collected;
+  }
+
+  const canonicalLocalFilePath = singleFileLocalAnnotate
+    ? (() => {
+        const resolved = resolvePath(filePath);
+        try {
+          return realpathSync(resolved);
+        } catch {
+          return resolved;
+        }
+      })()
+    : null;
+  const preferredLocalPort =
+    canonicalLocalFilePath && !isRemote
+      ? deriveDeterministicLocalPort(canonicalLocalFilePath)
+      : undefined;
+
   const requestHostGuard = createRequestHostGuard();
   const server = await startBunServerOnAvailablePort((port) =>
     Bun.serve<AgentTerminalSocketData>(withPlannotatorServerHeader({
@@ -1016,6 +1059,7 @@ export async function startAnnotateServer(
                 ? htmlAssets.rewriteHtml(htmlDiff(annotateHistory.previousPlan, servedHtml), filePath)
                 : undefined;
             const primarySource = getPrimarySource();
+            const roundSnapshots = !displayRawHtml ? loadRoundSnapshots(annotateHistory) : undefined;
             return Response.json({
               plan: primarySource.plan,
               origin,
@@ -1040,6 +1084,7 @@ export async function startAnnotateServer(
                     previousPlan: annotateHistory.previousPlan,
                     versionInfo: annotateHistory.versionInfo,
                     diffCurrent: servedIsSnapshot || !servedHtml ? annotateHistory.diffCurrent : servedHtml,
+                    ...(roundSnapshots ? { roundSnapshots } : {}),
                   }
                 : {}),
               // The editor may save a disk change as a version (#2037); absent
@@ -1174,7 +1219,14 @@ export async function startAnnotateServer(
               project: annotateProjectName,
             });
             // Later /api/plan reads (a tab reload) describe the new version.
-            if (outcome.status === 200) annotateHistory = outcome.history;
+            if (outcome.status === 200) {
+              annotateHistory = outcome.history;
+              const roundSnapshots = loadRoundSnapshots(annotateHistory);
+              return Response.json(
+                roundSnapshots ? { ...outcome.body, roundSnapshots } : outcome.body,
+                { status: 200 },
+              );
+            }
             return Response.json(outcome.body, { status: outcome.status });
           }
 
@@ -1708,6 +1760,7 @@ export async function startAnnotateServer(
           );
         },
     })),
+    { preferredLocalPort },
   );
 
   const port = server.port!;

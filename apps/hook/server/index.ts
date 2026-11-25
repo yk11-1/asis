@@ -869,6 +869,9 @@ if (renderHtmlFlag) args.splice(renderHtmlIdx, 1);
 const renderMarkdownIdx = args.indexOf("--markdown");
 const renderMarkdownFlag = renderMarkdownIdx !== -1;
 if (renderMarkdownFlag) args.splice(renderMarkdownIdx, 1);
+// Unified Markdown engine (Fase 2 · R1): convert .html files to Markdown by
+// default unless --render-html is explicitly passed as an escape hatch.
+const convertHtmlToMarkdown = !renderHtmlFlag;
 // Live app annotation flags (annotate, loopback URLs): --app forces live
 // mode, --static forces the classic conversion pipeline. Transport-shape
 // flags: never echoed in the tolerant handoff's re-run flag list.
@@ -2004,7 +2007,7 @@ if (args[0] === "sessions") {
       rawFilePath: raw,
       projectRoot,
       noJina: cliNoJina,
-      renderMarkdown: renderMarkdownFlag,
+      renderMarkdown: convertHtmlToMarkdown,
       forceApp: appFlag,
       forceStatic: staticFlag,
     });
@@ -2021,7 +2024,7 @@ if (args[0] === "sessions") {
       if (appFlag) exitAnnotateStartupFailure(LIVE_APP_REQUIRES_URL_MESSAGE);
       const checked = resolveAnnotateBundleFiles(
         selection.files.map((file) => file.value),
-        { convertHtml: renderMarkdownFlag },
+        { convertHtml: convertHtmlToMarkdown },
       );
       if (!checked.ok) exitAnnotateStartupFailure(checked.message);
       console.error(`Files (${checked.files.length}): ${checked.files.map((file) => file.path).join(", ")}`);
@@ -2097,7 +2100,7 @@ if (args[0] === "sessions") {
       rawFilePath,
       projectRoot,
       noJina: cliNoJina,
-      renderMarkdown: renderMarkdownFlag,
+      renderMarkdown: convertHtmlToMarkdown,
       forceApp: appFlag,
       forceStatic: staticFlag,
     });
@@ -2184,7 +2187,7 @@ if (args[0] === "sessions") {
     }),
     rawHtml,
     renderHtml: !!rawHtml,
-    convertHtml: renderMarkdownFlag,
+    convertHtml: convertHtmlToMarkdown,
     agentCwd: projectRoot,
     project: annotateProject,
     htmlContent: planHtmlContent(),

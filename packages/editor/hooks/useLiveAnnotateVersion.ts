@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { noteServerSessionMismatch, withServerSession } from '@plannotator/ui/utils/serverSession';
 import type { VersionInfo } from '@plannotator/ui/hooks/usePlanDiff';
+import type { RoundSnapshot } from '@plannotator/ui/utils/roundHighlightEngine';
 
 /**
  * How long the open file must stay unchanged before its new text is saved as
@@ -13,6 +14,7 @@ export const LIVE_VERSION_SETTLE_MS = 750;
 export interface LiveAnnotateVersion {
   previousPlan: string | null;
   versionInfo: VersionInfo;
+  roundSnapshots?: RoundSnapshot[];
 }
 
 interface SaveAnswer {
@@ -20,6 +22,7 @@ interface SaveAnswer {
   saved?: boolean;
   previousPlan?: string | null;
   versionInfo?: VersionInfo;
+  roundSnapshots?: RoundSnapshot[];
 }
 
 /**
@@ -82,7 +85,11 @@ export function useLiveAnnotateVersion({
     }
     if (seq !== seqRef.current || !enabledRef.current) return;
     if (answer.ok !== true || answer.saved !== true || !answer.versionInfo) return;
-    onSavedRef.current({ previousPlan: answer.previousPlan ?? null, versionInfo: answer.versionInfo });
+    onSavedRef.current({
+      previousPlan: answer.previousPlan ?? null,
+      versionInfo: answer.versionInfo,
+      ...(Array.isArray(answer.roundSnapshots) ? { roundSnapshots: answer.roundSnapshots } : {}),
+    });
   }, []);
 
   const schedule = useCallback((hash: string) => {

@@ -13,9 +13,11 @@ import { closeServer, occupyConsecutivePorts } from "../../tests/helpers/ports";
 import {
   isAddressInUseError,
   isRemoteSession,
+  isSshDetectedRemote,
   getServerHostname,
   getServerPort,
   getServerPorts,
+  deriveDeterministicLocalPort,
   startBunServerOnAvailablePort,
   buildAdvertisedUrl,
   getLocalUrlHostname,
@@ -27,8 +29,12 @@ const savedEnv: Record<string, string | undefined> = {};
 const envKeys = [
   "PLANNOTATOR_REMOTE",
   "PLANNOTATOR_PORT",
+  "ASIS_REMOTE",
+  "ASIS_PORT",
   "SSH_TTY",
   "SSH_CONNECTION",
+  "WAYLAND_DISPLAY",
+  "DISPLAY",
   "PLANNOTATOR_URL_HOST",
   "PLANNOTATOR_PUBLIC_URL",
   "PLANNOTATOR_DATA_DIR",
@@ -119,6 +125,101 @@ describe("isRemoteSession", () => {
     clearEnv();
     process.env.SSH_CONNECTION = "192.168.1.1 12345 192.168.1.2 22";
     expect(isRemoteSession()).toBe(true);
+  });
+
+  test("false when SSH_CONNECTION is loopback-only alongside WAYLAND_DISPLAY (T3 Code local shell)", () => {
+    clearEnv();
+    process.env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+    process.env.WAYLAND_DISPLAY = "wayland-1";
+    expect(isRemoteSession()).toBe(false);
+    expect(isSshDetectedRemote()).toBe(false);
+    expect(getServerPort()).toBe(0);
+  });
+
+  test("false when SSH_CONNECTION is IPv6 loopback alongside DISPLAY", () => {
+    clearEnv();
+    process.env.SSH_CONNECTION = "::1 0 ::1 0";
+    process.env.DISPLAY = ":0";
+    expect(isRemoteSession()).toBe(false);
+    expect(isSshDetectedRemote()).toBe(false);
+  });
+
+  test("true when SSH_CONNECTION is loopback without local GUI display", () => {
+    clearEnv();
+    process.env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+    expect(isRemoteSession()).toBe(true);
+    expect(isSshDetectedRemote()).toBe(true);
+  });
+
+  test("true when SSH_CONNECTION is non-loopback even with DISPLAY set", () => {
+    clearEnv();
+    process.env.SSH_CONNECTION = "192.168.1.1 12345 192.168.1.2 22";
+    process.env.DISPLAY = ":0";
+    expect(isRemoteSession()).toBe(true);
+  });
+
+  test("explicit ASIS_REMOTE=1 overrides loopback SSH_CONNECTION + WAYLAND_DISPLAY", () => {
+    clearEnv();
+    process.env.ASIS_REMOTE = "1";
+    process.env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+    process.env.WAYLAND_DISPLAY = "wayland-1";
+    expect(isRemoteSession()).toBe(true);
+  });
+});
+
+describe("deriveDeterministicLocalPort and preferredLocalPort fallback", () => {
+  test("derives a stable port in [21000, 25999] from canonical path", () => {
+    const p1 = deriveDeterministicLocalPort("/tmp/demo-workspace/asis/.harness/plan.md");
+    const p2 = deriveDeterministicLocalPort("/tmp/demo-workspace/asis/.harness/plan.md");
+    const p3 = deriveDeterministicLocalPort("/tmp/demo-workspace/asis/README.md");
+    expect(p1).toBe(p2);
+    expect(p1).toBeGreaterThanOrEqual(21000);
+    expect(p1).toBeLessThanOrEqual(25999);
+    expect(p3).toBeGreaterThanOrEqual(21000);
+    expect(p3).toBeLessThanOrEqual(25999);
+    expect(p1).not.toBe(p3);
+  });
+
+  test("binds preferredLocalPort when available and falls back cleanly when occupied", async () => {
+    clearEnv();
+    const { start, servers } = await occupyConsecutivePorts(2);
+    await closeServer(servers[0]);
+    await closeServer(servers[1]);
+
+    let firstServer: ReturnType<typeof Bun.serve> | undefined;
+    let secondServer: ReturnType<typeof Bun.serve> | undefined;
+    try {
+      firstServer = await startBunServerOnAvailablePort(startTestBunServer, {
+        preferredLocalPort: start,
+      });
+      expect(firstServer.port).toBe(start);
+
+      secondServer = await startBunServerOnAvailablePort(startTestBunServer, {
+        preferredLocalPort: start,
+      });
+      expect(secondServer.port).toBe(start + 1);
+    } finally {
+      firstServer?.stop(true);
+      secondServer?.stop(true);
+    }
+  });
+
+  test("explicit ASIS_PORT overrides preferredLocalPort", async () => {
+    clearEnv();
+    const { start, servers } = await occupyConsecutivePorts(2);
+    await closeServer(servers[0]);
+    await closeServer(servers[1]);
+    process.env.ASIS_PORT = String(start + 1);
+
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    try {
+      server = await startBunServerOnAvailablePort(startTestBunServer, {
+        preferredLocalPort: start,
+      });
+      expect(server.port).toBe(start + 1);
+    } finally {
+      server?.stop(true);
+    }
   });
 });
 

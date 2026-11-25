@@ -35,6 +35,8 @@ export interface AsisReviewCardProps {
   isSubmitting: boolean;
   isExiting: boolean;
   submitted: 'approved' | 'denied' | 'done' | 'exited' | null;
+  /** Optional reload trigger shown while waiting live for the next round. */
+  onReloadNextRound?: () => void;
 
   // Decision engines
   planDecision?: AsisDecisionBinding;
@@ -118,6 +120,7 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   isSubmitting,
   isExiting,
   submitted,
+  onReloadNextRound,
   planDecision,
   annotateDecision,
   hasFeedbackToSend,
@@ -233,12 +236,17 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
           ? 'Goal'
           : shortScopeTitle || 'Plan';
 
+  const isWaitingNextRound = isApiMode && submitted === 'denied';
+
   const statusInfo = (() => {
-    if (busy) return { text: 'Enviando…', state: 'pending' as const };
     if (submitted === 'approved') return { text: '✓ Aprobado', state: 'approved' as const };
+    if (isWaitingNextRound) {
+      return { text: 'Feedback enviado · esperando la siguiente ronda…', state: 'changes' as const };
+    }
     if (submitted === 'denied') return { text: 'Feedback enviado', state: 'changes' as const };
     if (submitted === 'done') return { text: '✓ Listo', state: 'approved' as const };
     if (submitted === 'exited') return { text: 'Cerrado', state: 'pending' as const };
+    if (busy) return { text: 'Enviando…', state: 'pending' as const };
     if (annotationCount > 0) {
       return {
         text: `${annotationCount} ${annotationCount === 1 ? 'nota' : 'notas'}`,
@@ -337,6 +345,7 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
 
   const primaryDisabled =
     busy ||
+    isWaitingNextRound ||
     (goalSetupMode && !goalSetupCanSubmit) ||
     (useCallbackMode && !callbackShareUrlReady) ||
     Boolean(!goalSetupMode && !archiveMode && !useCallbackMode && activeDecision?.spec.primary.muted);
@@ -497,6 +506,18 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
         </div>
 
         <div className="review-body">
+          {isWaitingNextRound && (
+            <div className="review-live-wait" data-asis-card-live-wait="true">
+              <button
+                type="button"
+                className="review-sub-btn review-live-wait-reload"
+                id="review-reload-now"
+                onClick={() => (onReloadNextRound ? onReloadNextRound() : window.location.reload())}
+              >
+                Recargar ahora
+              </button>
+            </div>
+          )}
           <div className="review-list">
             {/* Primary Decision + Menu */}
             <div className="review-item review-item-approval">

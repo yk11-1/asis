@@ -126,6 +126,9 @@ function createMockFetch(options: {
   rawHtml?: string;
   gate?: boolean;
   sourceSave?: boolean;
+  serverSession?: string;
+  roundSnapshots?: Array<{ version: number; plan: string }>;
+  versionInfo?: { version: number; totalVersions: number; project: string };
 } = {}): typeof fetch {
   const mode = options.mode ?? 'plan';
   const plan = options.plan ?? SAMPLE_PLAN;
@@ -150,6 +153,7 @@ function createMockFetch(options: {
       return Response.json({
         plan: renderAs === 'html' ? '' : plan,
         origin: 'claude-code',
+        ...(options.serverSession ? { serverSession: options.serverSession } : {}),
         ...(mode === 'annotate'
           ? {
               mode: 'annotate',
@@ -178,8 +182,9 @@ function createMockFetch(options: {
           : {}),
         repoInfo: { display: 'mr/asis-planner', branch: 'feat/asis-ui-fase-1' },
         sharingEnabled: false,
-        versionInfo: { version: 2, totalVersions: 2, project: 'asis-planner' },
+        versionInfo: options.versionInfo ?? { version: 2, totalVersions: 2, project: 'asis-planner' },
         previousPlan: '# Plan de Arquitectura Asis\n\nVersión anterior.\n',
+        ...(options.roundSnapshots ? { roundSnapshots: options.roundSnapshots } : {}),
         serverConfig: {},
       });
     }
@@ -206,6 +211,9 @@ async function mountApp(options: {
   rawHtml?: string;
   gate?: boolean;
   sourceSave?: boolean;
+  serverSession?: string;
+  roundSnapshots?: Array<{ version: number; plan: string }>;
+  versionInfo?: { version: number; totalVersions: number; project: string };
 } = {}): Promise<void> {
   fetchCalls = [];
   resetSkillCatalogCache();
@@ -818,7 +826,11 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     Object.defineProperty(window, 'location', {
       configurable: true,
       value: {
-        ...originalLocation,
+        href: originalLocation.href,
+        origin: originalLocation.origin,
+        pathname: originalLocation.pathname,
+        search: originalLocation.search,
+        hash: originalLocation.hash,
         reload: () => {
           reloadCalls += 1;
         },
@@ -977,5 +989,164 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('.asis-shell.is-wide-mode')).toBeNull();
     expect(document.querySelector('.asis-shell.is-review-docked')).not.toBeNull();
     expect(document.querySelector('.asis-plan-left-stack #review-bar.is-docked')).not.toBeNull();
+  });
+
+  test('Fase 2 R3: sending feedback keeps document visible without CompletionOverlay curtain and reloads on focus when serverSession changes', async () => {
+    const originalLocation = window.location;
+    let reloadCalls = 0;
+
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        href: originalLocation.href,
+        origin: originalLocation.origin,
+        pathname: originalLocation.pathname,
+        search: originalLocation.search,
+        hash: originalLocation.hash,
+        reload: () => {
+          reloadCalls += 1;
+        },
+      },
+    });
+
+    try {
+      await mountApp({
+        mode: 'annotate',
+        gate: true,
+        serverSession: 'sess-r1',
+        versionInfo: { version: 1, totalVersions: 1, project: 'asis-planner' },
+      });
+
+      // Open Comentarios, add note, and send feedback
+      await click(document.querySelector('#review-comments-toggle'));
+      await settle();
+      const textarea = document.querySelector<HTMLTextAreaElement>('#review-comment');
+      expect(textarea).not.toBeNull();
+      await setInputValue(textarea!, 'Ajustar paso 2 en R2');
+      await click(document.querySelector('#review-comments-send'));
+      await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
+      await settle();
+
+      // Zero opaque full-screen CompletionOverlay curtain; document remains visible
+      expect(document.querySelector('[data-completion-state]')).toBeNull();
+      expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
+
+      // Non-blocking top banner + card status
+      const banner = document.querySelector('[data-asis-live-wait="true"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Feedback enviado · esperando la siguiente ronda…');
+      expect(banner?.textContent).toContain('Recargar ahora');
+      expect(document.querySelector('#review-status')?.textContent).toContain(
+        'Feedback enviado · esperando la siguiente ronda…',
+      );
+      expect(document.querySelector('#review-reload-now')).not.toBeNull();
+      expect(reloadCalls).toBe(0);
+
+      // Simulate server restarting on the same port while tab was in background (NO disconnect observed)
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const rawUrl = input instanceof Request ? input.url : String(input);
+        if (rawUrl.includes('/api/plan')) {
+          return Response.json({
+            plan: SAMPLE_PLAN + '\nNueva línea en R2.\n',
+            serverSession: 'sess-r2',
+            versionInfo: { version: 2, totalVersions: 2, project: 'asis-planner' },
+          });
+        }
+        return Response.json({});
+      }) as unknown as typeof fetch;
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      });
+      await waitFor(() => reloadCalls > 0);
+      expect(reloadCalls).toBe(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  test('Fase 2 R4: renders cumulative R1 blue + R2 green highlights, minimalist Todas/R1/R2/Limpia filter bar, and zero explanatory card', async () => {
+    const v1 = [
+      '# Plan de Pruebas Fase 2',
+      '',
+      'El plan se abre en una pestaña nueva cada vez que el agente responde y se revisa desde un servidor compartido.',
+    ].join('\n');
+
+    const v2 = [
+      '# Plan de Pruebas Fase 2',
+      '',
+      'El plan se abre en una pestaña nueva cada vez que el agente responde y corre 100% local en la compu de cada usuario sin mezclar contextos con el equipo.',
+      '',
+      'Bloque entero agregado en Ronda 1.',
+    ].join('\n');
+
+    const v3 = [
+      '# Plan de Pruebas Fase 2',
+      '',
+      'El plan se actualiza solo en la misma pestaña sin tapar la lectura y corre 100% local en la compu de cada usuario sin mezclar contextos con el equipo.',
+      '',
+      'Bloque entero agregado en Ronda 1.',
+      '',
+      'Bloque entero agregado en Ronda 2.',
+    ].join('\n');
+
+    await mountApp({
+      mode: 'annotate',
+      gate: true,
+      plan: v3,
+      versionInfo: { version: 3, totalVersions: 3, project: 'asis-planner' },
+      roundSnapshots: [
+        { version: 1, plan: v1 },
+        { version: 2, plan: v2 },
+        { version: 3, plan: v3 },
+      ],
+    });
+
+    // Minimalist filter bar appears with Todas active by default
+    const filterBar = document.querySelector('[data-asis-round-filter-bar="true"]');
+    expect(filterBar).not.toBeNull();
+    const filterLabels = [...filterBar!.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(filterLabels).toEqual(['Todas', 'R1', 'R2', 'Limpia']);
+    expect(filterBar!.querySelector('[data-round-filter="all"]')?.getAttribute('aria-pressed')).toBe('true');
+
+    // Both R1 (blue) and R2 (green) highlights are active simultaneously
+    const r1Els = document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]');
+    const r2Els = document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]');
+    expect(r1Els.length).toBeGreaterThan(0);
+    expect(r2Els.length).toBeGreaterThan(0);
+    expect([...r1Els].some((el) => el.classList.contains('asis-round-r1'))).toBe(true);
+    expect([...r2Els].some((el) => el.classList.contains('asis-round-r2'))).toBe(true);
+
+    // Zero red strikethrough and zero explanatory card / deleted popover
+    expect(document.querySelector('del')).toBeNull();
+    expect(document.body.textContent).not.toContain('servidor compartido');
+    expect(document.body.textContent).not.toContain('Mostrar borrado');
+
+    // Filter -> R1 only
+    await click(filterBar!.querySelector('[data-round-filter="1"]'));
+    await settle();
+    expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBe(0);
+
+    // Filter -> R2 only
+    await click(filterBar!.querySelector('[data-round-filter="2"]'));
+    await settle();
+    expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBe(0);
+    expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
+
+    // Filter -> Limpia hides all highlights
+    await click(filterBar!.querySelector('[data-round-filter="clean"]'));
+    await settle();
+    expect(document.querySelectorAll('[data-asis-round-active="true"]').length).toBe(0);
+
+    // Filter -> Todas restores both R1 and R2
+    await click(filterBar!.querySelector('[data-round-filter="all"]'));
+    await settle();
+    expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
   });
 });

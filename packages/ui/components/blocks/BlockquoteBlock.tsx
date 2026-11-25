@@ -7,7 +7,14 @@ import { Callout } from './Callout';
 // BlockRenderer renders this, and this renders the quote's inner blocks with
 // BlockRenderer: a cycle that only meets at render time, after both modules
 // have loaded (the QuestionContext precedent).
-import { BlockRenderer } from '../BlockRenderer';
+import { BlockRenderer, RoundInlineSegments } from '../BlockRenderer';
+import {
+  isRoundHighlightVisible,
+  roundPaletteIndex,
+  splitSegmentsByParagraphs,
+  type BlockRoundHighlight,
+  type RoundFilter,
+} from '../../utils/roundHighlightEngine';
 import { sourceLineAttrs } from '../../utils/sourceLineAttrs';
 
 /** The quote's look. Shared by both render paths so they cannot drift. */
@@ -58,6 +65,8 @@ export const useAtQuoteDepthCap = (): boolean => useContext(QuoteDepthContext) +
 
 export interface BlockquoteBlockProps {
   block: Block;
+  roundHighlight?: BlockRoundHighlight;
+  activeRoundFilter?: RoundFilter;
   onOpenLinkedDoc?: (path: string) => void;
   onOpenCodeFile?: (path: string) => void;
   imageBaseDir?: string;
@@ -77,12 +86,38 @@ export interface BlockquoteBlockProps {
  * QuestionContext rule). A `:::question` written inside a quote is not a
  * question block (`findQuestionBlocks` agrees): it renders as a callout.
  */
-export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({ block, ...inlineProps }) => {
+export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({
+  block,
+  roundHighlight,
+  activeRoundFilter = 'all',
+  ...inlineProps
+}) => {
   const depth = useContext(QuoteDepthContext);
   // Past the cap the content is not parsed again: it renders as prose text,
   // its remaining `>` markers included.
   const atCap = depth + 1 >= MAX_QUOTE_DEPTH;
   const inner = useMemo(() => (atCap ? [] : parseQuoteBody(block.content)), [atCap, block.content]);
+
+  const wholeRound = roundHighlight?.wholeBlockRound;
+  const wholeClass = wholeRound != null ? ` asis-round-block asis-round-r${roundPaletteIndex(wholeRound)}` : '';
+  const wholeAttrs =
+    wholeRound != null
+      ? {
+          'data-asis-round': String(wholeRound),
+          'data-asis-round-block': String(wholeRound),
+          'data-asis-round-active': isRoundHighlightVisible(wholeRound, activeRoundFilter) ? 'true' : 'false',
+        }
+      : {};
+  const wholeBadge =
+    wholeRound != null ? (
+      <span
+        className="asis-round-block-badge annotation-exclude select-none"
+        data-pinpoint-ignore=""
+        aria-hidden="true"
+      >
+        R{wholeRound}
+      </span>
+    ) : null;
 
   if (atCap || isProseQuote(inner)) {
     // The prose quote, unchanged: split on blank-line paragraph breaks so
@@ -93,24 +128,50 @@ export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({ block, ...inli
       .map((line) => line.trim())
       .join('\n')
       .split(/\n\n+/);
+    const paraSegments = roundHighlight?.segments
+      ? splitSegmentsByParagraphs(roundHighlight.segments)
+      : null;
     return (
-      <blockquote className={BLOCKQUOTE_CLASS_NAME} data-block-id={block.id} {...sourceLineAttrs(block)}>
-        {paragraphs.map((para, i) => (
-          <p key={i} className={i > 0 ? 'mt-2' : ''}>
-            <InlineMarkdown text={para} {...inlineProps} />
-          </p>
-        ))}
+      <blockquote
+        className={`${BLOCKQUOTE_CLASS_NAME}${wholeClass}`}
+        data-block-id={block.id}
+        {...wholeAttrs}
+        {...sourceLineAttrs(block)}
+      >
+        {paragraphs.map((para, i) => {
+          const segs = paraSegments?.[i];
+          return (
+            <p key={i} className={i > 0 ? 'mt-2' : ''}>
+              {segs && segs.length > 0 ? (
+                <RoundInlineSegments
+                  segments={segs}
+                  activeRoundFilter={activeRoundFilter}
+                  inlineProps={inlineProps}
+                />
+              ) : (
+                <InlineMarkdown text={para} {...inlineProps} />
+              )}
+            </p>
+          );
+        })}
+        {wholeBadge}
       </blockquote>
     );
   }
 
   return (
-    <blockquote className={`${BLOCKQUOTE_CLASS_NAME} pn-quote-body`} data-block-id={block.id} {...sourceLineAttrs(block)}>
+    <blockquote
+      className={`${BLOCKQUOTE_CLASS_NAME} pn-quote-body${wholeClass}`}
+      data-block-id={block.id}
+      {...wholeAttrs}
+      {...sourceLineAttrs(block)}
+    >
       {/* React hoists this into <head> once for every quote. */}
       <style href="plannotator-quote-body" precedence="default">{QUOTE_BODY_CSS}</style>
       <QuoteDepthContext.Provider value={depth + 1}>
         <QuoteBody inner={inner} {...inlineProps} />
       </QuoteDepthContext.Provider>
+      {wholeBadge}
     </blockquote>
   );
 };

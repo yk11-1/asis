@@ -8,6 +8,7 @@
  * Legacy (still supported): SSH_TTY, SSH_CONNECTION
  */
 
+import { createHash } from "node:crypto";
 import { parsePortSelection } from "@plannotator/shared/port-range";
 import { getAsisEnv, loadConfig, resolveLocalUrlHostname } from "@plannotator/shared/config";
 import { resolveAdvertisedSessionUrl } from "@plannotator/shared/advertised-url";
@@ -16,6 +17,68 @@ const DEFAULT_REMOTE_PORT = 19432;
 const LOOPBACK_HOST = "127.0.0.1";
 const MAX_FIXED_PORT_RETRIES = 5;
 const PORT_RETRY_DELAY_MS = 500;
+const DETERMINISTIC_LOCAL_PORT_MIN = 21000;
+const DETERMINISTIC_LOCAL_PORT_SPAN = 5000; // 21000..25999 inclusive
+const DETERMINISTIC_PORT_FALLBACK_COUNT = 8;
+
+export interface StartServerPortOptions {
+  /**
+   * Optional preferred local port (e.g. derived deterministically from a file's
+   * canonical path) used only when no explicit ASIS_PORT/PLANNOTATOR_PORT is
+   * configured and the session is local. Falls back cleanly on EADDRINUSE.
+   */
+  preferredLocalPort?: number;
+}
+
+/**
+ * Derive a stable local port in [21000, 25999] from a canonical path so
+ * reopening the same document across rounds stays on the same localhost URL.
+ */
+export function deriveDeterministicLocalPort(canonicalPath: string): number {
+  const digest = createHash("sha256").update(canonicalPath).digest();
+  const offset = digest.readUInt32BE(0) % DETERMINISTIC_LOCAL_PORT_SPAN;
+  return DETERMINISTIC_LOCAL_PORT_MIN + offset;
+}
+
+function isLoopbackIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "::ffff:127.0.0.1"
+  );
+}
+
+function hasLocalGuiDisplay(): boolean {
+  return Boolean(process.env.WAYLAND_DISPLAY?.trim() || process.env.DISPLAY?.trim());
+}
+
+function isLoopbackSshConnection(sshConnection: string | undefined): boolean {
+  if (!sshConnection) return false;
+  const parts = sshConnection.trim().split(/\s+/);
+  if (parts.length === 0 || !parts[0]) return false;
+  if (parts.length >= 3) {
+    return isLoopbackIp(parts[0]) && isLoopbackIp(parts[2]);
+  }
+  return isLoopbackIp(parts[0]);
+}
+
+function hasRemoteSshSignal(): boolean {
+  if (process.env.SSH_TTY) {
+    return true;
+  }
+  const sshConnection = process.env.SSH_CONNECTION;
+  if (!sshConnection) {
+    return false;
+  }
+  // Local shells spawned by desktop hosts (e.g. T3 Code) inject a loopback-only
+  // SSH_CONNECTION ("127.0.0.1 0 127.0.0.1 0") alongside WAYLAND_DISPLAY /
+  // DISPLAY. Do not misclassify those local GUI shells as remote SSH sessions.
+  if (hasLocalGuiDisplay() && isLoopbackSshConnection(sshConnection)) {
+    return false;
+  }
+  return true;
+}
 
 /** Return whether a runtime listen failure represents an occupied address. */
 export function isAddressInUseError(err: unknown): boolean {
@@ -82,7 +145,7 @@ export function isRemoteSession(): boolean {
   }
 
   // Legacy: SSH_TTY/SSH_CONNECTION (deprecated, silent)
-  if (process.env.SSH_TTY || process.env.SSH_CONNECTION) {
+  if (hasRemoteSshSignal()) {
     return true;
   }
 
@@ -98,7 +161,7 @@ export function isRemoteSession(): boolean {
  * remote mode whole (a proxy on this machine also arrives over loopback).
  */
 export function isSshDetectedRemote(): boolean {
-  return getRemoteOverride() === null && Boolean(process.env.SSH_TTY || process.env.SSH_CONNECTION);
+  return getRemoteOverride() === null && hasRemoteSshSignal();
 }
 
 /**
@@ -145,10 +208,48 @@ export function getServerPort(): number {
  */
 export async function startBunServerOnAvailablePort<TServer>(
   startServer: (port: number) => TServer,
+  options?: StartServerPortOptions,
 ): Promise<TServer> {
   const { ports: configuredPorts, isRange } = getServerPortConfiguration();
   const configuredPort = getAsisEnv("PORT");
   const fromEnv = Boolean(configuredPort && parsePortSelection(configuredPort));
+
+  const preferredLocalPort = options?.preferredLocalPort;
+  if (
+    !fromEnv &&
+    !isRemoteSession() &&
+    typeof preferredLocalPort === "number" &&
+    Number.isInteger(preferredLocalPort) &&
+    preferredLocalPort >= 1 &&
+    preferredLocalPort <= 65535
+  ) {
+    const candidates: number[] = [];
+    for (let step = 0; step < DETERMINISTIC_PORT_FALLBACK_COUNT; step += 1) {
+      const candidate =
+        preferredLocalPort >= DETERMINISTIC_LOCAL_PORT_MIN &&
+        preferredLocalPort < DETERMINISTIC_LOCAL_PORT_MIN + DETERMINISTIC_LOCAL_PORT_SPAN
+          ? DETERMINISTIC_LOCAL_PORT_MIN +
+            ((preferredLocalPort - DETERMINISTIC_LOCAL_PORT_MIN + step) % DETERMINISTIC_LOCAL_PORT_SPAN)
+          : preferredLocalPort + step <= 65535
+            ? preferredLocalPort + step
+            : 0;
+      if (candidate > 0 && !candidates.includes(candidate)) {
+        candidates.push(candidate);
+      }
+    }
+    candidates.push(0);
+
+    for (const [index, candidatePort] of candidates.entries()) {
+      try {
+        return startServer(candidatePort);
+      } catch (error: unknown) {
+        if (!isAddressInUseError(error) || index === candidates.length - 1) {
+          throw error;
+        }
+      }
+    }
+  }
+
   const portsToTry = isRange
     ? configuredPorts
     : Array(MAX_FIXED_PORT_RETRIES).fill(configuredPorts[0]);

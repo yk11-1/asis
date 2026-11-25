@@ -25,6 +25,23 @@ html[data-mode="light"] {
   --asis-popover-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
   --asis-review-bg: #fafafa;
   --asis-review-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -8px rgba(0, 0, 0, 0.1), 0 4px 12px -4px rgba(0, 0, 0, 0.05);
+  /* Round highlighter palette (Fase 2 · R4): R1 blue, R2 green, R3 amber, R4 violet */
+  --asis-r1-dot: #2563eb;
+  --asis-r1-bg: rgba(37, 99, 235, 0.13);
+  --asis-r1-border: rgba(37, 99, 235, 0.42);
+  --asis-r1-ink: #1d4ed8;
+  --asis-r2-dot: #16a34a;
+  --asis-r2-bg: rgba(22, 163, 74, 0.14);
+  --asis-r2-border: rgba(22, 163, 74, 0.44);
+  --asis-r2-ink: #15803d;
+  --asis-r3-dot: #d97706;
+  --asis-r3-bg: rgba(217, 119, 6, 0.15);
+  --asis-r3-border: rgba(217, 119, 6, 0.46);
+  --asis-r3-ink: #b45309;
+  --asis-r4-dot: #7c3aed;
+  --asis-r4-bg: rgba(124, 58, 237, 0.13);
+  --asis-r4-border: rgba(124, 58, 237, 0.42);
+  --asis-r4-ink: #6d28d9;
 }
 
 html[data-mode="dark"] {
@@ -47,6 +64,22 @@ html[data-mode="dark"] {
   --asis-popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   --asis-review-bg: #161a1e;
   --asis-review-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 16px 36px -8px rgba(0, 0, 0, 0.54);
+  --asis-r1-dot: #60a5fa;
+  --asis-r1-bg: rgba(59, 130, 246, 0.22);
+  --asis-r1-border: rgba(96, 165, 250, 0.5);
+  --asis-r1-ink: #93c5fd;
+  --asis-r2-dot: #4ade80;
+  --asis-r2-bg: rgba(34, 197, 94, 0.2);
+  --asis-r2-border: rgba(74, 222, 128, 0.48);
+  --asis-r2-ink: #86efac;
+  --asis-r3-dot: #fbbf24;
+  --asis-r3-bg: rgba(245, 158, 11, 0.22);
+  --asis-r3-border: rgba(251, 191, 36, 0.5);
+  --asis-r3-ink: #fcd34d;
+  --asis-r4-dot: #a78bfa;
+  --asis-r4-bg: rgba(139, 92, 246, 0.22);
+  --asis-r4-border: rgba(167, 139, 250, 0.5);
+  --asis-r4-ink: #c4b5fd;
 }
 
 .iconoir-sprite {
@@ -2004,6 +2037,297 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 }
 
 /* ==========================================================================
+   Asis Fase 2 · R3: Non-Blocking Live Wait Banner
+   ========================================================================== */
+.asis-live-wait-banner {
+  position: sticky;
+  top: 8px;
+  z-index: 35;
+  align-self: center;
+  width: min(100%, 760px);
+  margin: 0 auto 12px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-review-bg);
+  color: var(--asis-text);
+  box-shadow: var(--asis-popover-shadow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font: 550 12px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.asis-live-wait-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--asis-r1-dot);
+  flex: none;
+  animation: asis-live-wait-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes asis-live-wait-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.86); }
+}
+
+.asis-live-wait-text {
+  color: var(--asis-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.asis-live-wait-btn {
+  appearance: none;
+  border: 1px solid var(--asis-border);
+  border-radius: 999px;
+  background: var(--asis-surface);
+  color: var(--asis-ink);
+  font: 600 11px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 3px 10px;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.asis-live-wait-btn:hover {
+  background: var(--asis-surface-hover);
+  border-color: var(--asis-border-strong);
+}
+
+.review-bar .review-live-wait {
+  margin-bottom: 6px;
+}
+
+.review-bar .review-live-wait-reload {
+  text-align: center;
+  font-size: 10.5px;
+}
+
+/* ==========================================================================
+   Asis Fase 2 · R4: Cumulative Round Highlighter + Minimalist Filter Bar
+   ========================================================================== */
+.asis-round-filter-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 14px;
+  padding: 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-surface);
+}
+
+.asis-round-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--asis-text-muted);
+  font: 600 11px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 3px 9px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.asis-round-pill:hover {
+  background: var(--asis-surface-hover);
+  color: var(--asis-ink);
+}
+
+.asis-round-pill.is-active {
+  background: var(--asis-ink);
+  color: var(--asis-ink-inv);
+  border-color: var(--asis-ink);
+}
+
+.asis-round-pill.asis-round-r1.is-active {
+  background: var(--asis-r1-bg);
+  color: var(--asis-r1-ink);
+  border-color: var(--asis-r1-border);
+}
+
+.asis-round-pill.asis-round-r2.is-active {
+  background: var(--asis-r2-bg);
+  color: var(--asis-r2-ink);
+  border-color: var(--asis-r2-border);
+}
+
+.asis-round-pill.asis-round-r3.is-active {
+  background: var(--asis-r3-bg);
+  color: var(--asis-r3-ink);
+  border-color: var(--asis-r3-border);
+}
+
+.asis-round-pill.asis-round-r4.is-active {
+  background: var(--asis-r4-bg);
+  color: var(--asis-r4-ink);
+  border-color: var(--asis-r4-border);
+}
+
+.asis-round-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.asis-round-r1 .asis-round-dot { background: var(--asis-r1-dot); }
+.asis-round-r2 .asis-round-dot { background: var(--asis-r2-dot); }
+.asis-round-r3 .asis-round-dot { background: var(--asis-r3-dot); }
+.asis-round-r4 .asis-round-dot { background: var(--asis-r4-dot); }
+
+/* Inline phrase highlight */
+.asis-round-hl {
+  border-radius: 3px;
+  padding: 0.04em 0.22em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.asis-round-hl.asis-round-r1 {
+  background-color: var(--asis-r1-bg);
+  box-shadow: inset 0 -1.5px 0 var(--asis-r1-border);
+}
+
+.asis-round-hl.asis-round-r2 {
+  background-color: var(--asis-r2-bg);
+  box-shadow: inset 0 -1.5px 0 var(--asis-r2-border);
+}
+
+.asis-round-hl.asis-round-r3 {
+  background-color: var(--asis-r3-bg);
+  box-shadow: inset 0 -1.5px 0 var(--asis-r3-border);
+}
+
+.asis-round-hl.asis-round-r4 {
+  background-color: var(--asis-r4-bg);
+  box-shadow: inset 0 -1.5px 0 var(--asis-r4-border);
+}
+
+.asis-round-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  margin-left: 3px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  vertical-align: super;
+  opacity: 0.88;
+  pointer-events: none;
+  user-select: none;
+}
+
+.asis-round-r1 > .asis-round-badge { color: var(--asis-r1-ink); }
+.asis-round-r2 > .asis-round-badge { color: var(--asis-r2-ink); }
+.asis-round-r3 > .asis-round-badge { color: var(--asis-r3-ink); }
+.asis-round-r4 > .asis-round-badge { color: var(--asis-r4-ink); }
+
+.asis-round-hl[data-asis-round-active="false"] {
+  background-color: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.asis-round-hl[data-asis-round-active="false"] > .asis-round-badge {
+  display: none;
+}
+
+/* Whole-block highlight */
+.asis-round-block {
+  border-radius: 6px;
+  padding: 4px 10px 4px 12px;
+  border-left: 2.5px solid transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.asis-round-block.asis-round-r1 {
+  background-color: var(--asis-r1-bg);
+  border-left-color: var(--asis-r1-dot);
+}
+
+.asis-round-block.asis-round-r2 {
+  background-color: var(--asis-r2-bg);
+  border-left-color: var(--asis-r2-dot);
+}
+
+.asis-round-block.asis-round-r3 {
+  background-color: var(--asis-r3-bg);
+  border-left-color: var(--asis-r3-dot);
+}
+
+.asis-round-block.asis-round-r4 {
+  background-color: var(--asis-r4-bg);
+  border-left-color: var(--asis-r4-dot);
+}
+
+.asis-round-block-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.9;
+  border: 1px solid transparent;
+}
+
+.asis-round-block.asis-round-r1 > .asis-round-block-badge {
+  color: var(--asis-r1-ink);
+  border-color: var(--asis-r1-border);
+  background: var(--asis-surface);
+}
+
+.asis-round-block.asis-round-r2 > .asis-round-block-badge {
+  color: var(--asis-r2-ink);
+  border-color: var(--asis-r2-border);
+  background: var(--asis-surface);
+}
+
+.asis-round-block.asis-round-r3 > .asis-round-block-badge {
+  color: var(--asis-r3-ink);
+  border-color: var(--asis-r3-border);
+  background: var(--asis-surface);
+}
+
+.asis-round-block.asis-round-r4 > .asis-round-block-badge {
+  color: var(--asis-r4-ink);
+  border-color: var(--asis-r4-border);
+  background: var(--asis-surface);
+}
+
+.asis-round-block.flex > .asis-round-block-badge {
+  margin-left: auto;
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.asis-round-block[data-asis-round-active="false"] {
+  background-color: transparent;
+  border-left-color: transparent;
+}
+
+.asis-round-block[data-asis-round-active="false"] > .asis-round-block-badge {
+  display: none;
+}
+
+/* ==========================================================================
    Responsive Container & Viewport Rules (< 900px)
    ========================================================================== */
 @container (width < 760px) {
@@ -2063,7 +2387,9 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   .asis-review-lane,
   .asis-review-docked,
   .asis-plan-left-stack,
-  .asis-plan-timeline {
+  .asis-plan-timeline,
+  .asis-live-wait-banner,
+  .asis-round-filter-bar {
     display: none !important;
   }
   .asis-shell {

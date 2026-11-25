@@ -1,5 +1,200 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useAutoClose } from '../hooks/useAutoClose';
+
+export const ASIS_LIVE_RELOAD_SCROLL_KEY = 'asis:live-reload-scroll-y';
+export const LIVE_SESSION_POLL_INTERVAL_MS = 750;
+
+export interface LiveSessionSignature {
+  serverSession?: string | null;
+  version?: number | null;
+  plan?: string | null;
+}
+
+export function saveReloadScrollPosition(getScrollY?: () => number): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const raw = getScrollY ? getScrollY() : window.scrollY;
+    const scrollY = Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+    window.sessionStorage?.setItem(
+      ASIS_LIVE_RELOAD_SCROLL_KEY,
+      JSON.stringify({ pathname: window.location.pathname, scrollY }),
+    );
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function consumeReloadScrollPosition(): number | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.sessionStorage?.getItem(ASIS_LIVE_RELOAD_SCROLL_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(ASIS_LIVE_RELOAD_SCROLL_KEY);
+    const parsed = JSON.parse(raw) as { pathname?: unknown; scrollY?: unknown };
+    if (typeof parsed.pathname === 'string' && parsed.pathname !== window.location.pathname) {
+      return null;
+    }
+    if (typeof parsed.scrollY === 'number' && Number.isFinite(parsed.scrollY) && parsed.scrollY >= 0) {
+      return parsed.scrollY;
+    }
+  } catch {
+    // Ignore malformed storage entries.
+  }
+  return null;
+}
+
+function hasSessionChanged(
+  baseline: LiveSessionSignature,
+  next: {
+    serverSession?: unknown;
+    versionInfo?: { version?: unknown } | null;
+    plan?: unknown;
+  } | null,
+): boolean {
+  if (!next || typeof next !== 'object') return false;
+  if (
+    baseline.serverSession &&
+    typeof next.serverSession === 'string' &&
+    next.serverSession.length > 0 &&
+    next.serverSession !== baseline.serverSession
+  ) {
+    return true;
+  }
+  if (
+    typeof baseline.version === 'number' &&
+    typeof next.versionInfo?.version === 'number' &&
+    next.versionInfo.version > baseline.version
+  ) {
+    return true;
+  }
+  if (
+    typeof baseline.plan === 'string' &&
+    typeof next.plan === 'string' &&
+    next.plan !== baseline.plan
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function useLiveNextSessionReload({
+  enabled,
+  baseline,
+  getScrollY,
+  intervalMs = LIVE_SESSION_POLL_INTERVAL_MS,
+}: {
+  enabled: boolean;
+  baseline?: LiveSessionSignature | null;
+  getScrollY?: () => number;
+  intervalMs?: number;
+}): void {
+  const baselineRef = useRef<LiveSessionSignature | null>(baseline ?? null);
+  const getScrollYRef = useRef(getScrollY);
+  getScrollYRef.current = getScrollY;
+
+  useEffect(() => {
+    if (enabled && baseline) {
+      baselineRef.current = { ...baseline };
+    } else if (!enabled) {
+      baselineRef.current = null;
+    }
+  }, [enabled, baseline?.serverSession, baseline?.version, baseline?.plan]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    let sawDisconnect = false;
+    let inFlight = false;
+    let capturedBaseline: LiveSessionSignature | null = baselineRef.current
+      ? { ...baselineRef.current }
+      : null;
+
+    const triggerReload = () => {
+      saveReloadScrollPosition(getScrollYRef.current);
+      window.location.reload();
+    };
+
+    const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const res = await fetch('/api/plan', { cache: 'no-store' });
+        if (cancelled) return;
+        if (!res.ok) {
+          sawDisconnect = true;
+          return;
+        }
+        let payload: {
+          serverSession?: unknown;
+          versionInfo?: { version?: unknown } | null;
+          plan?: unknown;
+        } | null = null;
+        try {
+          payload = (await res.json()) as {
+            serverSession?: unknown;
+            versionInfo?: { version?: unknown } | null;
+            plan?: unknown;
+          };
+        } catch {
+          payload = null;
+        }
+        if (cancelled) return;
+
+        if (sawDisconnect) {
+          triggerReload();
+          return;
+        }
+
+        if (capturedBaseline === null) {
+          capturedBaseline = {
+            serverSession: typeof payload?.serverSession === 'string' ? payload.serverSession : null,
+            version: typeof payload?.versionInfo?.version === 'number' ? payload.versionInfo.version : null,
+            plan: typeof payload?.plan === 'string' ? payload.plan : null,
+          };
+          return;
+        }
+
+        if (hasSessionChanged(capturedBaseline, payload)) {
+          triggerReload();
+        }
+      } catch {
+        if (!cancelled) {
+          sawDisconnect = true;
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const handleWake = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void poll();
+    };
+
+    const intervalId = setInterval(() => {
+      void poll();
+    }, intervalMs);
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleWake);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWake);
+    }
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleWake);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWake);
+      }
+    };
+  }, [enabled, intervalMs]);
+}
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -55,10 +250,13 @@ interface CompletionOverlayProps {
   disableAutoClose?: boolean;
   /**
    * Opt-in: when `submitted` is `'denied'` or `'feedback'`, polls `/api/plan`
-   * every 2500 ms while the tab is visible; after observing the previous
-   * session disconnect, automatically reloads once a new session answers 200 OK.
+   * every 750 ms while the tab is visible (and immediately on focus/visibility
+   * return) and reloads when a disconnect/reconnect OR a changed session
+   * signature (`serverSession`, `versionInfo.version`, or `plan`) is observed.
    */
   autoReloadOnNextSession?: boolean;
+  /** Optional baseline signature captured when feedback was sent. */
+  sessionBaseline?: LiveSessionSignature | null;
 }
 
 export function CompletionOverlay({
@@ -70,49 +268,16 @@ export function CompletionOverlay({
   footer,
   disableAutoClose = false,
   autoReloadOnNextSession = false,
+  sessionBaseline = null,
 }: CompletionOverlayProps) {
   const { state, enableAndStart } = useAutoClose(!disableAutoClose && !!submitted);
   const isWaitingForNextSession =
     autoReloadOnNextSession && (submitted === 'denied' || submitted === 'feedback');
 
-  useEffect(() => {
-    if (!isWaitingForNextSession) return;
-    let cancelled = false;
-    let sawDisconnect = false;
-    let inFlight = false;
-
-    const poll = async () => {
-      if (cancelled || inFlight) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      inFlight = true;
-      try {
-        const res = await fetch('/api/plan', { cache: 'no-store' });
-        if (cancelled) return;
-        if (res.ok) {
-          if (sawDisconnect) {
-            window.location.reload();
-          }
-        } else {
-          sawDisconnect = true;
-        }
-      } catch {
-        if (!cancelled) {
-          sawDisconnect = true;
-        }
-      } finally {
-        inFlight = false;
-      }
-    };
-
-    const intervalId = setInterval(() => {
-      void poll();
-    }, 2500);
-
-    return () => {
-      cancelled = true;
-      clearInterval(intervalId);
-    };
-  }, [isWaitingForNextSession]);
+  useLiveNextSessionReload({
+    enabled: isWaitingForNextSession,
+    baseline: sessionBaseline,
+  });
 
   if (!submitted) return null;
 
