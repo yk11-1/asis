@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from '@plannotator/ui/components/ThemeProvider';
-import type { Annotation, WideModeType } from '@plannotator/ui/types';
+import type { Annotation, InputMethod, WideModeType } from '@plannotator/ui/types';
 import type { VersionInfo } from '@plannotator/ui/hooks/usePlanDiff';
 import type { DecisionActionId, DecisionMenuItem, DecisionSpec } from '@plannotator/ui/utils/decisionSpec';
 import type { DecisionControlProps, DecisionHandler } from '@plannotator/ui/components/DecisionControl';
@@ -18,6 +18,7 @@ export interface AsisDecisionBinding {
 export interface AsisReviewCardProps {
   isOpen: boolean;
   onClose: () => void;
+  onReopen?: () => void;
   activeView: 'plan' | 'tree';
   shortScopeTitle?: string | null;
   versionInfo: VersionInfo | null;
@@ -36,9 +37,11 @@ export interface AsisReviewCardProps {
   // Decision engines
   planDecision?: AsisDecisionBinding;
   annotateDecision?: AsisDecisionBinding;
+  hasFeedbackToSend?: boolean;
   onOpenDecisionComposer: (id: DecisionMenuItem['id']) => void;
   onOpenDecisionConfirm: (id: DecisionMenuItem['id']) => void;
   onAnnotateExit?: () => void;
+  onSendWithComment?: (text: string, nodeAnchor: ContextTreeNode | null) => void;
 
   // Goal setup / Archive / Callback engines
   goalSetupCanSubmit: boolean;
@@ -66,10 +69,12 @@ export interface AsisReviewCardProps {
   // Skills shortcut
   onOpenSkills: () => void;
 
-  // Options controls
+  // Options & Pinpoint controls
   canShowDiff: boolean;
   isPlanDiffActive: boolean;
   onTogglePlanDiff: () => void;
+  inputMethod: InputMethod;
+  onInputMethodChange?: (method: InputMethod) => void;
   isHtmlSurface: boolean;
   htmlAnnotateArmed: boolean;
   onToggleHtmlAnnotate?: () => void;
@@ -84,6 +89,8 @@ export interface AsisReviewCardProps {
   canUseWideMode: boolean;
   wideModeType: WideModeType | null;
   onToggleViewMode: (type: WideModeType) => void;
+  onExitWideMode?: () => void;
+  onCopyDocument?: () => Promise<boolean> | boolean | void;
   onOpenExport: () => void;
   agentInstructionsEnabled: boolean;
   onCopyAgentInstructions: () => void;
@@ -95,6 +102,7 @@ type ReviewDisclosure = 'approval' | 'comments' | 'options' | null;
 export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   isOpen,
   onClose,
+  onReopen,
   activeView,
   shortScopeTitle,
   versionInfo,
@@ -109,9 +117,11 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   submitted,
   planDecision,
   annotateDecision,
+  hasFeedbackToSend,
   onOpenDecisionComposer,
   onOpenDecisionConfirm,
   onAnnotateExit,
+  onSendWithComment,
   goalSetupCanSubmit,
   goalSetupIsSubmitting,
   goalSetupSubmitLabel,
@@ -135,6 +145,8 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   canShowDiff,
   isPlanDiffActive,
   onTogglePlanDiff,
+  inputMethod,
+  onInputMethodChange,
   isHtmlSurface,
   htmlAnnotateArmed,
   onToggleHtmlAnnotate,
@@ -149,6 +161,8 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   canUseWideMode,
   wideModeType,
   onToggleViewMode,
+  onExitWideMode,
+  onCopyDocument,
   onOpenExport,
   agentInstructionsEnabled,
   onCopyAgentInstructions,
@@ -161,6 +175,7 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
   const [openDisclosure, setOpenDisclosure] = useState<ReviewDisclosure>(null);
   const [commentText, setCommentText] = useState('');
   const [commentGeneralOnly, setCommentGeneralOnly] = useState(false);
+  const [copiedDocument, setCopiedDocument] = useState(false);
 
   // Open comments disclosure when requested from Context Tree ("Feedback" or node note pill)
   useEffect(() => {
@@ -319,13 +334,98 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
         (activeDecision.spec.items.length > 0 || activeDecision.menuFooter || (annotateMode && onAnnotateExit)),
     );
 
+  const isSendPrimary =
+    !goalSetupMode &&
+    !archiveMode &&
+    !useCallbackMode &&
+    (activeDecision?.spec.primary.icon === 'send' || annotationCount > 0 || Boolean(hasFeedbackToSend));
+
+  const primaryIconId = isSendPrimary ? 'iconoir-send' : 'iconoir-check';
+
+  const canTogglePinpoint =
+    !goalSetupMode &&
+    !archiveMode &&
+    !documentReadOnly &&
+    activeView === 'plan' &&
+    (isHtmlSurface ? Boolean(onToggleHtmlAnnotate) : Boolean(onInputMethodChange));
+
+  const isPinpointActive = isHtmlSurface ? htmlAnnotateArmed : inputMethod === 'pinpoint';
+
+  const handleTogglePinpoint = () => {
+    if (isHtmlSurface) {
+      onToggleHtmlAnnotate?.();
+      return;
+    }
+    onInputMethodChange?.(inputMethod === 'pinpoint' ? 'drag' : 'pinpoint');
+  };
+
+  const handleSendFromComments = () => {
+    if (busy) return;
+    const trimmed = commentText.trim();
+    if (trimmed && !documentReadOnly && onSendWithComment) {
+      setOpenDisclosure(null);
+      setCommentText('');
+      onSendWithComment(trimmed, activeAnchorNode);
+      return;
+    }
+    handlePrimaryClick();
+  };
+
+  const handleCopyDocClick = async () => {
+    if (!onCopyDocument) return;
+    const ok = await onCopyDocument();
+    if (ok !== false) {
+      setCopiedDocument(true);
+      setTimeout(() => setCopiedDocument(false), 1800);
+    }
+  };
+
   const handleThemeToggle = () => {
     setMode(resolvedMode === 'light' ? 'dark' : 'light');
   };
 
   const recentComments = annotations.slice(-4).reverse();
 
-  if (!isOpen) return null;
+  if (!isOpen) {
+    if (wideModeType === null) return null;
+    return (
+      <div className="asis-review-lane is-wide-pill-lane" data-print-hide>
+        <div className="asis-wide-pill" id="review-wide-pill" role="region" aria-label="Controles de foco">
+          <button
+            type="button"
+            className="review-btn review-btn-primary asis-wide-pill-primary"
+            id="review-wide-primary"
+            title={primaryTitle}
+            disabled={primaryDisabled}
+            onClick={handlePrimaryClick}
+          >
+            <AsisIcon id={primaryIconId} className="ui-icon review-btn-icon" />
+            <span>{primaryLabel}</span>
+          </button>
+          <button
+            type="button"
+            className="review-btn asis-wide-pill-btn"
+            id="review-exit-wide"
+            onClick={() => (onExitWideMode ? onExitWideMode() : onToggleViewMode(wideModeType))}
+          >
+            {wideModeType === 'focus' ? 'Salir de foco' : 'Salir de ancho'}
+          </button>
+          {onReopen && (
+            <button
+              type="button"
+              className="icon-btn asis-wide-pill-reopen"
+              id="review-open"
+              aria-label="Abrir revisión"
+              title="Abrir tarjeta de revisión"
+              onClick={onReopen}
+            >
+              <AsisIcon id="iconoir-check-circle" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="asis-review-lane" data-print-hide>
@@ -380,7 +480,7 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
                     disabled={primaryDisabled}
                     onClick={handlePrimaryClick}
                   >
-                    <AsisIcon id="iconoir-check" className="ui-icon review-btn-icon" />
+                    <AsisIcon id={primaryIconId} className="ui-icon review-btn-icon" />
                     <span id="review-approve-lbl">{primaryLabel}</span>
                   </button>
 
@@ -493,6 +593,50 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
               )}
             </div>
 
+            {wideModeType !== null && (
+              <div className="review-item">
+                <button
+                  type="button"
+                  className="review-sub-btn review-exit-wide-btn"
+                  id="review-exit-wide"
+                  onClick={() => (onExitWideMode ? onExitWideMode() : onToggleViewMode(wideModeType))}
+                >
+                  {wideModeType === 'focus' ? 'Salir de foco' : 'Salir de ancho'}
+                </button>
+              </div>
+            )}
+
+            {/* Row: Cruz de feedback (Pinpoint) */}
+            {canTogglePinpoint && (
+              <div className="review-item">
+                <button
+                  type="button"
+                  className={`review-row-btn review-pinpoint-btn${isPinpointActive ? ' is-pinpoint-on' : ''}`}
+                  id="review-pinpoint-toggle"
+                  aria-pressed={isPinpointActive}
+                  aria-label={isPinpointActive ? 'Cruz de feedback activa' : isHtmlSurface ? 'Modo navegar' : 'Modo seleccionar'}
+                  title={
+                    isHtmlSurface
+                      ? isPinpointActive
+                        ? 'Cruz activa: clic en un elemento del HTML para comentar (clic aquí para navegar)'
+                        : 'Modo navegar: clic aquí para activar la cruz de feedback'
+                      : isPinpointActive
+                        ? 'Cruz activa: clic en un bloque para comentar (clic aquí para seleccionar texto)'
+                        : 'Modo seleccionar texto: clic aquí para activar la cruz de feedback'
+                  }
+                  onClick={handleTogglePinpoint}
+                >
+                  <AsisIcon id="iconoir-crosshair" className="ui-icon review-row-icon" />
+                  <span className="review-row-label">
+                    {isPinpointActive ? 'Cruz activa' : isHtmlSurface ? 'Navegar' : 'Seleccionar'}
+                  </span>
+                  <span className={`review-row-badge${isPinpointActive ? ' is-active' : ''}`} id="review-pinpoint-state">
+                    {isPinpointActive ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Row: Comentarios */}
             {!goalSetupMode && (
               <div className="review-item">
@@ -551,10 +695,44 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
                           onChange={(e) => setCommentText(e.target.value)}
                           required
                         />
-                        <button type="submit" className="review-btn review-btn-compact">
-                          Agregar
-                        </button>
+                        <div className="review-comment-actions">
+                          <button
+                            type="submit"
+                            className="review-btn review-btn-compact"
+                            title="Guarda la nota en el borrador local"
+                          >
+                            Agregar nota
+                          </button>
+                          {!goalSetupMode && !archiveMode && !useCallbackMode && (annotationCount > 0 || commentText.trim().length > 0 || Boolean(hasFeedbackToSend)) && (
+                            <button
+                              type="button"
+                              className="review-btn review-btn-primary review-btn-compact review-btn-send-inline"
+                              id="review-comments-send"
+                              disabled={busy}
+                              onClick={handleSendFromComments}
+                            >
+                              <AsisIcon id="iconoir-send" className="ui-icon review-btn-icon" />
+                              <span>Enviar feedback</span>
+                            </button>
+                          )}
+                        </div>
+                        <p className="review-comment-hint">
+                          Agregar nota guarda en el borrador local; usa Enviar feedback para enviarlo.
+                        </p>
                       </form>
+                    )}
+
+                    {documentReadOnly && !goalSetupMode && !archiveMode && !useCallbackMode && (annotationCount > 0 || Boolean(hasFeedbackToSend)) && (
+                      <button
+                        type="button"
+                        className="review-btn review-btn-primary review-btn-compact review-btn-send-inline"
+                        id="review-comments-send"
+                        disabled={busy}
+                        onClick={handleSendFromComments}
+                      >
+                        <AsisIcon id="iconoir-send" className="ui-icon review-btn-icon" />
+                        <span>Enviar feedback</span>
+                      </button>
                     )}
 
                     <button
@@ -688,29 +866,51 @@ export const AsisReviewCard: React.FC<AsisReviewCardProps> = ({
                       type="button"
                       className={`review-sub-btn${isEditingMarkdown ? ' is-active' : ''}`}
                       id="review-edit-toggle"
-                      onClick={onEditToggle}
+                      onClick={() => {
+                        setOpenDisclosure(null);
+                        onEditToggle();
+                      }}
                     >
                       {isEditingMarkdown ? 'Terminar edición' : 'Editar'}
                     </button>
                   )}
 
-                  {canUseWideMode && !isHtmlSurface && (
+                  {canUseWideMode && (
                     <>
-                      <button
-                        type="button"
-                        className={`review-sub-btn${wideModeType === 'wide' ? ' is-active' : ''}`}
-                        onClick={() => onToggleViewMode('wide')}
-                      >
-                        Ancho
-                      </button>
+                      {!isHtmlSurface && (
+                        <button
+                          type="button"
+                          className={`review-sub-btn${wideModeType === 'wide' ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setOpenDisclosure(null);
+                            onToggleViewMode('wide');
+                          }}
+                        >
+                          Ancho
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={`review-sub-btn${wideModeType === 'focus' ? ' is-active' : ''}`}
-                        onClick={() => onToggleViewMode('focus')}
+                        onClick={() => {
+                          setOpenDisclosure(null);
+                          onToggleViewMode('focus');
+                        }}
                       >
                         Foco
                       </button>
                     </>
+                  )}
+
+                  {onCopyDocument && (
+                    <button
+                      type="button"
+                      className="review-sub-btn"
+                      id="review-copy-document"
+                      onClick={() => { void handleCopyDocClick(); }}
+                    >
+                      {copiedDocument ? '✓ Documento copiado' : 'Copiar documento'}
+                    </button>
                   )}
 
                   <button

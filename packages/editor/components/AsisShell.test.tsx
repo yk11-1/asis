@@ -120,9 +120,14 @@ function setInputValue(
 function createMockFetch(options: {
   mode?: 'plan' | 'annotate';
   plan?: string;
+  renderAs?: 'markdown' | 'html';
+  rawHtml?: string;
+  gate?: boolean;
+  sourceSave?: boolean;
 } = {}): typeof fetch {
   const mode = options.mode ?? 'plan';
   const plan = options.plan ?? SAMPLE_PLAN;
+  const renderAs = options.renderAs ?? 'markdown';
 
   return async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : String(input);
@@ -141,9 +146,34 @@ function createMockFetch(options: {
 
     if (url.pathname === '/api/plan') {
       return Response.json({
-        plan,
+        plan: renderAs === 'html' ? '' : plan,
         origin: 'claude-code',
-        ...(mode === 'annotate' ? { mode: 'annotate', filePath: '/tmp/plan.md', gate: false } : {}),
+        ...(mode === 'annotate'
+          ? {
+              mode: 'annotate',
+              filePath: renderAs === 'html' ? '/tmp/plan.html' : '/tmp/plan.md',
+              gate: options.gate ?? false,
+            }
+          : {}),
+        ...(renderAs === 'html'
+          ? { renderAs: 'html', rawHtml: options.rawHtml ?? '<h1>HTML Plan</h1><p>Contenido de prueba.</p>' }
+          : {}),
+        ...(options.sourceSave
+          ? {
+              sourceSave: {
+                enabled: true,
+                kind: 'local-text-file',
+                scope: 'single-file',
+                path: '/tmp/plan.md',
+                basename: 'plan.md',
+                language: 'markdown',
+                hash: 'sha256:plan',
+                mtimeMs: 1000,
+                size: plan.length,
+                eol: 'lf',
+              },
+            }
+          : {}),
         repoInfo: { display: 'mr/asis-planner', branch: 'feat/asis-ui-fase-1' },
         sharingEnabled: false,
         versionInfo: { version: 2, totalVersions: 2, project: 'asis-planner' },
@@ -167,7 +197,14 @@ function createMockFetch(options: {
   };
 }
 
-async function mountApp(options: { mode?: 'plan' | 'annotate'; plan?: string } = {}): Promise<void> {
+async function mountApp(options: {
+  mode?: 'plan' | 'annotate';
+  plan?: string;
+  renderAs?: 'markdown' | 'html';
+  rawHtml?: string;
+  gate?: boolean;
+  sourceSave?: boolean;
+} = {}): Promise<void> {
   fetchCalls = [];
   resetSkillCatalogCache();
   document.documentElement.dataset.mode = 'light';
@@ -448,9 +485,10 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     });
     await settle();
 
-    // Badge updates and primary action becomes Send Feedback
+    // Badge updates and primary action becomes Send Feedback with send icon
     expect(document.querySelector('#review-comments-count')?.textContent?.trim()).toBe('1');
     expect(document.querySelector('#review-approve-lbl')?.textContent).toContain('Send Feedback');
+    expect(document.querySelector('#review-approve use')?.getAttribute('href')).toBe('#iconoir-send');
 
     // Click primary action -> POST /api/feedback
     await click(document.querySelector('#review-approve'));
@@ -459,5 +497,125 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     const feedbackCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
     expect(feedbackCall).toBeDefined();
     expect(JSON.stringify(feedbackCall?.body)).toContain('Ajustar margen del rail');
+  });
+
+  test('R3 & R2: minimalist Focus Mode has 0 top-bar buttons, starts with pinpoint active in MD & HTML, and exposes Copiar documento in Opciones', async () => {
+    await mountApp({ mode: 'annotate', gate: true });
+
+    const main = document.querySelector('main[data-print-region="document"]');
+    expect(main).not.toBeNull();
+    expect(main?.querySelector('[data-sticky-header-lane="true"]')).toBeNull();
+    expect(main?.querySelector('[data-sticky-actions]')).toBeNull();
+    expect(document.body.textContent).not.toContain('how does this work?');
+    const floatingEditButtons = [...document.querySelectorAll('main[data-print-region="document"] button')].filter((b) =>
+      ['Wide', 'Focus', 'Edit', 'Global comment', 'Copy plan', 'Copy file'].includes(b.textContent?.trim() || ''),
+    );
+    expect(floatingEditButtons).toHaveLength(0);
+
+    // Pinpoint Cruz starts active in MD and toggles Cruz activa <-> Seleccionar
+    const pinpointBtn = document.querySelector('#review-pinpoint-toggle');
+    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinpointBtn?.textContent).toContain('Cruz activa');
+    await click(pinpointBtn);
+    await settle();
+    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(pinpointBtn?.textContent).toContain('Seleccionar');
+    await click(pinpointBtn);
+    await settle();
+    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Copiar documento exists inside Opciones
+    await click(document.querySelector('#review-options-toggle'));
+    await settle();
+    expect(document.querySelector('#review-copy-document')?.textContent).toContain('Copiar documento');
+
+    // Unmount and verify HTML surface also starts with Cruz activa (htmlAnnotateArmed)
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    host?.remove();
+    host = null;
+
+    await mountApp({ mode: 'annotate', gate: true, renderAs: 'html' });
+    const htmlPinpointBtn = document.querySelector('#review-pinpoint-toggle');
+    expect(htmlPinpointBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(htmlPinpointBtn?.textContent).toContain('Cruz activa');
+    await click(htmlPinpointBtn);
+    await settle();
+    expect(htmlPinpointBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(htmlPinpointBtn?.textContent).toContain('Navegar');
+  });
+
+  test('R1: Comentarios direct Enviar feedback sends note, Focus/Wide keeps submit pill, and Edit auto-commits unsaved source buffer', async () => {
+    await mountApp({ mode: 'annotate', gate: true, sourceSave: true });
+
+    // Direct Enviar feedback inside Comentarios
+    await click(document.querySelector('#review-comments-toggle'));
+    await settle();
+    const textarea = document.querySelector<HTMLTextAreaElement>('#review-comment')!;
+    await setInputValue(textarea, 'Feedback directo desde comentarios');
+    await settle();
+    const directSendBtn = document.querySelector('#review-comments-send');
+    expect(directSendBtn).not.toBeNull();
+    await click(directSendBtn);
+    await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
+    const directCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
+    expect(JSON.stringify(directCall?.body)).toContain('Feedback directo desde comentarios');
+
+    // Remount to test Wide/Focus + Edit auto-commit
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    host?.remove();
+    host = null;
+
+    await mountApp({ mode: 'annotate', gate: true, sourceSave: true });
+
+    // Activate Focus from Opciones -> card & primary stay mounted, closing shows floating pill
+    await click(document.querySelector('#review-options-toggle'));
+    await settle();
+    const focoBtn = [...document.querySelectorAll('#review-options button')].find((b) => b.textContent?.trim() === 'Foco');
+    await click(focoBtn);
+    await settle();
+    expect(document.querySelector('.asis-shell.is-wide-mode')).not.toBeNull();
+    expect(document.querySelector('#review-bar')).not.toBeNull();
+    expect(document.querySelector('#review-exit-wide')).not.toBeNull();
+
+    // Closing review card in Focus shows minimalist pill with primary + exit + reopen
+    await click(document.querySelector('#review-close'));
+    await settle();
+    expect(document.querySelector('#review-wide-pill')).not.toBeNull();
+    expect(document.querySelector('#review-wide-primary')).not.toBeNull();
+    expect(document.querySelector('#review-open')).not.toBeNull();
+    await click(document.querySelector('#review-open'));
+    await settle();
+    expect(document.querySelector('#review-bar')).not.toBeNull();
+
+    // Enter Edit mode via Opciones -> Editar and mutate CodeMirror buffer without clicking Done/Save
+    await click(document.querySelector('#review-options-toggle'));
+    await settle();
+    await click(document.querySelector('#review-edit-toggle'));
+    await waitFor(() => Boolean(document.querySelector('.cm-editor .cm-content')));
+
+    const content = document.querySelector<HTMLElement>('.cm-editor .cm-content') as unknown as {
+      cmTile?: { view?: { state: { doc: { toString(): string } }; dispatch(spec: unknown): void } };
+      cmView?: { view?: { state: { doc: { toString(): string } }; dispatch(spec: unknown): void } };
+    };
+    const cmView = content.cmTile?.view ?? content.cmView?.view;
+    expect(cmView).toBeDefined();
+    await act(async () => {
+      cmView!.dispatch({ changes: { from: 0, insert: 'EDICION_CANARIA ' } });
+    });
+    await waitFor(() => document.querySelector('#review-approve-lbl')?.textContent?.includes('Send Feedback') ?? false);
+    expect(document.querySelector('#review-approve-lbl')?.textContent).toContain('Send Feedback');
+    expect(document.querySelector('#review-approve use')?.getAttribute('href')).toBe('#iconoir-send');
+
+    await click(document.querySelector('#review-approve'));
+    await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
+    expect(document.querySelector('[data-plannotator-confirm-dialog="true"]')).toBeNull();
+    const editCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
+    expect(JSON.stringify(editCall?.body)).toContain('EDICION_CANARIA');
   });
 });

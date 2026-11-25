@@ -47,8 +47,8 @@ describe.if(hasDom)('resolveInputMethod (pure)', () => {
     expect(inputMethodModule!.resolveInputMethod('html', null, null, NOW)).toBe('pinpoint');
   });
 
-  test('markdown surface with nothing saved keeps the drag default', () => {
-    expect(inputMethodModule!.resolveInputMethod('markdown', null, null, NOW)).toBe('drag');
+  test('markdown surface with nothing saved defaults to pinpoint', () => {
+    expect(inputMethodModule!.resolveInputMethod('markdown', null, null, NOW)).toBe('pinpoint');
   });
 
   test('a markdown-era saved preference never suppresses the HTML default', () => {
@@ -73,37 +73,39 @@ describe.if(hasDom)('resolveInputMethod (pure)', () => {
   });
 
   test('HTML choice never leaks into markdown resolution', () => {
-    expect(inputMethodModule!.resolveInputMethod('markdown', null, fresh('pinpoint'), NOW)).toBe('drag');
+    expect(inputMethodModule!.resolveInputMethod('markdown', null, fresh('drag'), NOW)).toBe('pinpoint');
+    expect(inputMethodModule!.resolveInputMethod('markdown', 'drag', fresh('pinpoint'), NOW)).toBe('drag');
     expect(inputMethodModule!.resolveInputMethod('markdown', 'pinpoint', fresh('drag'), NOW)).toBe('pinpoint');
   });
 
   test('the markdown preference deliberately has no TTL', () => {
     expect(inputMethodModule!.resolveInputMethod('markdown', 'pinpoint', null, NOW)).toBe('pinpoint');
+    expect(inputMethodModule!.resolveInputMethod('markdown', 'drag', null, NOW)).toBe('drag');
   });
 
   test('garbage saved values fall back to the surface default', () => {
     expect(inputMethodModule!.resolveInputMethod('html', 'bogus', 'bogus', NOW)).toBe('pinpoint');
     expect(inputMethodModule!.resolveInputMethod('html', null, '{"m":"bogus","savedAt":' + NOW + '}', NOW)).toBe('pinpoint');
     expect(inputMethodModule!.resolveInputMethod('html', null, '{"m":"drag","savedAt":"soon"}', NOW)).toBe('pinpoint');
-    expect(inputMethodModule!.resolveInputMethod('markdown', 'bogus', 'bogus', NOW)).toBe('drag');
+    expect(inputMethodModule!.resolveInputMethod('markdown', 'bogus', 'bogus', NOW)).toBe('pinpoint');
   });
 });
 
 describe.if(hasDom)('getInputMethod / saveInputMethod (cookie round trip)', () => {
-  test('first run: HTML resolves pinpoint, markdown resolves drag', () => {
+  test('first run: HTML resolves pinpoint, markdown resolves pinpoint', () => {
     expect(inputMethodModule!.getInputMethod('html')).toBe('pinpoint');
-    expect(inputMethodModule!.getInputMethod('markdown')).toBe('drag');
-    expect(inputMethodModule!.getInputMethod()).toBe('drag');
+    expect(inputMethodModule!.getInputMethod('markdown')).toBe('pinpoint');
+    expect(inputMethodModule!.getInputMethod()).toBe('pinpoint');
   });
 
   test('saving on the HTML surface persists (timestamped) for HTML only', () => {
     inputMethodModule!.saveInputMethod('drag', 'html');
     expect(inputMethodModule!.getInputMethod('html')).toBe('drag');
-    expect(inputMethodModule!.getInputMethod('markdown')).toBe('drag');
+    expect(inputMethodModule!.getInputMethod('markdown')).toBe('pinpoint');
 
     inputMethodModule!.saveInputMethod('pinpoint', 'html');
     expect(inputMethodModule!.getInputMethod('html')).toBe('pinpoint');
-    expect(inputMethodModule!.getInputMethod('markdown')).toBe('drag');
+    expect(inputMethodModule!.getInputMethod('markdown')).toBe('pinpoint');
   });
 
   test('refreshInputMethodStamp re-stamps the HTML record', () => {

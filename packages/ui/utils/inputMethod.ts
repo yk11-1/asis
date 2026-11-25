@@ -4,7 +4,7 @@ import type { InputMethod } from '../types';
 
 const STORAGE_KEY = 'plannotator-input-method';
 const HTML_STORAGE_KEY = 'plannotator-input-method-html';
-const DEFAULT_METHOD: InputMethod = 'drag';
+const DEFAULT_METHOD: InputMethod = 'pinpoint';
 /**
  * Raw-HTML sessions default to Pinpoint: arbitrary pages are element-shaped,
  * not prose-shaped, so click-an-element is the natural first gesture.
