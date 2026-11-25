@@ -5,7 +5,8 @@ import { parseMarkdownToBlocks } from '@plannotator/ui/utils/parser';
 import { resetSkillCatalogCache } from '@plannotator/ui/utils/skillCatalog';
 import { CompletionOverlay } from '@plannotator/ui/components/CompletionOverlay';
 import { setAutoCloseDelay } from '@plannotator/ui/utils/storage';
-import { deriveContextTree, validateEdgeConnection } from './AsisContextTreeView';
+import { computeBottomUpTreeLayout, type AsisChronicleTree } from '@plannotator/shared/asis-context-tree';
+import { deriveFallbackChronicleTree } from './AsisContextTreeView';
 
 const hasDom = typeof document !== 'undefined';
 
@@ -119,6 +120,83 @@ function setInputValue(
   });
 }
 
+const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
+  version: 1,
+  project: {
+    name: 'Asis',
+    repoDisplay: 'yk11-1/asis',
+    githubUrl: 'https://github.com/yk11-1/asis',
+    defaultBranch: 'main',
+  },
+  pillars: [
+    { id: 'motor', label: 'Motor de Plan', colorToken: 'chart-1', summary: 'Decisiones reales' },
+    { id: 'ui', label: 'UI & Foco', colorToken: 'chart-2', summary: 'Papel Puro' },
+    { id: 'arbol', label: 'Árbol de Contexto', colorToken: 'chart-3', summary: 'Abajo → arriba' },
+    { id: 'metodo', label: 'Método Evidencia', colorToken: 'chart-4', summary: '4 bloques' },
+  ],
+  phases: [
+    {
+      id: 'sesion-1',
+      order: 1,
+      label: 'Sesión 1 · Shell Papel Puro',
+      status: 'closed-main',
+      date: '2026-11-24',
+      branch: 'main',
+      commitSha: '361b1417d',
+      summary: 'Rail 56px y Review Card acoplada al Timeline.',
+    },
+    {
+      id: 'sesion-2',
+      order: 2,
+      label: 'Sesión 2 · Árbol v2',
+      status: 'active',
+      date: '2026-11-25',
+      branch: 'feat/asis-ui-fase-1',
+      summary: 'Árbol abajo → arriba con barra única y Study Drawer.',
+      whyNotInMain: 'Validación en rama aislada antes de merge.',
+    },
+  ],
+  nodes: [
+    {
+      id: 'shell-base',
+      title: 'Shell Papel Puro',
+      subtitle: 'Rail 56px + Timeline',
+      pillarId: 'ui',
+      phaseId: 'sesion-1',
+      status: 'main',
+      branch: 'main',
+      commitSha: '361b1417d',
+      githubPath: 'packages/editor/styles/asis-shell.css',
+      evidence: {
+        whatIs: 'Shell base en main.',
+        whatIsNot: 'No es el editor viejo.',
+        backing: 'asis-shell.css',
+        gapsAndGit: 'Integrado en main @ 361b1417d.',
+        verification: 'AsisShell.test.tsx verde.',
+      },
+    },
+    {
+      id: 'arbol-v2',
+      title: 'Motor Abajo → Arriba',
+      subtitle: 'Raíz abajo, pasado plegado, conceptos arriba',
+      pillarId: 'arbol',
+      phaseId: 'sesion-2',
+      status: 'active',
+      branch: 'feat/asis-ui-fase-1',
+      whyNotInMain: 'En validación canaria.',
+      prdPath: '.asis/TREE.md',
+      githubPath: 'packages/shared/asis-context-tree.ts',
+      evidence: {
+        whatIs: 'Layout determinista sin solapamientos.',
+        whatIsNot: 'No permite arrastrar flechas manualmente.',
+        backing: 'packages/shared/asis-context-tree.ts',
+        gapsAndGit: 'Rama feat/asis-ui-fase-1.',
+        verification: 'asis-context-tree.test.ts verde.',
+      },
+    },
+  ],
+};
+
 function createMockFetch(options: {
   mode?: 'plan' | 'annotate';
   plan?: string;
@@ -129,6 +207,8 @@ function createMockFetch(options: {
   serverSession?: string;
   roundSnapshots?: Array<{ version: number; plan: string }>;
   versionInfo?: { version: number; totalVersions: number; project: string };
+  chronicleTree?: AsisChronicleTree | null;
+  projectRoot?: string;
 } = {}): typeof fetch {
   const mode = options.mode ?? 'plan';
   const plan = options.plan ?? SAMPLE_PLAN;
@@ -180,13 +260,24 @@ function createMockFetch(options: {
               },
             }
           : {}),
-        repoInfo: { display: 'mr/asis-planner', branch: 'feat/asis-ui-fase-1' },
+        ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}),
+        repoInfo: { display: 'yk11-1/asis', branch: 'feat/asis-ui-fase-1' },
         sharingEnabled: false,
         versionInfo: options.versionInfo ?? { version: 2, totalVersions: 2, project: 'asis-planner' },
         previousPlan: '# Plan de Arquitectura Asis\n\nVersión anterior.\n',
         ...(options.roundSnapshots ? { roundSnapshots: options.roundSnapshots } : {}),
         serverConfig: {},
       });
+    }
+    if (url.pathname === '/api/doc' && url.searchParams.get('path') === '.asis/tree.json') {
+      if (options.chronicleTree) {
+        return Response.json({
+          markdown: JSON.stringify(options.chronicleTree),
+          filepath: `${options.projectRoot ?? '/tmp'}/.asis/tree.json`,
+          renderAs: 'code',
+        });
+      }
+      return Response.json({ error: 'File not found' }, { status: 404 });
     }
     if (url.pathname === '/api/skills') {
       return Response.json({ skills: MOCK_SKILLS });
@@ -214,6 +305,8 @@ async function mountApp(options: {
   serverSession?: string;
   roundSnapshots?: Array<{ version: number; plan: string }>;
   versionInfo?: { version: number; totalVersions: number; project: string };
+  chronicleTree?: AsisChronicleTree | null;
+  projectRoot?: string;
 } = {}): Promise<void> {
   fetchCalls = [];
   resetSkillCatalogCache();
@@ -232,75 +325,41 @@ async function mountApp(options: {
   await settle();
 }
 
-describe('AsisContextTreeView pure derivation and graph validation (R3)', () => {
-  test('derives main lane + branch lane nodes from Markdown headings, task status, files, and skills', () => {
+describe('AsisContextTreeView compact bottom-up fallback derivation (R1)', () => {
+  test('derives compact bottom-up chronicle from Markdown headings (capped at 6 concepts, never 24 H1-H3 boxes)', () => {
     const blocks = parseMarkdownToBlocks(SAMPLE_PLAN);
-    const graph = deriveContextTree({
+    const tree = deriveFallbackChronicleTree({
       markdown: SAMPLE_PLAN,
       blocks,
       isHtmlSurface: false,
-      repoDisplay: 'mr/asis-planner',
-      knownSkills: ['asis-review'],
+      repoDisplay: 'yk11-1/asis',
+      branch: 'feat/asis-ui-fase-1',
     });
 
-    expect(graph.sourceKind).toBe('headings');
-    expect(graph.nodes.length).toBe(4);
-    expect(graph.edges.length).toBe(3);
+    expect(tree.version).toBe(1);
+    expect(tree.nodes.length).toBeLessThanOrEqual(6);
+    expect(tree.nodes.length).toBeGreaterThanOrEqual(2);
 
-    const doneNode = graph.nodes.find((n) => n.data.label.includes('Fase 1'));
-    expect(doneNode?.status).toBe('✓ Hecho');
-
-    const branchNode = graph.nodes.find((n) => n.data.label.includes('Iconoir'));
-    expect(branchNode?.isBranch).toBe(true);
-    expect(branchNode?.data.files).toContain('packages/editor/components/AsisWorkspaceSidebar.tsx');
-
-    const rootNode = graph.nodes[0];
-    expect(rootNode.data.skills).toContain('asis-review');
+    const layout = computeBottomUpTreeLayout(tree, 'focus');
+    const root = layout.nodes.find((n) => n.kind === 'root')!;
+    const active = layout.nodes.find((n) => n.kind === 'phase-active')!;
+    const concepts = layout.nodes.filter((n) => n.kind === 'concept');
+    expect(root.y).toBeGreaterThan(active.y);
+    for (const c of concepts) {
+      expect(active.y).toBeGreaterThan(c.y);
+    }
   });
 
-  test('loads explicit fenced ```context-tree JSON block directly', () => {
-    const md = [
-      '# Plan',
-      '',
-      '```context-tree',
-      JSON.stringify({
-        nodes: [
-          { id: 'n1', code: '01 · RAÍZ', status: '✓ Hecho', position: { x: 24, y: 34 }, data: { label: 'Inicio', detail: 'base', tool: 'setup' } },
-          { id: 'n2', code: '02 · FIN', status: 'En curso', position: { x: 286, y: 34 }, data: { label: 'Entrega', detail: 'build', tool: 'review' } },
-        ],
-        edges: [{ source: 'n1', target: 'n2' }],
-      }),
-      '```',
-    ].join('\n');
-    const blocks = parseMarkdownToBlocks(md);
-    const graph = deriveContextTree({ markdown: md, blocks, isHtmlSurface: false });
-    expect(graph.sourceKind).toBe('fenced-json');
-    expect(graph.nodes.map((n) => n.id)).toEqual(['n1', 'n2']);
-    expect(graph.edges.length).toBe(1);
-  });
-
-  test('generates a populated root node for HTML or headingless documents', () => {
-    const graph = deriveContextTree({
+  test('generates a clean single-card fallback for HTML or headingless documents', () => {
+    const tree = deriveFallbackChronicleTree({
       markdown: '',
       blocks: [],
       isHtmlSurface: true,
       documentName: 'design-lab.html',
       sourceFilePath: '/tmp/design-lab.html',
     });
-    expect(graph.sourceKind).toBe('document');
-    expect(graph.nodes.length).toBeGreaterThanOrEqual(1);
-    expect(graph.nodes[0].data.label).toContain('design-lab.html');
-  });
-
-  test('rejects self-links, duplicates, and cycles', () => {
-    const blocks = parseMarkdownToBlocks('# A\n\n## B\n\n## C\n');
-    const graph = deriveContextTree({ markdown: '# A\n\n## B\n\n## C\n', blocks, isHtmlSurface: false });
-    const [a, b, c] = graph.nodes;
-
-    expect(validateEdgeConnection(graph, a.id, a.id)).toBe('Un nodo no puede conectarse consigo mismo.');
-    expect(validateEdgeConnection(graph, a.id, b.id)).toBe('Esta conexión ya existe.');
-    expect(validateEdgeConnection(graph, c.id, a.id)).toBe('Esta conexión crearía un ciclo.');
-    expect(validateEdgeConnection(graph, a.id, c.id)).toBeNull();
+    expect(tree.nodes.length).toBe(1);
+    expect(tree.nodes[0].title).toContain('design-lab.html');
   });
 });
 
@@ -411,45 +470,70 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('#workspace-panel')).toBeNull();
   });
 
-  test('R1–R3: Context Tree is fullscreen with topbar-only controls, no bottom blocks, functional sidebar, and full CRUD/connect/undo/zoom/Plan flow', async () => {
-    await mountApp();
+  test('R3–R4: Context Tree v2 renders bottom-up chronicle with unified topbar Approve, zero right lane, zero manual diagram tools, Focus/All toggle, GitHub link, and floating Study Drawer', async () => {
+    await mountApp({
+      mode: 'plan',
+      chronicleTree: SAMPLE_CHRONICLE_TREE,
+      projectRoot: '/tmp/asis-repo',
+    });
 
     // Open Context Tree via Timeline button
     await click(document.querySelector('#back-to-tree'));
+    await waitFor(() => Boolean(document.querySelector('#graph-nodes [data-node="arbol-v2"]')));
     await settle();
+
     const viewTree = document.querySelector('#view-tree');
     expect(viewTree).not.toBeNull();
-    expect(document.querySelector('.asis-shell.is-tree-view')).not.toBeNull();
+    expect(document.querySelector('.asis-shell.is-tree-view.is-review-topbar')).not.toBeNull();
     expect(document.querySelector('.asis-center-stage.is-tree-view')).not.toBeNull();
 
-    // R3: Zero legacy blocks below or outside canvas (.inspector, .graph-status, #graph-editor, .tree-head)
+    // Zero floating right lane in Tree view — 100% width with review integrated into .graph-topbar
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
+    expect(document.querySelector('.graph-topbar [data-review-placement="topbar"]')).not.toBeNull();
+    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
+    expect(document.querySelector('.graph-topbar #review-approve')).not.toBeNull();
+    expect(document.querySelector('.graph-topbar #review-comments-toggle')).not.toBeNull();
+    expect(document.querySelector('.graph-topbar #review-skills')).not.toBeNull();
+    expect(document.querySelector('.graph-topbar #review-options-toggle')).not.toBeNull();
+
+    // Zero legacy diagram buttons, zero manual ports, zero blocks below #graph-viewport
+    expect(document.querySelector('#graph-add')).toBeNull();
+    expect(document.querySelector('#graph-edit')).toBeNull();
+    expect(document.querySelector('#graph-connect-toggle')).toBeNull();
+    expect(document.querySelector('#graph-remove')).toBeNull();
+    expect(document.querySelector('#graph-undo')).toBeNull();
+    expect(document.querySelector('#graph-export')).toBeNull();
+    expect(document.querySelector('[data-port]')).toBeNull();
     expect(document.querySelector('.inspector')).toBeNull();
     expect(document.querySelector('.graph-status')).toBeNull();
-    expect(document.querySelector('#graph-editor')).toBeNull();
-    expect(document.querySelector('.tree-head')).toBeNull();
 
-    // Nothing after #graph-viewport inside .graph-stage, and .graph-stage is the only child of #view-tree
     const stage = viewTree!.querySelector('.graph-stage');
     expect(stage).not.toBeNull();
     expect(viewTree!.children.length).toBe(1);
-    expect(stage!.lastElementChild?.id).toBe('graph-viewport');
     expect(stage!.firstElementChild?.classList.contains('graph-topbar')).toBe(true);
+    expect(stage!.lastElementChild?.id).toBe('graph-viewport');
 
-    // R1: Left sidebar stays present and opens its workspace panel on top of Context Tree
-    const skillsRailBtn = document.querySelector('[data-rail-open="card-skills"]');
-    expect(skillsRailBtn).not.toBeNull();
-    await click(skillsRailBtn);
+    // GitHub link points directly to .asis/TREE.md
+    const ghLink = document.querySelector<HTMLAnchorElement>('#tree-github-link');
+    expect(ghLink?.getAttribute('href')).toBe('https://github.com/yk11-1/asis/blob/main/.asis/TREE.md');
+
+    // Bottom-up order in Focus mode: root > past-capsule > phase-active > concept
+    const topOf = (selector: string) =>
+      Number.parseFloat(document.querySelector<HTMLElement>(selector)!.style.top);
+    expect(topOf('[data-node-kind="root"]')).toBeGreaterThan(topOf('[data-node-kind="past-capsule"]'));
+    expect(topOf('[data-node-kind="past-capsule"]')).toBeGreaterThan(topOf('[data-node-kind="phase-active"]'));
+    expect(topOf('[data-node-kind="phase-active"]')).toBeGreaterThan(topOf('[data-node="arbol-v2"]'));
+
+    // Toggle Todo <-> Foco expands closed phases and folds them back
+    await click(document.querySelector('#tree-mode-all'));
     await settle();
-    expect(document.querySelector('#workspace-panel')).not.toBeNull();
-    await click(skillsRailBtn);
+    expect(document.querySelector('[data-node-kind="past-capsule"]')).toBeNull();
+    expect(document.querySelector('[data-node="phase:sesion-1"]')).not.toBeNull();
+    await click(document.querySelector('#tree-mode-focus'));
     await settle();
-    expect(document.querySelector('#workspace-panel')).toBeNull();
+    expect(document.querySelector('[data-node-kind="past-capsule"]')).not.toBeNull();
 
-    const initialNodes = document.querySelectorAll('#graph-nodes .node-card');
-    expect(initialNodes.length).toBe(4);
-    expect(document.querySelector('#graph-count')?.textContent).toContain('4 nodos');
-
-    // R2: Zoom controls in topbar
+    // Zoom controls in topbar
     const initialZoom = document.querySelector('#graph-zoom')?.textContent;
     await click(document.querySelector('#graph-zoom-in'));
     await settle();
@@ -459,119 +543,48 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await click(document.querySelector('#graph-fit'));
     await settle();
 
-    // R2: Popover closes on Escape and outside click
-    await click(document.querySelector('#graph-add'));
+    // Click concept node -> illuminates root-to-node path and opens Study Drawer with 4 Evidence blocks
+    expect(document.querySelector('#tree-study-drawer')).toBeNull();
+    await click(document.querySelector('[data-node="arbol-v2"] .node-select'));
     await settle();
-    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
+    expect(document.querySelector('#tree-study-drawer')).not.toBeNull();
+    expect(document.querySelector('#tree-drawer-title')?.textContent).toContain('Motor Abajo → Arriba');
+    expect(document.querySelectorAll('#tree-study-drawer [data-evidence-block]').length).toBe(4);
+    expect(document.querySelector('#tree-drawer-git')?.textContent).toContain('En rama ≠ main');
+    expect(document.querySelector('#tree-drawer-why')?.textContent).toContain('En validación canaria');
+    expect(document.querySelector('[data-node="tree-root"]')?.classList.contains('is-on-path')).toBe(true);
+    expect(document.querySelector('[data-node="arbol-v2"]')?.classList.contains('is-on-path')).toBe(true);
+
+    // Escape closes Study Drawer
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     await settle();
-    expect(document.querySelector('#graph-node-popover')).toBeNull();
+    expect(document.querySelector('#tree-study-drawer')).toBeNull();
 
-    await click(document.querySelector('#graph-add'));
+    // Click past-capsule -> opens list of closed phases; X closes drawer
+    await click(document.querySelector('[data-node-kind="past-capsule"] .node-select'));
     await settle();
-    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
-    await act(async () => {
-      document.querySelector('#graph-viewport')?.dispatchEvent(new Event('mousedown', { bubbles: true }));
-    });
+    expect(document.querySelector('#tree-past-phases')).not.toBeNull();
+    expect(document.querySelector('[data-past-phase="sesion-1"]')).not.toBeNull();
+    await click(document.querySelector('#tree-drawer-close'));
     await settle();
-    expect(document.querySelector('#graph-node-popover')).toBeNull();
+    expect(document.querySelector('#tree-study-drawer')).toBeNull();
 
-    // R2: Create a new node from topbar popover
-    await click(document.querySelector('#graph-add'));
+    // Reopen concept drawer and jump back to Plan via "Abrir en Plan →"
+    await click(document.querySelector('[data-node="arbol-v2"] .node-select'));
     await settle();
-    const labelInput = document.querySelector<HTMLInputElement>('#graph-label');
-    expect(labelInput).not.toBeNull();
-    await setInputValue(labelInput!, 'QA Final');
-    await setInputValue(document.querySelector<HTMLTextAreaElement>('#graph-detail')!, 'Verificación final');
-    await setInputValue(document.querySelector<HTMLInputElement>('#graph-tool')!, 'qa-skill');
-    await act(async () => {
-      document.querySelector('#graph-step')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(document.querySelector('#graph-node-popover')).toBeNull();
-    expect(document.querySelectorAll('#graph-nodes .node-card').length).toBe(5);
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo agregado.');
-
-    // R2: Edit selected node from topbar popover
-    await click(document.querySelector('#graph-edit'));
-    await settle();
-    expect(document.querySelector('#graph-node-popover')).not.toBeNull();
-    await setInputValue(document.querySelector<HTMLInputElement>('#graph-label')!, 'QA Final Editado');
-    await act(async () => {
-      document.querySelector('#graph-step')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(document.querySelector('#graph-node-popover')).toBeNull();
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo actualizado.');
-    expect(document.querySelector('#graph-nodes')?.textContent).toContain('QA Final Editado');
-
-    // R2: Connect first node -> newly created node via topbar Connect popover
-    const nodes = [...document.querySelectorAll<HTMLElement>('#graph-nodes .node-card')];
-    const firstId = nodes[0].dataset.node!;
-    const lastId = nodes[nodes.length - 1].dataset.node!;
-
-    await click(nodes[0].querySelector('.node-select'));
-    await settle();
-    await click(document.querySelector('#graph-connect-toggle'));
-    await settle();
-    expect(document.querySelector('#graph-connect-popover')).not.toBeNull();
-    await setInputValue(document.querySelector<HTMLSelectElement>('#graph-target')!, lastId);
-    await act(async () => {
-      document.querySelector('#graph-connect-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(document.querySelector('#graph-connect-popover')).toBeNull();
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Conexión agregada.');
-    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(4);
-
-    // Attempt reverse connection (lastId -> firstId, cycle) -> rejected & popover stays open with alert
-    await click(nodes[nodes.length - 1].querySelector('.node-select'));
-    await settle();
-    await click(document.querySelector('#graph-connect-toggle'));
-    await settle();
-    await setInputValue(document.querySelector<HTMLSelectElement>('#graph-target')!, firstId);
-    await act(async () => {
-      document.querySelector('#graph-connect-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Esta conexión crearía un ciclo.');
-    expect(document.querySelector('#graph-connect-error')?.textContent).toBe('Esta conexión crearía un ciclo.');
-
-    // Disconnect the newly added edge from inside the Connect popover
-    const disconnectBtn = document.querySelector(`[data-disconnect-edge="${firstId}::${lastId}"]`);
-    expect(disconnectBtn).not.toBeNull();
-    await click(disconnectBtn);
-    await settle();
-    expect(document.querySelector('#graph-connect-popover')).toBeNull();
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Conexión eliminada.');
-    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(3);
-
-    // Undo restores the disconnected edge
-    await click(document.querySelector('#graph-undo'));
-    await settle();
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Último cambio deshecho.');
-    expect(document.querySelectorAll('#graph-edges .graph-edge').length).toBe(4);
-
-    // Remove the newly added local node, then undo or verify count drops to 4
-    await click(nodes[nodes.length - 1].querySelector('.node-select'));
-    await settle();
-    await click(document.querySelector('#graph-remove'));
-    await settle();
-    expect(document.querySelectorAll('#graph-nodes .node-card').length).toBe(4);
-    expect(document.querySelector('#graph-message')?.textContent).toBe('Nodo y sus conexiones eliminados.');
-
-    // Select a plan-linked heading node -> topbar #insp-open-btn is visible and jumps to Plan
-    const rootNodeCard = document.querySelector<HTMLElement>('#graph-nodes .node-card');
-    await click(rootNodeCard?.querySelector('.node-select'));
-    await settle();
-    const topbarPlanBtn = document.querySelector('#insp-open-btn');
-    expect(topbarPlanBtn).not.toBeNull();
-    await click(topbarPlanBtn);
+    await click(document.querySelector('#tree-drawer-open-plan'));
     await settle();
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
+
+    // Switch back to Tree and trigger real Approve from topbar
+    await click(document.querySelector('#back-to-tree'));
+    await settle();
+    await click(document.querySelector('.graph-topbar #review-approve'));
+    await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve'));
+    expect(fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve')).toBe(true);
   });
 
   test('R5: Review Card approves plan via POST /api/approve', async () => {
@@ -956,12 +969,14 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('.asis-plan-left-stack .asis-review-docked #review-bar.is-docked')).not.toBeNull();
     expect(document.querySelector('.asis-review-lane')).toBeNull();
 
-    // Fallback 1: Context Tree renders AsisReviewCard in right .asis-review-lane
+    // Context Tree renders AsisReviewCard integrated in topbar (zero right .asis-review-lane duplication)
     await click(document.querySelector('#back-to-tree'));
     await settle();
     expect(document.querySelector('#view-tree')).not.toBeNull();
     expect(document.querySelector('.asis-shell.is-review-docked')).toBeNull();
-    expect(document.querySelector('.asis-review-lane[data-review-placement="lane"] #review-bar')).not.toBeNull();
+    expect(document.querySelector('.asis-shell.is-review-topbar')).not.toBeNull();
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
+    expect(document.querySelector('.graph-topbar #review-bar[data-review-placement="topbar"]')).not.toBeNull();
     expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
 
     // Return to Plan -> docks back above Timeline

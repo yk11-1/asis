@@ -4,6 +4,7 @@
   "private": true,
   "exports": {
     "./agents": "./agents.ts",
+    "./asis-context-tree": "./asis-context-tree.ts",
     "./asis-skills": "./asis-skills.ts",
     "./child-env": "./child-env.ts",
     "./annotatable": "./annotatable.ts",

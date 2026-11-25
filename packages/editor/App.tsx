@@ -286,9 +286,14 @@ import {
 import { AsisIconSprite } from './components/AsisIconSprite';
 import { AsisWorkspaceSidebar, type AsisWorkspaceCardId } from './components/AsisWorkspaceSidebar';
 import {
+  computeBottomUpTreeLayout,
+  parseAsisChronicleTree,
+  type AsisChronicleTree,
+} from '@plannotator/shared/asis-context-tree';
+import {
   AsisContextTreeView,
-  deriveContextTree,
-  type ContextTreeGraph,
+  deriveFallbackChronicleTree,
+  layoutNodeToContextAnchor,
   type ContextTreeNode,
 } from './components/AsisContextTreeView';
 import { AsisPlanTimeline } from './components/AsisPlanTimeline';
@@ -660,8 +665,8 @@ const App: React.FC = () => {
   isReviewCardOpenRef.current = isReviewCardOpen;
   const [reviewCommentsRequest, setReviewCommentsRequest] = useState<{ seq: number; nodeId?: string } | null>(null);
   const [selectedTreeNodeId, setSelectedTreeNodeId] = useState('');
-  const [contextTreeOverride, setContextTreeOverride] = useState<{ docKey: string; graph: ContextTreeGraph } | null>(null);
-  const [knownSkillNames, setKnownSkillNames] = useState<string[]>([]);
+  const [chronicleTree, setChronicleTree] = useState<AsisChronicleTree | null>(null);
+  const [, setKnownSkillNames] = useState<string[]>([]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -7558,61 +7563,84 @@ const App: React.FC = () => {
     if (isCompactTouchLayout && !isEditingMarkdown) closeCompactNavigator();
   };
 
-  const contextTreeDocKey = `${activeParseDocPath ?? 'root'}:${selectedMessageId ?? ''}:${bundleIndex}:${isHtmlSurface ? 'html' : 'md'}`;
+  // Load optional repo chronicle `.asis/tree.json` via existing GET /api/doc endpoint
+  useEffect(() => {
+    if (!isApiMode) return;
+    if (!projectRoot && asisView !== 'tree') return;
+    let cancelled = false;
+    const treeUrl = projectRoot
+      ? `/api/doc?path=${encodeURIComponent('.asis/tree.json')}&base=${encodeURIComponent(projectRoot)}&doc=1`
+      : `/api/doc?path=${encodeURIComponent('.asis/tree.json')}&doc=1`;
+
+    fetch(treeUrl)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (cancelled) return;
+        const parsed = parseAsisChronicleTree(payload);
+        setChronicleTree(parsed);
+      })
+      .catch(() => {
+        if (!cancelled) setChronicleTree(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [asisView, isApiMode, projectRoot]);
+
   const relatedFilesForTree = useMemo(() => {
     const files: string[] = [];
     for (const dir of navigatorFileBrowser.dirs) {
       for (const node of dir.tree) {
         if (node.type === 'file') files.push(node.path);
-        if (files.length >= 4) break;
+        if (files.length >= 6) break;
       }
-      if (files.length >= 4) break;
+      if (files.length >= 6) break;
     }
     return files;
   }, [navigatorFileBrowser.dirs]);
 
-  const derivedContextTree = useMemo(
-    () => deriveContextTree({
+  const fallbackChronicleTree = useMemo(
+    () => deriveFallbackChronicleTree({
       markdown: displayedMarkdown,
       blocks,
       isHtmlSurface,
       documentName: compactDocumentTitle,
       sourceFilePath: activeParseDocPath ?? null,
       repoDisplay: titleRepo?.display ?? null,
-      activeSection,
+      branch: repoInfo?.branch ?? null,
       bundleFiles,
       bundleIndex,
-      knownSkills: knownSkillNames,
       relatedFiles: relatedFilesForTree,
     }),
     [
       activeParseDocPath,
-      activeSection,
       blocks,
       bundleFiles,
       bundleIndex,
       compactDocumentTitle,
       displayedMarkdown,
       isHtmlSurface,
-      knownSkillNames,
       relatedFilesForTree,
+      repoInfo?.branch,
       titleRepo?.display,
     ],
   );
 
-  const activeContextTree =
-    contextTreeOverride && contextTreeOverride.docKey === contextTreeDocKey
-      ? contextTreeOverride.graph
-      : derivedContextTree;
+  const activeContextTreeAnchors = useMemo(() => {
+    const sourceTree = chronicleTree ?? fallbackChronicleTree;
+    const focusLayout = computeBottomUpTreeLayout(sourceTree, 'focus');
+    return focusLayout.nodes.map(layoutNodeToContextAnchor);
+  }, [chronicleTree, fallbackChronicleTree]);
 
   const selectedTreeNode = useMemo(
-    () => activeContextTree.nodes.find((n) => n.id === selectedTreeNodeId) ?? activeContextTree.nodes[0] ?? null,
-    [activeContextTree.nodes, selectedTreeNodeId],
+    () => activeContextTreeAnchors.find((n) => n.id === selectedTreeNodeId) ?? activeContextTreeAnchors[0] ?? null,
+    [activeContextTreeAnchors, selectedTreeNodeId],
   );
 
   const treeNoteCountsByNodeId = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const node of activeContextTree.nodes) {
+    for (const node of activeContextTreeAnchors) {
       const codePrefix = `[Árbol · ${node.code.split(' · ')[0]}`;
       let count = 0;
       for (const ann of allAnnotations) {
@@ -7626,11 +7654,7 @@ const App: React.FC = () => {
       if (count > 0) counts.set(node.id, count);
     }
     return counts;
-  }, [activeContextTree.nodes, allAnnotations]);
-
-  const handleChangeContextTree = useCallback((nextGraph: ContextTreeGraph) => {
-    setContextTreeOverride({ docKey: contextTreeDocKey, graph: nextGraph });
-  }, [contextTreeDocKey]);
+  }, [activeContextTreeAnchors, allAnnotations]);
 
   const handleOpenNodeInPlan = useCallback((node: ContextTreeNode) => {
     if (node.bundleFileIndex != null && bundleFiles && bundleFiles[node.bundleFileIndex]) {
@@ -7852,7 +7876,7 @@ const App: React.FC = () => {
     });
   }, [isApiMode, usesDocumentScroll]);
 
-  const renderAsisReviewCard = (placement: 'lane' | 'docked-left') => (
+  const renderAsisReviewCard = (placement: 'lane' | 'docked-left' | 'topbar') => (
     <AsisReviewCard
       placement={placement}
       isOpen={isReviewCardOpen}
@@ -8104,7 +8128,7 @@ const App: React.FC = () => {
         {/* Main Asis Shell: Rail (56px) + Center Canvas + Compact Floating Review Card (or docked above Timeline) */}
         <div
           data-print-region="content"
-          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${isReviewDockedLeft ? ' is-review-docked' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
+          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${isReviewDockedLeft ? ' is-review-docked' : ''}${asisView === 'tree' ? ' is-review-topbar' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
         >
           {/* Tater sprites — inside content wrapper so z-0 stacking context applies */}
           {taterMode && <TaterSpriteRunning />}
@@ -8125,7 +8149,7 @@ const App: React.FC = () => {
               bundleFiles={bundleFiles}
               bundleIndex={bundleIndex}
               onSelectBundleFile={openBundleFileAt}
-              treeNodeCount={activeContextTree.nodes.length}
+              treeNodeCount={activeContextTreeAnchors.length}
               blocks={blocks}
               annotations={annotations}
               activeSection={activeSection}
@@ -8176,11 +8200,14 @@ const App: React.FC = () => {
           {asisView === 'tree' ? (
             <AsisContextTreeView
               repoDisplay={titleRepo?.display || headerDocumentName?.name || compactDocumentTitle || 'asis'}
-              graph={activeContextTree}
-              selectedNodeId={selectedTreeNode?.id ?? ''}
+              repoInfo={repoInfo}
+              projectRoot={projectRoot}
+              chronicleTree={chronicleTree}
+              fallbackTree={fallbackChronicleTree}
+              selectedNodeId={selectedTreeNodeId}
               noteCountsByNodeId={treeNoteCountsByNodeId}
+              reviewSlot={renderAsisReviewCard('topbar')}
               onSelectNode={setSelectedTreeNodeId}
-              onChangeGraph={handleChangeContextTree}
               onOpenNodeInPlan={handleOpenNodeInPlan}
               onOpenNodeFeedback={handleOpenNodeFeedback}
             />
@@ -8591,8 +8618,8 @@ const App: React.FC = () => {
           </div>
           </div>
 
-          {/* Column 3: Compact Floating Review Card (fallback when not docked above Timeline) */}
-          {!isReviewDockedLeft && renderAsisReviewCard('lane')}
+          {/* Column 3: Compact Floating Review Card (fallback when not docked above Timeline or integrated in Tree topbar) */}
+          {!isReviewDockedLeft && asisView !== 'tree' && renderAsisReviewCard('lane')}
         </div>
         </ScrollViewportProvider>
 

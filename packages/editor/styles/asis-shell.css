@@ -42,6 +42,13 @@ html[data-mode="light"] {
   --asis-r4-bg: rgba(124, 58, 237, 0.13);
   --asis-r4-border: rgba(124, 58, 237, 0.42);
   --asis-r4-ink: #6d28d9;
+  --asis-pillar-chart-1: #3b5998;
+  --asis-pillar-chart-2: #2d6a4f;
+  --asis-pillar-chart-3: #9a5b13;
+  --asis-pillar-chart-4: #6b4c9a;
+  --asis-pillar-chart-5: #0f766e;
+  --asis-pillar-chart-6: #9f3a38;
+  --asis-pillar-ink: #0a0a0a;
 }
 
 html[data-mode="dark"] {
@@ -80,6 +87,13 @@ html[data-mode="dark"] {
   --asis-r4-bg: rgba(139, 92, 246, 0.22);
   --asis-r4-border: rgba(167, 139, 250, 0.5);
   --asis-r4-ink: #c4b5fd;
+  --asis-pillar-chart-1: #7da2e0;
+  --asis-pillar-chart-2: #68b891;
+  --asis-pillar-chart-3: #d9a05b;
+  --asis-pillar-chart-4: #b195db;
+  --asis-pillar-chart-5: #5cc4ba;
+  --asis-pillar-chart-6: #df7d7a;
+  --asis-pillar-ink: #f5f6f7;
 }
 
 .iconoir-sprite {
@@ -140,6 +154,11 @@ html[data-review="closed"] .asis-shell {
 }
 
 .asis-shell.is-review-docked {
+  --review-lane: 0px;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+}
+
+.asis-shell.is-review-topbar {
   --review-lane: 0px;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
@@ -712,7 +731,7 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 }
 
 /* ==========================================================================
-   Vista 1: Árbol de Contexto (Lienzo a pantalla completa + barra superior)
+   Vista 1: Árbol de Contexto v2 (Raíz abajo → arriba, barra unificada y Study Drawer)
    ========================================================================== */
 .view-tree {
   flex: 1 1 auto;
@@ -747,104 +766,109 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
 .view-tree .graph-topbar {
   flex: 0 0 auto;
   position: relative;
-  z-index: 20;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 8px 14px;
+  flex-wrap: nowrap;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 14px;
   background: var(--asis-surface);
   border-bottom: 1px solid var(--asis-border);
-}
-
-.asis-shell.is-wide-mode:not(.is-review-closed) .view-tree .graph-topbar {
-  padding-right: calc(var(--review-width, 174px) + 28px);
-}
-
-.asis-shell.is-wide-mode.is-review-closed .view-tree .graph-topbar {
-  padding-right: 196px;
 }
 
 .view-tree .graph-topbar-ident {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .view-tree .graph-title {
   margin: 0;
-  font-size: 13.5px;
-  font-weight: 750;
+  font-size: 13px;
+  font-weight: 700;
   line-height: 1.25;
   color: var(--asis-ink);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .view-tree .graph-title code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 650;
   background: var(--asis-surface-raised);
   border: 1px solid var(--asis-border);
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
   color: var(--asis-ink);
-  max-width: 240px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.view-tree .graph-count {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: var(--asis-text-muted);
-  white-space: nowrap;
+.view-tree .graph-github-link {
+  text-decoration: none;
 }
 
-.view-tree .graph-status-msg {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--asis-ink);
-  background: var(--asis-surface-raised);
-  border: 1px solid var(--asis-border);
-  border-radius: 999px;
-  padding: 2px 8px;
-  max-width: 280px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.view-tree .graph-status-msg:empty {
-  display: none;
-}
-
-.view-tree .graph-topbar-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
-}
-
-.view-tree .graph-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.view-tree .graph-sep {
-  width: 1px;
-  height: 18px;
-  background: var(--asis-border);
+.view-tree .tree-ext-icon {
+  width: 13px;
+  height: 13px;
   flex: none;
+}
+
+.view-tree .tree-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-surface-raised);
+  gap: 2px;
+  flex: none;
+}
+
+.view-tree .tree-mode-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--asis-text-muted);
+  font: 650 11px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.view-tree .tree-mode-btn:hover {
+  color: var(--asis-ink);
+}
+
+.view-tree .tree-mode-btn.is-active {
+  background: var(--asis-ink);
+  color: var(--asis-ink-inv);
+}
+
+.view-tree .graph-topbar-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.view-tree .graph-topbar-review {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .view-tree .graph-topbar output {
@@ -859,7 +883,7 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   min-height: 28px;
   padding: 4px 9px;
   border: 1px solid var(--asis-border);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--asis-surface);
   color: var(--asis-text);
   font: 650 11.5px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -869,6 +893,7 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   justify-content: center;
   gap: 4px;
   white-space: nowrap;
+  text-decoration: none;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
 
@@ -877,13 +902,7 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   padding: 4px 6px;
 }
 
-.view-tree .graph-btn-xs {
-  min-height: 24px;
-  padding: 2px 7px;
-  font-size: 10.5px;
-}
-
-.view-tree .graph-btn:enabled:hover,
+.view-tree .graph-btn:hover:not(:disabled),
 .view-tree .graph-btn[aria-expanded="true"] {
   background: var(--asis-surface-hover);
   border-color: var(--asis-border-strong);
@@ -901,182 +920,282 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   border-color: var(--asis-ink);
 }
 
-.view-tree .graph-btn-primary:enabled:hover,
-.view-tree .graph-btn-primary[aria-expanded="true"] {
+.view-tree .graph-btn-primary:hover:not(:disabled) {
   background: var(--asis-ink);
   color: var(--asis-ink-inv);
   border-color: var(--asis-ink);
   opacity: 0.86;
 }
 
-/* Popovers flotantes anclados bajo la barra superior (nunca empujan el lienzo) */
-.view-tree .graph-popover {
+/* Integrated Review Controls inside Context Tree Topbar (placement="topbar") */
+.asis-review-topbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  position: relative;
+  color: var(--asis-text);
+}
+
+.asis-review-topbar .review-topbar-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.asis-review-topbar .review-topbar-btn {
+  appearance: none;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--asis-border);
+  border-radius: 7px;
+  background: var(--asis-surface);
+  color: var(--asis-text);
+  font: 600 11.5px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.asis-review-topbar .review-topbar-btn-icon {
+  min-width: 28px;
+  padding: 4px 7px;
+  justify-content: center;
+}
+
+.asis-review-topbar .review-topbar-btn:hover,
+.asis-review-topbar .review-topbar-btn[aria-expanded="true"] {
+  background: var(--asis-surface-hover);
+  border-color: var(--asis-border-strong);
+  color: var(--asis-ink);
+}
+
+.asis-review-topbar .review-btn-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.asis-review-topbar .review-row-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--asis-ink-inv);
+  background: var(--asis-ink);
+  padding: 0 5px;
+  border-radius: 999px;
+}
+
+.asis-review-topbar .review-approval-actions {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.asis-review-topbar .review-btn {
+  appearance: none;
+  border: 1px solid var(--asis-border);
+  border-radius: 7px;
+  padding: 4px 10px;
+  background: var(--asis-surface);
+  color: var(--asis-text);
+  font: 650 11.5px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.asis-review-topbar .review-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.asis-review-topbar .review-btn-primary {
+  background: var(--asis-ink);
+  color: var(--asis-ink-inv);
+  border-color: var(--asis-ink);
+}
+
+.asis-review-topbar .review-btn-primary:enabled:hover {
+  opacity: 0.86;
+}
+
+.asis-review-topbar .review-approve-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.asis-review-topbar .review-approve-btn.is-solo {
+  border-start-end-radius: 7px;
+  border-end-end-radius: 7px;
+}
+
+.asis-review-topbar .review-topbar-approval-caret {
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.22);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+html[data-mode="dark"] .asis-review-topbar .review-topbar-approval-caret {
+  border-inline-start-color: rgba(12, 14, 16, 0.28);
+}
+
+.asis-review-topbar .review-topbar-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 14px;
-  z-index: 30;
-  width: min(360px, calc(100% - 28px));
-  max-height: calc(100vh - 96px);
-  max-height: calc(100dvh - 96px);
+  right: 0;
+  z-index: 60;
+  width: 264px;
+  max-height: calc(100vh - 80px);
+  max-height: calc(100dvh - 80px);
   overflow-y: auto;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
   background: var(--asis-surface);
   border: 1px solid var(--asis-border);
-  border-radius: 10px;
   box-shadow: var(--asis-popover-shadow);
-  padding: 12px;
-  display: grid;
-  gap: 10px;
   color: var(--asis-text);
 }
 
-.view-tree .graph-popover-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--asis-border);
-  font-size: 12.5px;
-  color: var(--asis-ink);
-}
-
-.view-tree .graph-popover-close {
-  width: 24px;
-  height: 24px;
-  font-size: 15px;
-  line-height: 1;
-}
-
-.view-tree .graph-popover-origin {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--asis-text-muted);
-}
-
-.view-tree .graph-popover-origin strong {
-  color: var(--asis-ink);
-}
-
-.view-tree .graph-step {
-  display: grid;
-  gap: 10px;
-}
-
-.view-tree .graph-fields {
-  display: grid;
-  gap: 8px;
-}
-
-.view-tree .graph-fields label,
-.view-tree .graph-connect-label {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--asis-text);
-}
-
-.view-tree .graph-fields :is(select, input, textarea),
-.view-tree .graph-connect-label select {
+.asis-review-topbar .review-sub-btn {
+  appearance: none;
   width: 100%;
-  min-height: 32px;
   border: 1px solid var(--asis-border);
   border-radius: 6px;
   padding: 5px 8px;
-  background: var(--asis-canvas);
+  background: var(--asis-surface);
   color: var(--asis-text);
-  font: 450 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 600 11px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: left;
+  cursor: pointer;
 }
 
-.view-tree .graph-fields :is(select, input, textarea):focus,
-.view-tree .graph-connect-label select:focus {
-  outline: none;
+.asis-review-topbar .review-sub-btn:enabled:hover {
+  background: var(--asis-surface-hover);
   border-color: var(--asis-border-strong);
-}
-
-.view-tree .graph-fields textarea {
-  resize: vertical;
-  min-height: 54px;
-}
-
-.view-tree .graph-popover-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.view-tree .graph-connect-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-}
-
-.view-tree .graph-connect-label {
-  flex: 1 1 auto;
-}
-
-.view-tree .graph-popover-error {
-  margin: 0;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--asis-border-strong);
-  background: var(--asis-surface-raised);
   color: var(--asis-ink);
-  font-size: 11.5px;
-  font-weight: 600;
 }
 
-.view-tree .graph-edge-list-wrap {
-  display: grid;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--asis-border);
+.asis-review-topbar .review-sub-btn.is-active {
+  background: var(--asis-ink);
+  color: var(--asis-ink-inv);
+  border-color: var(--asis-ink);
 }
 
-.view-tree .graph-edge-list-head {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--asis-text-dim);
+.asis-review-topbar .review-sub-desc {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 450;
+  color: var(--asis-text-muted);
+  margin-top: 1px;
 }
 
-.view-tree .graph-edge-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 5px;
-}
-
-.view-tree .graph-edge-item {
+.asis-review-topbar .review-anchor-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 5px 7px;
-  border: 1px solid var(--asis-border);
-  border-radius: 6px;
-  background: var(--asis-canvas);
-  font-size: 11.5px;
+  gap: 6px;
+  margin-bottom: 5px;
 }
 
-.view-tree .graph-edge-label {
-  min-width: 0;
+.asis-review-topbar .review-comment-context {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--asis-ink);
+  background: var(--asis-surface-raised);
+  border: 1px solid var(--asis-border);
+  border-radius: 5px;
+  padding: 2px 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--asis-text);
 }
 
-.view-tree .graph-help {
-  margin: 0;
+.asis-review-topbar .review-link-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
   color: var(--asis-text-muted);
-  font-size: 11.5px;
+  font: 600 10px/1.2 system-ui, sans-serif;
+  cursor: pointer;
 }
 
+.asis-review-topbar .review-comment-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 58px;
+  background: var(--asis-canvas);
+  border: 1px solid var(--asis-border);
+  border-radius: 6px;
+  color: var(--asis-text);
+  font: 11.5px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 6px 7px;
+}
+
+.asis-review-topbar .review-comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.asis-review-topbar .review-comment-hint {
+  margin: 4px 0 0;
+  font-size: 9.5px;
+  color: var(--asis-text-dim);
+}
+
+.asis-review-topbar .review-comments-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.asis-review-topbar .review-comment-item {
+  background: var(--asis-surface-raised);
+  border: 1px solid var(--asis-border);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: grid;
+  gap: 2px;
+}
+
+.asis-review-topbar .review-comment-tag {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--asis-text-muted);
+  font: 700 9.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: left;
+  cursor: pointer;
+}
+
+.asis-review-topbar .review-comment-text {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--asis-text);
+  line-height: 1.32;
+}
+
+/* Bottom-up Tree Canvas */
 .view-tree .graph-viewport {
   position: relative;
   flex: 1 1 auto;
@@ -1086,14 +1205,13 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   overflow: clip;
   isolation: isolate;
   border: 0;
-  background: radial-gradient(var(--asis-rail-branch) 0.75px, transparent 0.75px) var(--asis-canvas);
-  background-size: 18px 18px;
+  background: radial-gradient(var(--asis-rail-base) 0.9px, transparent 0.9px) var(--asis-canvas);
+  background-size: 20px 20px;
   cursor: grab;
   touch-action: none;
 }
 
-.view-tree .graph-viewport.is-dragging,
-.view-tree .graph-viewport.is-dragging .node-select {
+.view-tree .graph-viewport.is-dragging {
   cursor: grabbing;
 }
 
@@ -1117,237 +1235,511 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   pointer-events: none;
 }
 
-.view-tree .graph-edge {
-  fill: none;
-  stroke: var(--asis-text-muted);
-  stroke-width: 2;
-  marker-end: url(#graph-arrow);
-}
-
 .view-tree .graph-edge-halo {
   fill: none;
-  stroke: var(--asis-rail-base);
-  stroke-width: 5;
+  stroke: var(--asis-canvas);
+  stroke-width: 6;
+  transition: opacity 0.16s ease;
 }
 
-.view-tree .graph-edge.is-branch {
+.view-tree .graph-edge {
+  fill: none;
+  stroke: var(--asis-rail-branch);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  transition: stroke 0.16s ease, stroke-width 0.16s ease, opacity 0.16s ease;
+}
+
+.view-tree .graph-edge.is-trunk {
+  stroke: var(--asis-text-muted);
+  stroke-width: 2.2;
+}
+
+.view-tree .graph-edge.is-queued {
   stroke-dasharray: 5 4;
 }
 
-.view-tree .node-card {
-  position: absolute;
-  width: 208px;
-  border: 1px solid var(--asis-rail-branch);
-  border-radius: 9px;
-  background: var(--asis-surface);
-  box-shadow: var(--asis-popover-shadow);
-  color: var(--asis-text);
-  overflow-wrap: anywhere;
+.view-tree .graph-edge.is-on-path {
+  stroke: var(--asis-ink);
+  stroke-width: 2.5;
 }
 
-.view-tree .node-card.is-branch {
+.view-tree .graph-edge-dot {
+  fill: var(--asis-surface);
+  stroke: var(--asis-text-muted);
+  stroke-width: 1.5;
+  transition: fill 0.16s ease, stroke 0.16s ease, opacity 0.16s ease;
+}
+
+.view-tree .graph-edge-dot.is-on-path {
+  fill: var(--asis-ink);
+  stroke: var(--asis-ink);
+}
+
+.view-tree .graph-edge.is-dimmed,
+.view-tree .graph-edge-halo.is-dimmed,
+.view-tree .graph-edge-dot.is-dimmed {
+  opacity: 0.25;
+}
+
+/* Uniform Bottom-Up Cards */
+.view-tree .node-card {
+  --card-accent: var(--asis-pillar-ink);
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--asis-border);
+  border-radius: 10px;
+  background: var(--asis-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 18px -10px rgba(0, 0, 0, 0.14);
+  color: var(--asis-text);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.16s ease, transform 0.15s ease;
+}
+
+.view-tree .node-card[data-color-token="chart-1"] { --card-accent: var(--asis-pillar-chart-1); }
+.view-tree .node-card[data-color-token="chart-2"] { --card-accent: var(--asis-pillar-chart-2); }
+.view-tree .node-card[data-color-token="chart-3"] { --card-accent: var(--asis-pillar-chart-3); }
+.view-tree .node-card[data-color-token="chart-4"] { --card-accent: var(--asis-pillar-chart-4); }
+.view-tree .node-card[data-color-token="chart-5"] { --card-accent: var(--asis-pillar-chart-5); }
+.view-tree .node-card[data-color-token="chart-6"] { --card-accent: var(--asis-pillar-chart-6); }
+.view-tree .node-card[data-color-token="ink"] { --card-accent: var(--asis-pillar-ink); }
+
+.view-tree .node-card.is-kind-concept {
+  border-left: 3.5px solid var(--card-accent);
+}
+
+.view-tree .node-card.is-kind-root {
+  background: var(--asis-ink);
+  border-color: var(--asis-ink);
+  color: var(--asis-ink-inv);
+}
+
+.view-tree .node-card.is-kind-root .nc-badge,
+.view-tree .node-card.is-kind-root .nc-subtitle {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-badge,
+html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-subtitle {
+  color: rgba(12, 14, 16, 0.72);
+}
+
+.view-tree .node-card.is-kind-root .nc-title {
+  color: var(--asis-ink-inv);
+}
+
+.view-tree .node-card.is-kind-root .nc-status-pill {
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--asis-ink-inv);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
+  border-color: rgba(12, 14, 16, 0.28);
+  background: rgba(12, 14, 16, 0.12);
+}
+
+.view-tree .node-card.is-kind-past-capsule {
+  background: var(--asis-surface-raised);
   border-style: dashed;
+  border-color: var(--asis-rail-branch);
+  border-radius: 12px;
+}
+
+.view-tree .node-card.is-kind-phase-active {
+  border: 1.5px solid var(--asis-border-strong);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05), 0 10px 24px -10px rgba(0, 0, 0, 0.18);
+}
+
+.view-tree .node-card.is-kind-phase-queued {
+  border-style: dashed;
+  background: var(--asis-surface-raised);
+}
+
+.view-tree .node-card:hover {
+  border-color: var(--asis-border-strong);
+}
+
+.view-tree .node-card.is-on-path {
+  border-color: var(--asis-border-strong);
+  z-index: 2;
 }
 
 .view-tree .node-card.is-selected {
   outline: 2px solid var(--asis-ink);
-  z-index: 1;
+  outline-offset: 1px;
+  z-index: 3;
 }
 
-.view-tree .node-card:focus-within {
-  z-index: 2;
+.view-tree .node-card.is-dimmed {
+  opacity: 0.36;
 }
 
 .view-tree .node-select {
   appearance: none;
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
   width: 100%;
-  padding: 0;
+  height: 100%;
+  padding: 9px 12px;
   border: 0;
-  border-radius: inherit;
   background: transparent;
   color: inherit;
   text-align: left;
   font: inherit;
-  cursor: grab;
+  cursor: pointer;
   user-select: none;
 }
 
-.view-tree .node-select:hover .nc-top,
-.view-tree .node-card.is-selected .nc-top {
-  background: var(--asis-surface-hover);
-}
-
-.view-tree .nc-top {
+.view-tree .nc-meta-row {
   display: flex;
-  align-items: start;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 8px 8px 0 0;
-  border-bottom: 1px solid var(--asis-border);
-  background: var(--asis-surface-raised);
-}
-
-.view-tree .nc-heading {
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.view-tree .nc-icon {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
-  background: var(--asis-surface);
+}
+
+.view-tree .nc-badge {
+  font: 700 9.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--asis-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-tree .nc-status-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
   border: 1px solid var(--asis-border);
-  color: var(--asis-ink);
-}
-
-.view-tree .nc-id {
+  background: var(--asis-surface-raised);
   color: var(--asis-text-muted);
-  font: 700 10px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 650 9.5px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  white-space: nowrap;
 }
 
-.view-tree .nc-title {
-  font-size: 13px;
-  font-weight: 750;
-  line-height: 1.3;
-  color: var(--asis-ink);
-}
-
-.view-tree .nc-body {
-  display: grid;
-  gap: 7px;
-  padding: 8px 10px;
-}
-
-.view-tree .nc-io {
-  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--asis-text-muted);
-  white-space: pre-wrap;
-}
-
-.view-tree .nc-st {
-  justify-self: start;
-  padding: 1px 5px;
-  border: 1px solid var(--asis-border);
-  border-radius: 4px;
-  color: var(--asis-text-muted);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.view-tree .node-card.is-now .nc-st {
+.view-tree .nc-status-pill.is-active {
   background: var(--asis-ink);
   color: var(--asis-ink-inv);
   border-color: var(--asis-ink);
 }
 
-.view-tree .nc-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 10px;
-  border-top: 1px solid var(--asis-border);
-  color: var(--asis-text-muted);
+.view-tree .nc-title {
+  font-size: 12.5px;
+  font-weight: 720;
+  line-height: 1.25;
+  color: var(--asis-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: none;
+}
+
+.view-tree .node-card.is-kind-past-capsule .nc-title,
+.view-tree .node-card.is-kind-root .nc-title,
+.view-tree .node-card.is-kind-phase-active .nc-title {
+  -webkit-line-clamp: 1;
+}
+
+.view-tree .nc-subtitle {
   font-size: 11px;
+  line-height: 1.32;
+  color: var(--asis-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.view-tree .nc-foot-r {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.view-tree .node-card.is-kind-past-capsule .nc-subtitle,
+.view-tree .node-card.is-kind-root .nc-subtitle {
+  -webkit-line-clamp: 1;
 }
 
-.view-tree .note-pill {
-  appearance: none;
+.view-tree .nc-note-badge {
+  align-self: flex-start;
+  margin-top: auto;
+  font: 650 9.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 1px 6px;
+  border-radius: 999px;
   border: 1px solid var(--asis-border);
   background: var(--asis-surface-raised);
   color: var(--asis-ink);
-  font: 650 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-  padding: 1px 6px;
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
+}
+
+/* Floating Lightweight Study Drawer (right overlay inside viewport) */
+.view-tree .tree-study-drawer {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  z-index: 25;
+  width: min(376px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  background: var(--asis-surface);
+  border: 1px solid var(--asis-border);
+  border-radius: 12px;
+  box-shadow: var(--asis-review-shadow);
+  color: var(--asis-text);
+  overflow: hidden;
+  cursor: default;
+}
+
+.view-tree .tree-drawer-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 14px 10px;
+  border-bottom: 1px solid var(--asis-border);
+  background: var(--asis-surface);
+}
+
+.view-tree .tree-drawer-ident {
+  min-width: 0;
+  display: grid;
   gap: 3px;
 }
 
-.view-tree .note-pill:hover {
+.view-tree .tree-drawer-pillar {
+  justify-self: start;
+  font: 700 10px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--asis-text-muted);
+  padding-left: 8px;
+  border-left: 3px solid var(--asis-pillar-ink);
+}
+
+.view-tree .tree-drawer-pillar[data-color-token="chart-1"] { border-left-color: var(--asis-pillar-chart-1); }
+.view-tree .tree-drawer-pillar[data-color-token="chart-2"] { border-left-color: var(--asis-pillar-chart-2); }
+.view-tree .tree-drawer-pillar[data-color-token="chart-3"] { border-left-color: var(--asis-pillar-chart-3); }
+.view-tree .tree-drawer-pillar[data-color-token="chart-4"] { border-left-color: var(--asis-pillar-chart-4); }
+.view-tree .tree-drawer-pillar[data-color-token="chart-5"] { border-left-color: var(--asis-pillar-chart-5); }
+.view-tree .tree-drawer-pillar[data-color-token="chart-6"] { border-left-color: var(--asis-pillar-chart-6); }
+
+.view-tree .tree-drawer-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.3;
+  color: var(--asis-ink);
+}
+
+.view-tree .tree-drawer-phase-sub {
+  font-size: 11px;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-drawer-close {
+  flex: none;
+}
+
+.view-tree .tree-drawer-git {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--asis-border);
+  background: var(--asis-surface-raised);
+  display: grid;
+  gap: 6px;
+}
+
+.view-tree .tree-drawer-git-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.view-tree .tree-git-badge {
+  font: 700 10.5px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--asis-border-strong);
+  background: var(--asis-surface);
+  color: var(--asis-ink);
+}
+
+.view-tree .tree-git-badge.is-main {
+  background: var(--asis-ink);
+  color: var(--asis-ink-inv);
+  border-color: var(--asis-ink);
+}
+
+.view-tree .tree-git-chip {
+  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-surface);
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-drawer-why {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-drawer-why strong {
+  color: var(--asis-ink);
+}
+
+.view-tree .tree-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  scrollbar-width: thin;
+}
+
+.view-tree .tree-evidence-stack {
+  display: grid;
+  gap: 10px;
+}
+
+.view-tree .tree-evidence-card {
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-canvas);
+  display: grid;
+  gap: 5px;
+}
+
+.view-tree .tree-evidence-card h3 {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--asis-text-dim);
+}
+
+.view-tree .tree-evidence-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--asis-text);
+  overflow-wrap: anywhere;
+}
+
+.view-tree .tree-evidence-not {
+  color: var(--asis-text-muted) !important;
+  font-size: 11.5px !important;
+}
+
+.view-tree .tree-evidence-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.view-tree .tree-evidence-chips code {
+  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-surface-raised);
+  color: var(--asis-ink);
+}
+
+.view-tree .tree-drawer-intro {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-past-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.view-tree .tree-past-item {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--asis-border);
+  background: var(--asis-canvas);
+  color: var(--asis-text);
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.view-tree .tree-past-item:hover {
   border-color: var(--asis-border-strong);
   background: var(--asis-surface-hover);
 }
 
-.view-tree .node-plan {
-  flex: none;
-  border: 0;
-  background: none;
+.view-tree .tree-past-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
   color: var(--asis-ink);
-  font: 700 11px/1.4 system-ui, sans-serif;
+}
+
+.view-tree .tree-past-item-head code {
+  font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-past-item-meta {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--asis-text-muted);
+}
+
+.view-tree .tree-drawer-back {
+  appearance: none;
+  justify-self: start;
+  border: 1px solid var(--asis-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--asis-surface-raised);
+  color: var(--asis-ink);
+  font: 600 11px/1.25 system-ui, sans-serif;
   cursor: pointer;
-  padding: 4px;
-  border-radius: 4px;
 }
 
-.view-tree .node-plan:hover {
-  background: var(--asis-surface-hover);
-}
-
-.view-tree .node-port {
-  position: absolute;
-  top: 50%;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  color: var(--asis-text-muted);
-}
-
-.view-tree .node-port[data-port="input"] {
-  left: -1px;
-  transform: translate(-50%, -50%);
-}
-
-.view-tree .node-port[data-port="output"] {
-  right: -1px;
-  transform: translate(50%, -50%);
-}
-
-.view-tree .node-port::after {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 2px solid currentColor;
-  background: var(--asis-surface);
-}
-
-.view-tree .node-port:enabled {
-  cursor: crosshair;
-}
-
-.view-tree .node-port:enabled:hover::after,
-.view-tree .node-port[aria-pressed="true"]::after {
-  background: var(--asis-ink);
-  color: var(--asis-ink);
-}
-
-.view-tree .graph-empty {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
+.view-tree .tree-drawer-sublist {
   margin: 0;
-  color: var(--asis-text-muted);
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.view-tree .tree-drawer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--asis-border);
+  background: var(--asis-surface);
 }
 
 /* ==========================================================================
@@ -2339,12 +2731,10 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   }
 }
 
-@container (width < 640px) {
+@container (width < 880px) {
   .view-tree .graph-topbar {
+    flex-wrap: wrap;
     padding: 8px 10px;
-  }
-  .view-tree .graph-sep {
-    display: none;
   }
 }
 
@@ -2352,9 +2742,6 @@ html[data-review="closed"] .asis-shell .asis-review-lane {
   .asis-shell {
     --panel-width: min(248px, calc(100vw - var(--rail-width)));
     grid-template-columns: var(--rail-width) minmax(0, 1fr);
-  }
-  .asis-shell:not(.is-review-closed) .view-tree .graph-topbar {
-    padding-right: calc(min(196px, calc(100vw - var(--rail-width) - 24px)) + 20px);
   }
   .asis-review-lane {
     position: fixed;
