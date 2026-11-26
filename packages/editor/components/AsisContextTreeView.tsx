@@ -166,6 +166,11 @@ const PAN_DIRECTIONS: Record<string, [number, number]> = {
   ArrowDown: [0, 1],
 };
 
+const MIN_TREE_ZOOM = 0.25;
+const MAX_TREE_ZOOM = 2.2;
+const WHEEL_ZOOM_SENSITIVITY = 0.0018;
+const WHEEL_MAX_DELTA_PX = 240;
+
 function isMainStatus(status: BottomUpLayoutNode['status']): boolean {
   return status === 'main' || status === 'closed-main';
 }
@@ -200,8 +205,13 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [layoutMode, setLayoutMode] = useState<BottomUpLayoutMode>('focus');
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [camera, setCamera] = useState<{ scale: number; x: number; y: number }>({
+    scale: 1,
+    x: 0,
+    y: 0,
+  });
+  const scale = camera.scale;
+  const offset = { x: camera.x, y: camera.y };
   const [isDragging, setIsDragging] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [inspectedClosedPhaseId, setInspectedClosedPhaseId] = useState<string | null>(null);
@@ -286,8 +296,7 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
     const viewport = viewportRef.current;
     if (!viewport || !viewport.clientWidth || !viewport.clientHeight) return;
     if (layout.nodes.length === 0) {
-      setScale(1);
-      setOffset({ x: 0, y: 0 });
+      setCamera({ scale: 1, x: 0, y: 0 });
       return;
     }
     const { minX, minY, maxX, maxY } = layout.bounds;
@@ -300,9 +309,9 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       (viewport.clientWidth - padX * 2) / contentW,
       (viewport.clientHeight - padY * 2) / contentH,
     );
-    const nextScale = Math.max(0.25, Math.min(1, rawZoom));
-    setScale(nextScale);
-    setOffset({
+    const nextScale = Math.max(MIN_TREE_ZOOM, Math.min(1, rawZoom));
+    setCamera({
+      scale: nextScale,
       x: Math.round((viewport.clientWidth - (maxX + minX) * nextScale) / 2),
       y: Math.round((viewport.clientHeight - (maxY + minY) * nextScale) / 2),
     });
@@ -342,21 +351,63 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawerOpen]);
 
+  const zoomAroundPoint = useCallback((factor: number, anchorX: number, anchorY: number) => {
+    fitOnResizeRef.current = false;
+    setCamera((prev) => {
+      const nextScale = Math.min(MAX_TREE_ZOOM, Math.max(MIN_TREE_ZOOM, prev.scale * factor));
+      if (nextScale === prev.scale) return prev;
+      const ratio = nextScale / prev.scale;
+      return {
+        scale: nextScale,
+        x: anchorX - (anchorX - prev.x) * ratio,
+        y: anchorY - (anchorY - prev.y) * ratio,
+      };
+    });
+  }, []);
+
   const zoomGraph = useCallback(
     (factor: number) => {
       const viewport = viewportRef.current;
       const cx = viewport ? viewport.clientWidth / 2 : 360;
       const cy = viewport ? viewport.clientHeight / 2 : 240;
-      const next = Math.min(1.5, Math.max(0.25, scale * factor));
-      fitOnResizeRef.current = false;
-      setOffset((prev) => ({
-        x: Math.round(cx - ((cx - prev.x) * next) / scale),
-        y: Math.round(cy - ((cy - prev.y) * next) / scale),
-      }));
-      setScale(next);
+      zoomAroundPoint(factor, cx, cy);
     },
-    [scale],
+    [zoomAroundPoint],
   );
+
+  // Plain mouse wheel zooms anchored to the cursor; Ctrl/Meta+wheel stays native for Brave zoom
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.tree-study-drawer')) return;
+      if (event.deltaY === 0) return;
+
+      event.preventDefault();
+
+      let deltaPx = event.deltaY;
+      if (event.deltaMode === 1) {
+        deltaPx *= 16;
+      } else if (event.deltaMode === 2) {
+        deltaPx *= Math.max(WHEEL_MAX_DELTA_PX, viewport.clientHeight || WHEEL_MAX_DELTA_PX);
+      }
+
+      const clamped = Math.max(-WHEEL_MAX_DELTA_PX, Math.min(WHEEL_MAX_DELTA_PX, deltaPx));
+      const factor = Math.exp(-clamped * WHEEL_ZOOM_SENSITIVITY);
+
+      const rect = viewport.getBoundingClientRect();
+      const anchorX = rect.width > 0 ? event.clientX - rect.left : (viewport.clientWidth || 720) / 2;
+      const anchorY = rect.height > 0 ? event.clientY - rect.top : (viewport.clientHeight || 480) / 2;
+
+      zoomAroundPoint(factor, anchorX, anchorY);
+    };
+
+    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handleWheel);
+  }, [zoomAroundPoint]);
 
   // Canvas-only panning (cards are never manually dragged — Asis always owns layout)
   const handleViewportPointerDown = useCallback(
@@ -369,12 +420,12 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        originX: offset.x,
-        originY: offset.y,
+        originX: camera.x,
+        originY: camera.y,
         moved: false,
       };
     },
-    [offset.x, offset.y],
+    [camera.x, camera.y],
   );
 
   useEffect(() => {
@@ -389,7 +440,11 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
         fitOnResizeRef.current = false;
         setIsDragging(true);
       }
-      setOffset({ x: Math.round(g.originX + dx), y: Math.round(g.originY + dy) });
+      setCamera((prev) => ({
+        ...prev,
+        x: Math.round(g.originX + dx),
+        y: Math.round(g.originY + dy),
+      }));
     };
 
     const endGesture = (event: PointerEvent) => {
@@ -416,7 +471,11 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       if (!dir) return;
       if (event.target === viewportRef.current) {
         fitOnResizeRef.current = false;
-        setOffset((prev) => ({ x: prev.x - dir[0] * 80, y: prev.y - dir[1] * 80 }));
+        setCamera((prev) => ({
+          ...prev,
+          x: prev.x - dir[0] * 80,
+          y: prev.y - dir[1] * 80,
+        }));
         event.preventDefault();
       }
     },
