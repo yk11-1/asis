@@ -175,9 +175,11 @@ function jsonCommands(source: string, targets: { path: (string | number)[]; comm
   return applyEdits(source, edits);
 }
 
-function edits(paths: Paths): Record<string, string> {
+type FileSnapshot = ReturnType<typeof privateFile>;
+
+function edits(paths: Paths, before: ReadonlyMap<string, FileSnapshot>): Record<string, string> {
   const read = (path: string) => {
-    const file = privateFile(path);
+    const file = before.get(path);
     if (!file) throw new Error("Missing configuration file: " + path);
     return file.bytes.toString("utf8");
   };
@@ -203,7 +205,7 @@ function edits(paths: Paths): Record<string, string> {
     [paths.antigravity]: jsonCommands(read(paths.antigravity), [mcpCommand]),
   };
   if (paths.claude) {
-    const source = privateFile(paths.claude)?.bytes.toString("utf8") ?? "{}\n";
+    const source = before.get(paths.claude)?.bytes.toString("utf8") ?? "{}\n";
     const claude = JSON.parse(source);
     updated[paths.claude] = claude.mcpServers?.["plannotator-inbox"]
       ? jsonCommands(source, [mcpCommand])
@@ -217,8 +219,8 @@ function shellWord(value: string): string {
   return /^[a-zA-Z0-9_./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-function backup(run: string, path: string, after: Buffer | string, mode?: number): Change {
-  const before = privateFile(path);
+function backup(run: string, path: string, before: FileSnapshot, after: Buffer | string, mode?: number): Change {
+  if (!same(snapshot(path), before?.snapshot ?? null)) throw new Error("File changed during preparation: " + path);
   const slot = sha256Buffer(path);
   if (before) atomic(join(run, slot + ".before"), before.bytes);
   atomic(join(run, slot + ".after"), after);
@@ -339,12 +341,12 @@ async function closeReviews(root: string, executable: string): Promise<void> {
       throw new Error("Cannot close a review without a local session URL");
     }
     const payload = await fetch(new URL(session.mode === "review" ? "/api/diff" : "/api/plan", url),
-      { signal: AbortSignal.timeout(3_000) });
+      { signal: AbortSignal.timeout(3_000), redirect: "error" });
     const { serverSession } = payload.ok ? await payload.json() : {};
     if (typeof serverSession !== "string" || !serverSession) throw new Error("Cannot verify review session nonce");
     const exit = new URL("/api/exit", url);
     exit.searchParams.set("serverSession", serverSession);
-    const result = await fetch(exit, { method: "POST", signal: AbortSignal.timeout(3_000), headers: { Origin: url.origin } });
+    const result = await fetch(exit, { method: "POST", signal: AbortSignal.timeout(3_000), redirect: "error", headers: { Origin: url.origin } });
     if (!result.ok) throw new Error("Could not close review session " + session.pid + ": HTTP " + result.status);
   }
   const deadline = Date.now() + 5_000;
@@ -418,6 +420,12 @@ async function transition(run: Run, step: string, reverse: boolean, inbox: typeo
         const current = directoryIdentity(p.data);
         if (!current && run.migrationIdentity && directoryIdentity(hold) === run.migrationIdentity) break;
         if (!current && !run.migrationIdentity) break;
+        if (current && !run.migrationIdentity) {
+          // The copy may have been published just before the controller exited.
+          await copyAsisData(p.legacy, p.data);
+          run.migrationIdentity = current;
+          save(run);
+        }
         if (!current || current !== run.migrationIdentity) throw new Error("Cannot verify migrated data root");
         publishNoReplace(p.data, hold);
         syncParent(hold);
@@ -441,7 +449,7 @@ async function transition(run: Run, step: string, reverse: boolean, inbox: typeo
       break;
     case "resume":
       if (reverse) {
-        assertNoReviews(p.data);
+        await closeReviews(p.data, p.binary);
         await inbox.stop(p.data, [p.binary]);
       } else {
         if (!same(snapshot(p.selector), run.prepared[p.selector].after)) throw new Error("Active selector changed");
@@ -530,18 +538,20 @@ export async function cutover(args: string[], inbox = daemon): Promise<unknown> 
       if (!directoryIdentity(paths.legacy) || directoryIdentity(paths.data)) throw new Error("Expected existing legacy data and an absent Asis destination");
       const candidate = values.candidate && privateFile(resolve(values.candidate));
       if (!candidate || !(candidate.snapshot.mode & 0o100)) throw new Error("Provide an executable --candidate");
-      const binary = snapshot(paths.binary);
-      if (binary && binary.sha !== oldEntry?.sha256 && binary.sha !== values["expected-binary-sha"]) {
+      const binary = privateFile(paths.binary);
+      if (binary && binary.snapshot.sha !== oldEntry?.sha256 && binary.snapshot.sha !== values["expected-binary-sha"]) {
         throw new Error("Asis binary drift; inspect and supply the verified --expected-binary-sha");
       }
       const manifest = privateFile(getManifestPath(state));
       if (manifest) atomic(join(runDir, "install-manifest.before.json"), manifest.bytes);
+      const editPaths = [paths.browser, paths.hooks, paths.codex, paths.antigravity, ...(paths.claude ? [paths.claude] : [])];
+      const originals = new Map(editPaths.map((file) => [file, privateFile(file)]));
       const prepared: Record<string, Change> = {};
-      for (const [file, content] of Object.entries(edits(paths))) {
-        prepared[file] = backup(runDir, file, content, file === paths.browser ? 0o700 : undefined);
+      for (const [file, content] of Object.entries(edits(paths, originals))) {
+        prepared[file] = backup(runDir, file, originals.get(file) ?? null, content, file === paths.browser ? 0o700 : undefined);
       }
-      prepared[paths.binary] = backup(runDir, paths.binary, candidate.bytes, 0o755);
-      prepared[paths.selector] = backup(runDir, paths.selector, JSON.stringify({
+      prepared[paths.binary] = backup(runDir, paths.binary, binary, candidate.bytes, 0o755);
+      prepared[paths.selector] = backup(runDir, paths.selector, null, JSON.stringify({
         version: 1, mode: "asis-single-root", asisDataDir: paths.data, legacyDataDir: paths.legacy,
       }) + "\n");
       run = { version: 1, paths, prepared, oldEntry, complete: [] };
