@@ -31,7 +31,6 @@ describe("ASIS_* test sandbox guards", () => {
             const browserIntent = resolveBrowserIntent(process.env);
             const cleared = {
               ASIS_DATA_DIR: process.env.ASIS_DATA_DIR ?? null,
-              ASIS_STATE_DIR: process.env.ASIS_STATE_DIR ?? null,
               ASIS_ALLOW_UPSTREAM_SHARE: process.env.ASIS_ALLOW_UPSTREAM_SHARE ?? null,
               ASIS_ALLOW_UPSTREAM_ICONS: process.env.ASIS_ALLOW_UPSTREAM_ICONS ?? null,
               ASIS_ALLOW_UPSTREAM_RELAY: process.env.ASIS_ALLOW_UPSTREAM_RELAY ?? null,
@@ -50,7 +49,7 @@ describe("ASIS_* test sandbox guards", () => {
             const overriddenDir = getPlannotatorDataDir();
             writeFileSync(
               ${JSON.stringify(resultFile)},
-              JSON.stringify({ initialDir, browserIntent, NO_BROWSER, cleared, overriddenDir }),
+              JSON.stringify({ initialDir, browserIntent, NO_BROWSER, cleared, overriddenDir, stateDir: process.env.ASIS_STATE_DIR }),
             );
           });
         `,
@@ -89,6 +88,7 @@ describe("ASIS_* test sandbox guards", () => {
         expect(value).toBeNull();
       }
       expect(isScratchDataDir(out.initialDir)).toBe(true);
+      expect(out.stateDir).toBe(join(out.initialDir, "state"));
       expect(out.initialDir).not.toBe(REAL_PLANNOTATOR_DIR);
       expect(out.browserIntent).toEqual({
         kind: "explicit",
@@ -167,4 +167,11 @@ describe("ASIS_* test sandbox guards", () => {
       rmSync(asisScratch, { recursive: true, force: true });
     }
   });
+});
+
+test("refuses host share and state roots", () => {
+  for (const root of [REAL_PLANNOTATOR_DIR, REAL_ASIS_DIR, join(REAL_HOME, ".local", "state", "asis")]) {
+    expect(isScratchDataDir(root)).toBe(false);
+    expect(isScratchDataDir(join(root, "wave3"))).toBe(false);
+  }
 });

@@ -58,7 +58,7 @@ const REFUSED: Record<string, string> = {
 };
 
 /** Variables from the caller that would point a child at real config, remote mode, an outer git repo or the calling agent's own session. */
-const DROPPED = /^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PROJECT_DIR|CODEX_.*|OPENCODE.*|PI_.*|QWEN_CODE.*|DSH_.*|T3CODE_.*|VIBE_HOME|COPILOT_HOME|QWEN_HOME|FACTORY_CONFIG_DIR|GEMINI_CLI_HOME|SSH_.*|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_CONFIG_GLOBAL|DOM_TESTS|PLANNOTATOR_PORT|PLANNOTATOR_LIVE_PORT|PLANNOTATOR_REMOTE|PLANNOTATOR_HOST_.*|PLANNOTATOR_SESSION_.*|PLANNOTATOR_INBOX_REMINDER)$/;
+const DROPPED = /^(ASIS_DATA_DIR|ASIS_STATE_DIR|ASIS_BROWSER|CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PROJECT_DIR|CODEX_.*|OPENCODE.*|PI_.*|QWEN_CODE.*|DSH_.*|T3CODE_.*|VIBE_HOME|COPILOT_HOME|QWEN_HOME|FACTORY_CONFIG_DIR|GEMINI_CLI_HOME|SSH_.*|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_CONFIG_GLOBAL|DOM_TESTS|PLANNOTATOR_PORT|PLANNOTATOR_LIVE_PORT|PLANNOTATOR_REMOTE|PLANNOTATOR_HOST_.*|PLANNOTATOR_SESSION_.*|PLANNOTATOR_INBOX_REMINDER)$/;
 
 /**
  * Every variable apps/hook/server/detect-origin.ts reads to tell which agent
@@ -175,6 +175,7 @@ export function makeSandbox(parentEnv: Readonly<Record<string, string | undefine
     XDG_DATA_HOME: mk(home, ".local", "share"),
     XDG_CACHE_HOME: mk(home, ".cache"),
     XDG_STATE_HOME: mk(home, ".local", "state"),
+    ASIS_STATE_DIR: mk(home, ".local", "state", "asis"),
     CLAUDE_CONFIG_DIR: mk(home, ".claude"),
     CODEX_HOME: mk(home, ".codex"),
     PLAYWRIGHT_BROWSERS_PATH: parentEnv.PLAYWRIGHT_BROWSERS_PATH || playwrightCache(parentEnv, realHome ?? home),

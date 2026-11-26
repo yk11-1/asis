@@ -564,43 +564,25 @@ _holds_plannotator_data() {
     done
     return 1
 }
-_raw_dir="${PLANNOTATOR_DATA_DIR:-}"
-case "$_raw_dir" in
-    "")
-        _config_dir="$HOME/.plannotator"
-        _xdg_dir=""
-        # Trimmed like the runtime's XDG_DATA_HOME?.trim().
-        _xdg_home=$(printf '%s' "${XDG_DATA_HOME:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-        case "$_xdg_home" in
-            /*) _xdg_dir="$_xdg_home/plannotator" ;;
-        esac
-        if [ -e "$_config_dir" ]; then
-            if [ -n "$_xdg_dir" ] && [ -e "$_xdg_dir" ] && _holds_plannotator_data "$_xdg_dir" && ! _holds_plannotator_data "$_config_dir"; then
-                _config_dir="$_xdg_dir"
-            fi
-        elif [ -n "$_xdg_dir" ]; then
-            _config_dir="$_xdg_dir"
-        fi
-        ;;
-    "~")     _config_dir="$HOME" ;;
-    "~/"*)   _config_dir="$HOME/${_raw_dir#\~/}" ;;
-    *)       _config_dir="$_raw_dir" ;;
-esac
-# END data-dir resolution
-
-# Support ASIS_DATA_DIR overriding PLANNOTATOR_DATA_DIR, matching packages/shared/data-dir.ts.
-_asis_raw_dir=$(printf '%s' "${ASIS_DATA_DIR:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-case "$_asis_raw_dir" in
-    "") ;;
-    "~")   _config_dir="$HOME" ;;
-    "~/"*) _config_dir="$HOME/${_asis_raw_dir#\~/}" ;;
-    *)     _config_dir="$_asis_raw_dir" ;;
-esac
-
-# Resolve Asis's own state directory outside ~/.plannotator so upstream
-# plannotator uninstall (--purge or not) never deletes Asis's ownership manifest,
-# journal, prefs, or install flags.
-_asis_state_raw="${ASIS_STATE_DIR:-}"
+_trim_data_path() {
+    printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+_absolute_data_path() {
+    case "$1" in
+        /*) _absolute_raw="$1" ;;
+        *) _absolute_raw="$PWD/$1" ;;
+    esac
+    printf '%s\n' "$_absolute_raw" | awk -F / '
+      { for (i=1; i<=NF; i++) {
+          if ($i == "..") { if (n) n-- }
+          else if ($i != "" && $i != ".") parts[++n] = $i
+        }
+        if (!n) printf "/"
+        for (i=1; i<=n; i++) printf "/%s", parts[i]
+      }
+    '
+}
+_asis_state_raw=$(_trim_data_path "${ASIS_STATE_DIR:-}")
 case "$_asis_state_raw" in
     "")
         _xdg_state_home=$(printf '%s' "${XDG_STATE_HOME:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -610,9 +592,76 @@ case "$_asis_state_raw" in
         esac
         ;;
     "~")   _asis_state_dir="$HOME" ;;
-    "~/"*) _asis_state_dir="$HOME/${_asis_state_raw#\~/}" ;;
-    *)     _asis_state_dir="$_asis_state_raw" ;;
+    "~/"*|'~\'*) _asis_state_dir=$(_absolute_data_path "$HOME/${_asis_state_raw#??}") ;;
+    *) _asis_state_dir=$(_absolute_data_path "$_asis_state_raw") ;;
 esac
+_raw_dir=$(_trim_data_path "${ASIS_DATA_DIR:-}")
+[ -n "$_raw_dir" ] || _raw_dir=$(_trim_data_path "${PLANNOTATOR_DATA_DIR:-}")
+case "$_raw_dir" in
+    "")
+        _selector="$_asis_state_dir/wave3/active.json"
+        _config_dir=""
+        if [ -e "$_selector" ] || [ -L "$_selector" ]; then
+            command -v node >/dev/null 2>&1 || { printf '%s\n' "Node.js is required to validate the active Asis data selector" >&2; exit 1; }
+            _config_dir=$(node -e '
+const { lstatSync, readFileSync, realpathSync } = require("node:fs");
+const { isAbsolute } = require("node:path");
+function readActiveDataDir(selector) {
+  try {
+    let stat;
+    try {
+      stat = lstatSync(selector);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+    if (!stat.isFile()) throw new Error("expected a regular selector file");
+    const value = JSON.parse(readFileSync(selector, "utf8"));
+    if (value?.version !== 1 || value.mode !== "asis-single-root" ||
+        typeof value.legacyDataDir !== "string" || !isAbsolute(value.legacyDataDir) ||
+        typeof value.asisDataDir !== "string" || !isAbsolute(value.asisDataDir)) {
+      throw new Error("invalid selector schema");
+    }
+    const dir = value.asisDataDir;
+    if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) {
+      throw new Error("asisDataDir must be a canonical directory without symbolic links");
+    }
+    return dir;
+  } catch (error) {
+    throw new Error("Invalid Asis data selector " + selector + ": " + String(error));
+  }
+}
+try {
+  process.stdout.write(readActiveDataDir(process.argv[1]) ?? "");
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+            ' "$_selector") || exit 1
+        fi
+        if [ -z "$_config_dir" ]; then
+            _config_dir="$HOME/.plannotator"
+            _xdg_dir=""
+            # Trimmed like the runtime's XDG_DATA_HOME?.trim().
+            _xdg_home=$(printf '%s' "${XDG_DATA_HOME:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            case "$_xdg_home" in
+                /*) _xdg_dir="$_xdg_home/plannotator" ;;
+            esac
+            if [ -e "$_config_dir" ]; then
+                if [ -n "$_xdg_dir" ] && [ -e "$_xdg_dir" ] && _holds_plannotator_data "$_xdg_dir" && ! _holds_plannotator_data "$_config_dir"; then
+                    _config_dir="$_xdg_dir"
+                fi
+            elif [ -n "$_xdg_dir" ]; then
+                _config_dir="$_xdg_dir"
+            fi
+        fi
+        ;;
+    "~") _config_dir="$HOME" ;;
+    "~/"*|'~\'*) _config_dir=$(_absolute_data_path "$HOME/${_raw_dir#??}") ;;
+    *) _config_dir=$(_absolute_data_path "$_raw_dir") ;;
+esac
+# END data-dir resolution
+
 _asis_manifest_file="$_asis_state_dir/install-manifest.json"
 _asis_journal_file="$_asis_state_dir/install-journal.json"
 if [ -f "$_config_dir/config.json" ]; then

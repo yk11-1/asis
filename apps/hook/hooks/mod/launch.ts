@@ -110,7 +110,7 @@ export function dataDirOf(env: {
   legacyHoldsData?: boolean
   xdgHoldsData?: boolean
 }): string | null {
-  const home = env.home?.replace(/[\\/]+$/, '')
+  const home = env.home && trimTrailingSeparators(env.home)
   const custom = env.dataDir?.trim()
   if (custom) {
     if (custom === '~') return home ?? null
@@ -126,13 +126,76 @@ export function dataDirOf(env: {
   return xdg ?? legacy
 }
 
+/** Standalone mod selector probe, run through the host's process API. */
+const ACTIVE_SELECTOR_SCRIPT = `const { lstatSync, readFileSync, realpathSync } = require("node:fs");
+const { isAbsolute } = require("node:path");
+function readActiveDataDir(selector) {
+  try {
+    let stat;
+    try {
+      stat = lstatSync(selector);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+    if (!stat.isFile()) throw new Error("expected a regular selector file");
+    const value = JSON.parse(readFileSync(selector, "utf8"));
+    if (value?.version !== 1 || value.mode !== "asis-single-root" ||
+        typeof value.legacyDataDir !== "string" || !isAbsolute(value.legacyDataDir) ||
+        typeof value.asisDataDir !== "string" || !isAbsolute(value.asisDataDir)) {
+      throw new Error("invalid selector schema");
+    }
+    const dir = value.asisDataDir;
+    if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) {
+      throw new Error("asisDataDir must be a canonical directory without symbolic links");
+    }
+    return dir;
+  } catch (error) {
+    throw new Error('Invalid Asis data selector ' + selector + ': ' + String(error));
+  }
+}
+try {
+  process.stdout.write(readActiveDataDir(process.argv[1]) ?? "");
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+`
+
+export function activeSelectorArgv(selector: string): string[] {
+  return ['node', '-e', ACTIVE_SELECTOR_SCRIPT, selector]
+}
+
+function explicitDataDir(value: string, home: string | undefined, cwd: string | undefined): string | null {
+  const expanded = dataDirOf({ home, dataDir: value }) ?? (cwd ? cwd + '/' + value : null)
+  if (!expanded?.startsWith('/') || expanded.startsWith('//')) return expanded
+  const parts: string[] = []
+  for (const part of expanded.split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return '/' + parts.join('/')
+}
+
 /** `dataDirOf`, with the folder checks it needs made through `exists` (only when the legacy folder exists and XDG is set). */
 export async function resolveDataDir(
-  env: { home?: string; dataDir?: string; xdgDataHome?: string },
+  env: { home?: string; dataDir?: string; asisDataDir?: string; stateDir?: string; xdgStateHome?: string; xdgDataHome?: string; cwd?: string },
   exists: (path: string) => Promise<boolean>,
+  readSelector?: (path: string) => Promise<string | null>,
 ): Promise<string | null> {
-  const home = env.home?.replace(/[\\/]+$/, '')
-  if (env.dataDir?.trim() || !home) return dataDirOf(env)
+  const home = env.home && trimTrailingSeparators(env.home)
+  const custom = env.asisDataDir?.trim() || env.dataDir?.trim()
+  if (custom) return explicitDataDir(custom, home, env.cwd)
+  if (!home) return null
+  const xdgState = env.xdgStateHome?.trim()
+  const rawState = env.stateDir?.trim()
+  const state = rawState
+    ? explicitDataDir(rawState, home, env.cwd)
+    : xdgState && isAbsolutePath(xdgState) ? trimTrailingSeparators(xdgState) + '/asis' : home + '/.local/state/asis'
+  if (state && readSelector) {
+    const selected = await readSelector(state + '/wave3/active.json')
+    if (selected) return selected
+  }
   const legacy = `${home}/.plannotator`
   const legacyExists = await exists(legacy)
   const xdgHome = env.xdgDataHome?.trim()

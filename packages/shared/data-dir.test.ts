@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -385,3 +385,28 @@ afterAll(async () => {
     clearTimeout(timer);
   }
 }, 35_000);
+
+test("uses the private selector after both overrides and fails closed for corrupt or aliased data roots", () => {
+  const state = join(fakeHome, "state");
+  const selector = join(state, "wave3", "active.json");
+  const legacy = join(fakeHome, ".plannotator");
+  const data = join(fakeHome, "asis");
+  const env = { ASIS_STATE_DIR: state };
+  mkdirSync(join(state, "wave3"), { recursive: true });
+  mkdirSync(data);
+  expect(resolveDataDir(env)).toBe(legacy);
+  const record = { version: 1, mode: "asis-single-root", legacyDataDir: legacy, asisDataDir: data };
+  writeFileSync(selector, JSON.stringify(record));
+  expect(resolveDataDir(env)).toBe(data);
+  expect(resolveUnusedDataDir(env)).toBeNull();
+  writeFileSync(selector, "{");
+  expect(resolveDataDir({ ...env, ASIS_DATA_DIR: "  ~/override  ", PLANNOTATOR_DATA_DIR: "ignored" })).toBe(join(fakeHome, "override"));
+  expect(resolveDataDir({ ...env, ASIS_DATA_DIR: " ", PLANNOTATOR_DATA_DIR: "  ~/legacy-override  " })).toBe(join(fakeHome, "legacy-override"));
+  expect(() => resolveDataDir(env)).toThrow("Invalid Asis data selector");
+  writeFileSync(selector, JSON.stringify({ ...record, asisDataDir: legacy }));
+  expect(() => resolveDataDir(env)).toThrow("Invalid Asis data selector");
+  if (process.platform !== "win32") {
+    symlinkSync(data, legacy);
+    expect(() => resolveDataDir(env)).toThrow("canonical directory");
+  }
+});

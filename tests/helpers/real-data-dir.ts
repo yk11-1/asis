@@ -64,10 +64,18 @@ export function realDataDirs(): string[] {
   const dirs = new Set<string>();
   for (const home of homes()) {
     dirs.add(join(home, ".plannotator"));
+    dirs.add(join(home, ".local", "share", "plannotator"));
+    dirs.add(join(home, ".local", "share", "asis"));
+    dirs.add(join(home, ".local", "state", "asis"));
     dirs.add(getDefaultPlannotatorDataDir(home));
   }
   const xdg = process.env.XDG_DATA_HOME?.trim();
-  if (xdg && isAbsolute(xdg)) dirs.add(join(xdg, "plannotator"));
+  if (xdg && isAbsolute(xdg)) {
+    dirs.add(join(xdg, "plannotator"));
+    dirs.add(join(xdg, "asis"));
+  }
+  const state = process.env.XDG_STATE_HOME?.trim();
+  if (state && isAbsolute(state)) dirs.add(join(state, "asis"));
   return [...dirs];
 }
 
@@ -156,6 +164,7 @@ export function isScratchDataDir(dir: string): boolean {
   return expansions(dir).every((candidate) => {
     const path = canonical(candidate);
     if (markerPath && (path === markerPath || path.startsWith(`${markerPath}${sep}`))) return true;
+    if (roots.includes(path)) return false;
     return roots.some((root) => path.startsWith(`${root}${sep}`));
   });
 }

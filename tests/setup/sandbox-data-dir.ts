@@ -13,7 +13,7 @@
  *
  * Node-safe (no Bun APIs).
  */
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isScratchDataDir, refuseRealDataDir, TEST_SANDBOX_ENV } from "../helpers/real-data-dir";
@@ -44,3 +44,11 @@ if (process.env.ASIS_DATA_DIR?.trim()) {
   refuseRealDataDir(process.env.ASIS_DATA_DIR, "tests/setup/sandbox-data-dir.ts");
 }
 refuseRealDataDir(process.env.PLANNOTATOR_DATA_DIR, "tests/setup/sandbox-data-dir.ts");
+
+// Always pin the selector to a fresh state root, including when using a supplied
+// data sandbox. A caller's state directory may contain an active selector.
+const sandbox = refuseRealDataDir(process.env.PLANNOTATOR_DATA_DIR, "test state");
+mkdirSync(sandbox, { recursive: true, mode: 0o700 });
+const stateDir = mkdtempSync(join(sandbox, ".asis-state-"));
+process.env.ASIS_STATE_DIR = stateDir;
+process.once("exit", () => rmSync(stateDir, { recursive: true, force: true }));

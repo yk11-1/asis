@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DATA_DIR_MARKERS, getDefaultPlannotatorDataDir } from "../packages/shared/data-dir";
-import { DATA_DIR_MARKERS as MOD_MARKERS, resolveDataDir } from "../apps/hook/hooks/mod/launch";
+import { DATA_DIR_MARKERS as MOD_MARKERS, activeSelectorArgv, resolveDataDir } from "../apps/hook/hooks/mod/launch";
 
 const REPO = resolve(import.meta.dir, "..");
 const AMP_PLUGIN = join(REPO, "apps", "amp-plugin", "plannotator.ts");
@@ -187,4 +187,38 @@ describe("every copy of the data-dir rule picks the same folder", () => {
     const cmdList = cmd.match(/for %%M in \(([^)]*)\) do/)?.[1];
     expect(cmdList?.trim().split(/\s+/)).toEqual([...DATA_DIR_MARKERS]);
   });
+});
+
+test.skipIf(process.platform === "win32")("Asis selector and override precedence agree across Unix mirrors", async () => {
+  const { home, xdgDataHome } = makeHome({});
+  const stateHome = join(home, "state");
+  const selector = join(stateHome, "asis", "wave3", "active.json");
+  const data = join(home, "selected");
+  mkdirSync(join(selector, ".."), { recursive: true });
+  mkdirSync(data);
+  writeFileSync(selector, JSON.stringify({ version: 1, mode: "asis-single-root", asisDataDir: data, legacyDataDir: join(home, ".plannotator") }));
+  const run = (cmd: string[], extras: Record<string, string> = {}) => Bun.spawnSync({
+    cmd, cwd: home, env: { ...childEnv(home, xdgDataHome), XDG_STATE_HOME: stateHome, ...extras },
+  });
+  const amp = [process.execPath, "-e", "console.log(require(" + JSON.stringify(AMP_PLUGIN) + ").getPlannotatorDataDir())"];
+  const shell = ["/bin/sh", "-c", installShBlock + '\n' + 'printf "%s" "$_config_dir"'];
+  const mod = (extras = {}) => resolveDataDir({ home, xdgDataHome, xdgStateHome: stateHome, cwd: home, ...extras },
+    async (path) => existsSync(path), async (path) => {
+      const probe = run(activeSelectorArgv(path));
+      if (probe.exitCode !== 0) throw new Error(probe.stderr.toString());
+      return probe.stdout.toString() || null;
+    });
+  for (const cmd of [amp, shell]) {
+    expect(run(cmd).stdout.toString().trim()).toBe(data);
+    expect(run(cmd, { ASIS_DATA_DIR: "  override  ", PLANNOTATOR_DATA_DIR: "ignored" }).stdout.toString().trim()).toBe(join(home, "override"));
+  }
+  expect(await mod()).toBe(data);
+  expect(await mod({ asisDataDir: "  override  ", dataDir: "ignored" })).toBe(join(home, "override"));
+  writeFileSync(selector, "invalid");
+  for (const cmd of [amp, shell]) {
+    const failed = run(cmd);
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderr.toString()).toContain("Invalid Asis data selector");
+  }
+  await expect(mod()).rejects.toThrow("Invalid Asis data selector");
 });

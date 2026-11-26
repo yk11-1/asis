@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NO_BROWSER } from "../tests/helpers/no-browser";
 import { accountHome, isScratchDataDir } from "../tests/helpers/real-data-dir";
+import { WORKFLOW } from "./dom-gating";
 import { detectOrigin } from "../apps/hook/server/detect-origin";
 import { originMarkers, parseSandboxArgs, planRuns, REPO_ROOT, runSandbox, SandboxRefusal } from "./test-sandbox";
 
@@ -155,7 +156,7 @@ describe("the routing", () => {
     expect(runs.map((r) => r.env.DOM_TESTS as string | undefined)).toEqual([undefined, "1", undefined]);
   });
 
-  test("a DOM-gated file CI runs in its own process gets DOM_TESTS=1 without --isolate", () => {
+  test.skipIf(!existsSync(join(REPO_ROOT, WORKFLOW)))("a DOM-gated file CI runs in its own process gets DOM_TESTS=1 without --isolate", () => {
     const [run] = planRuns({ files: ["packages/ui/hooks/useFileBrowser.test.tsx"], passthrough: [] }, {}, { bun: "BUN", playwright: "PW" });
     expect(run!.argv).toEqual(["BUN", "test", "./packages/ui/hooks/useFileBrowser.test.tsx"]);
     expect(run!.env.DOM_TESTS).toBe("1");
@@ -179,6 +180,9 @@ describe("a run", () => {
     PATH: process.env.PATH,
     HOME: accountHome() ?? "/",
     PLANNOTATOR_DATA_DIR: "/real/data",
+    ASIS_DATA_DIR: "/real/asis/data",
+    ASIS_STATE_DIR: "/real/asis/state",
+    ASIS_BROWSER: "/real/asis/browser",
     XDG_DATA_HOME: "/real/share",
     CODEX_HOME: "/real/.codex",
     DOM_TESTS: "1",
@@ -206,8 +210,10 @@ describe("a run", () => {
     expect(isScratchDataDir(root)).toBe(true);
     expect(env.HOME).toBe(join(root, "home"));
     expect(env.HOME).not.toBe(accountHome());
-    for (const key of ["PLANNOTATOR_DATA_DIR", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) expect(env[key]!.startsWith(`${root}/`)).toBe(true);
+    for (const key of ["PLANNOTATOR_DATA_DIR", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "ASIS_STATE_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) expect(env[key]!.startsWith(`${root}/`)).toBe(true);
     expect(env.PLANNOTATOR_BROWSER).toBe(NO_BROWSER);
+    expect(env.ASIS_DATA_DIR).toBeUndefined();
+    expect(env.ASIS_BROWSER).toBeUndefined();
     expect(env.NO_ANON_PING).toBe("1");
     expect(env.PLANNOTATOR_INBOX_CONNECT).toBe("0");
     expect(env.PLANNOTATOR_FEEDBACK_URL).toBe("http://127.0.0.1:9/feedback");

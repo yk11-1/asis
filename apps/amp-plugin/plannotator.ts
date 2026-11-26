@@ -1,5 +1,5 @@
 import type { PluginAPI, PluginCommandContext, ThreadMessage } from "@ampcode/plugin";
-import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath as nodeFileURLToPath } from "node:url";
@@ -1012,10 +1012,38 @@ function loadPlannotatorConfig(): PromptConfig {
 /** What only Plannotator writes into its data directory (DATA_DIR_MARKERS in packages/shared/data-dir.ts). */
 export const DATA_DIR_MARKERS = ["history", "sessions", "drafts", "inbox", "claude-code-mod", "install-flags.json"] as const;
 
+// BEGIN active selector reader (mirrored in standalone integrations)
+function readActiveDataDir(selector: string): string | null {
+  try {
+    let stat;
+    try {
+      stat = lstatSync(selector);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    if (!stat.isFile()) throw new Error("expected a regular selector file");
+    const value = JSON.parse(readFileSync(selector, "utf8"));
+    if (value?.version !== 1 || value.mode !== "asis-single-root" ||
+        typeof value.legacyDataDir !== "string" || !isAbsolute(value.legacyDataDir) ||
+        typeof value.asisDataDir !== "string" || !isAbsolute(value.asisDataDir)) {
+      throw new Error("invalid selector schema");
+    }
+    const dir = value.asisDataDir;
+    if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) {
+      throw new Error("asisDataDir must be a canonical directory without symbolic links");
+    }
+    return dir;
+  } catch (error) {
+    throw new Error('Invalid Asis data selector ' + selector + ': ' + String(error));
+  }
+}
+// END active selector reader
+
 export function getPlannotatorDataDir(): string {
   const home = homedir();
 
-  const value = process.env.PLANNOTATOR_DATA_DIR?.trim();
+  const value = process.env.ASIS_DATA_DIR?.trim() || process.env.PLANNOTATOR_DATA_DIR?.trim();
   if (value) {
     if (value === "~") return home;
     if (value.startsWith("~/") || value.startsWith("~\\")) {
@@ -1023,6 +1051,15 @@ export function getPlannotatorDataDir(): string {
     }
     return resolve(value);
   }
+
+  const stateOverride = process.env.ASIS_STATE_DIR?.trim();
+  const xdgState = process.env.XDG_STATE_HOME?.trim();
+  let state = xdgState && isAbsolute(xdgState) ? join(xdgState, "asis") : join(home, ".local", "state", "asis");
+  if (stateOverride === "~") state = home;
+  else if (stateOverride?.startsWith("~/") || stateOverride?.startsWith("~\\")) state = join(home, stateOverride.slice(2));
+  else if (stateOverride) state = resolve(stateOverride);
+  const selected = readActiveDataDir(join(state, "wave3", "active.json"));
+  if (selected) return selected;
 
   // Legacy-first: an existing ~/.plannotator wins so current installs never
   // move, unless it is a stray folder (none of Plannotator's data) while the

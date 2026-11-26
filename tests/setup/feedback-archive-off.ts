@@ -17,7 +17,7 @@ const testDataDir = mkdtempSync(join(tmpdir(), "plannotator-test-"));
 // setting them so tests that mutate PLANNOTATOR_* inside their bodies are not
 // shadowed by a sticky ASIS_* value.
 delete process.env.ASIS_DATA_DIR;
-delete process.env.ASIS_STATE_DIR;
+process.env.ASIS_STATE_DIR = join(testDataDir, "state");
 delete process.env.ASIS_ALLOW_UPSTREAM_SHARE;
 delete process.env.ASIS_ALLOW_UPSTREAM_ICONS;
 delete process.env.ASIS_ALLOW_UPSTREAM_RELAY;

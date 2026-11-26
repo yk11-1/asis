@@ -155,7 +155,7 @@ import {
 import { inboxAgentTool, inboxPlaceFromEnv, inboxReminderFor, type InboxPlace, type InboxToolInfo } from './inbox-contract'
 import { inboxTurnedOnHere } from './inbox-turned-on'
 import { INBOX_DEFAULT_TOOLS } from './inbox-default-tools'
-import { COMMANDS, debugAppendArgv, INBOX_COMMAND, isModCommand, privateDirArgv, resolveDataDir, waitArgv } from './launch'
+import { activeSelectorArgv, COMMANDS, debugAppendArgv, INBOX_COMMAND, isModCommand, privateDirArgv, resolveDataDir, waitArgv } from './launch'
 import { isAbsolutePath } from './paths'
 import { PLAN_TOOL } from './plan'
 import { pickShell, useShell, type ModShell } from './shell'
@@ -951,9 +951,20 @@ async function resolveAllowed($: Engine, e: { isInteractive?: unknown }): Promis
     {
       home: await homeOf($),
       dataDir: await $.env.get('PLANNOTATOR_DATA_DIR'),
+      asisDataDir: await $.env.get('ASIS_DATA_DIR'),
+      stateDir: await $.env.get('ASIS_STATE_DIR'),
+      xdgStateHome: await $.env.get('XDG_STATE_HOME'),
+      cwd: String(await $.session.cwd()),
       xdgDataHome: await $.env.get('XDG_DATA_HOME'),
     },
     async (path) => Boolean(await $.fs.exists(path)),
+    async (path) => {
+      // Avoid requiring Node on hosts that have never published a selector.
+      if (!(await $.fs.exists(path)) && !(await $.fs.stat?.(path))) return null
+      const result = await $.process.run(activeSelectorArgv(path), { timeoutMs: 5_000 })
+      if (result.exitCode !== 0) throw new Error(result.stderr.trim() || 'Could not validate Asis data selector ' + path)
+      return result.stdout || null
+    },
   )
   if (!dataDir) return null
   // On by default; nothing happens when the user turned the mod off.
