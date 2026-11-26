@@ -110,6 +110,70 @@ describe("annotate stdout", () => {
     )).toBe("The user approved.");
   });
 
+  test("R7.2: feedbackRef is strictly additive on direct JSON annotated decisions with content", () => {
+    const annotated = {
+      feedback: "Adjust the rollout section.",
+      annotations: [{ id: "a1" }],
+      feedbackRef: "fb-4-a1b2c3d4",
+    };
+    expect(
+      JSON.parse(formatAnnotateOutcome(annotated, { hook: false, json: true }, { target: "/tmp/plan.md" }) as string),
+    ).toEqual({
+      decision: "annotated",
+      feedback: "Adjust the rollout section.",
+      feedbackRef: "fb-4-a1b2c3d4",
+      annotationCount: 1,
+      target: "/tmp/plan.md",
+    });
+
+    // Never emitted on approvals, dismissals, nothingToSend, plaintext, hook, or strict records
+    expect(
+      JSON.parse(
+        formatAnnotateOutcome(
+          { ...annotated, approved: true },
+          { hook: false, json: true },
+        ) as string,
+      ),
+    ).toEqual({
+      decision: "approved",
+      feedback: "Adjust the rollout section.",
+      annotationCount: 1,
+    });
+    expect(
+      JSON.parse(
+        formatAnnotateOutcome(
+          { feedback: "", exit: true, feedbackRef: "fb-4-a1b2c3d4" },
+          { hook: false, json: true },
+        ) as string,
+      ),
+    ).toEqual({ decision: "dismissed" });
+    expect(
+      JSON.parse(
+        formatAnnotateOutcome(
+          {
+            feedback: "User reviewed the document and has no feedback.",
+            nothingToSend: true,
+            feedbackRef: "fb-4-a1b2c3d4",
+          },
+          { hook: false, json: true },
+        ) as string,
+      ),
+    ).toEqual({
+      decision: "annotated",
+      feedback: "User reviewed the document and has no feedback.",
+      nothingToSend: true,
+    });
+    expect(formatAnnotateOutcome(annotated, { hook: false, json: false })).toBe(
+      "Adjust the rollout section.",
+    );
+    expect(formatAnnotateOutcome(annotated, { hook: true, json: false })).toBe(
+      '{"decision":"block","reason":"Adjust the rollout section."}',
+    );
+    expect(serializeStrictAnnotateResult(annotated)).toBe(
+      '{"decision":"annotated","feedback":"Adjust the rollout section."}',
+    );
+  });
+
   test("advertises client-lease only for gated direct JSON, local sessions", () => {
     expect(supportsAnnotateClientLease({ gate: true, json: true, hook: false, isRemote: false })).toBe(true);
     expect(supportsAnnotateClientLease({ gate: false, json: true, hook: false, isRemote: false })).toBe(false);

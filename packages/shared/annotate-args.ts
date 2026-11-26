@@ -50,6 +50,8 @@ export interface ParsedAnnotateArgs {
   app: boolean;
   /** --static: force the classic conversion pipeline (only with `liveFlags`). */
   static: boolean;
+  /** --applied-feedback <ref> (or =<ref>): feedback reference declared for this revision (R7.2). */
+  appliedFeedbackRef?: string;
 }
 
 type Segment = { type: "ws" | "tok"; text: string };
@@ -61,7 +63,7 @@ const FLAG_MAP = {
   "--render-html": "renderHtml",
   "--markdown": "renderMarkdown",
   "--no-jina": "noJina",
-} as const satisfies Record<string, keyof Omit<ParsedAnnotateArgs, "filePath" | "rawFilePath">>;
+} as const satisfies Record<string, keyof Omit<ParsedAnnotateArgs, "filePath" | "rawFilePath" | "appliedFeedbackRef">>;
 
 /** Live-mode flags, recognized only where the host actually supports live
  * app sessions (`liveFlags: true` — Pi today). A host that cannot act on
@@ -71,7 +73,7 @@ const FLAG_MAP = {
 const LIVE_FLAG_MAP = {
   "--app": "app",
   "--static": "static",
-} as const satisfies Record<string, keyof Omit<ParsedAnnotateArgs, "filePath" | "rawFilePath">>;
+} as const satisfies Record<string, keyof Omit<ParsedAnnotateArgs, "filePath" | "rawFilePath" | "appliedFeedbackRef">>;
 
 export interface ParseAnnotateArgsOptions {
   /** Recognize --app / --static (hosts with live app annotation support). */
@@ -94,9 +96,43 @@ export function parseAnnotateArgs(raw: string, opts?: ParseAnnotateArgsOptions):
   }
 
   const keep = segments.map(() => true);
+  let appliedFeedbackRef: string | undefined;
+  const dropAdjacentWs = (index: number) => {
+    if (index + 1 < segments.length && segments[index + 1].type === "ws") {
+      keep[index + 1] = false;
+    } else if (index > 0 && segments[index - 1].type === "ws") {
+      keep[index - 1] = false;
+    }
+  };
   for (let j = 0; j < segments.length; j++) {
     const seg = segments[j];
     if (seg.type !== "tok") continue;
+
+    if (seg.text.startsWith("--applied-feedback=")) {
+      const value = seg.text.slice("--applied-feedback=".length).trim();
+      if (value) {
+        appliedFeedbackRef = value;
+        keep[j] = false;
+        dropAdjacentWs(j);
+      }
+      continue;
+    }
+
+    if (seg.text === "--applied-feedback") {
+      const nextTokIdx = j + 2 < segments.length && segments[j + 1].type === "ws" && segments[j + 2].type === "tok"
+        ? j + 2
+        : -1;
+      if (nextTokIdx !== -1 && !segments[nextTokIdx].text.startsWith("--")) {
+        appliedFeedbackRef = segments[nextTokIdx].text;
+        keep[j] = false;
+        keep[j + 1] = false;
+        keep[nextTokIdx] = false;
+        dropAdjacentWs(nextTokIdx);
+        j = nextTokIdx;
+      }
+      continue;
+    }
+
     const key = flagMap[seg.text];
     if (!key) continue;
 
@@ -105,11 +141,7 @@ export function parseAnnotateArgs(raw: string, opts?: ParseAnnotateArgsOptions):
 
     // Drop one adjacent whitespace run so removed flags don't leave dangling
     // spaces. Prefer trailing whitespace; fall back to leading if at the end.
-    if (j + 1 < segments.length && segments[j + 1].type === "ws") {
-      keep[j + 1] = false;
-    } else if (j > 0 && segments[j - 1].type === "ws") {
-      keep[j - 1] = false;
-    }
+    dropAdjacentWs(j);
   }
 
   // Trim covers the case where two adjacent flags (`... --gate --json`)
@@ -127,7 +159,12 @@ export function parseAnnotateArgs(raw: string, opts?: ParseAnnotateArgsOptions):
 
   if (flags.hook) flags.gate = true;
 
-  return { filePath: stripAtPrefix(rawFilePath), rawFilePath, ...flags };
+  return {
+    filePath: stripAtPrefix(rawFilePath),
+    rawFilePath,
+    ...flags,
+    ...(appliedFeedbackRef ? { appliedFeedbackRef } : {}),
+  };
 }
 
 /**
@@ -152,7 +189,18 @@ export function annotateTargetWords(raw: string, opts?: ParseAnnotateArgsOptions
   const scanned = scanAnnotateWords(text);
   const words = scanned.unterminated ? text.split(/\s+/) : scanned.words;
   const flags = new Set<string>([...Object.keys(FLAG_MAP), ...(opts?.liveFlags ? Object.keys(LIVE_FLAG_MAP) : [])]);
-  return words.filter((word) => word && !flags.has(word));
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (!word || flags.has(word)) continue;
+    if (word.startsWith("--applied-feedback=") && word.length > "--applied-feedback=".length) continue;
+    if (word === "--applied-feedback" && i + 1 < words.length && !words[i + 1].startsWith("--")) {
+      i += 1;
+      continue;
+    }
+    out.push(word);
+  }
+  return out;
 }
 
 function scanAnnotateWords(text: string): { words: string[]; unterminated: boolean } {

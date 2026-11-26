@@ -552,4 +552,37 @@ describe("annotateTargetWords", () => {
     expect(annotateTargetWords("--app http://localhost:3000")).toEqual(["--app", "http://localhost:3000"]);
     expect(annotateTargetWords("--app http://localhost:3000", { liveFlags: true })).toEqual(["http://localhost:3000"]);
   });
+
+  test("R7.2: parses and strips --applied-feedback <ref> and --applied-feedback=<ref>", () => {
+    expect(parseAnnotateArgs("plan.md --applied-feedback fb-4-a1b2c3d4 --gate")).toEqual({
+      filePath: "plan.md",
+      rawFilePath: "plan.md",
+      gate: true,
+      json: false,
+      hook: false,
+      renderHtml: false,
+      renderMarkdown: false,
+      noJina: false,
+      app: false,
+      static: false,
+      appliedFeedbackRef: "fb-4-a1b2c3d4",
+    });
+
+    expect(parseAnnotateArgs("--applied-feedback=fb-4-deadbeef plan.md --json")).toEqual({
+      filePath: "plan.md",
+      rawFilePath: "plan.md",
+      gate: false,
+      json: true,
+      hook: false,
+      renderHtml: false,
+      renderMarkdown: false,
+      noJina: false,
+      app: false,
+      static: false,
+      appliedFeedbackRef: "fb-4-deadbeef",
+    });
+
+    expect(annotateTargetWords("plan.md --applied-feedback fb-4-a1b2c3d4 --gate")).toEqual(["plan.md"]);
+    expect(annotateTargetWords("--applied-feedback=fb-4-deadbeef plan.md")).toEqual(["plan.md"]);
+  });
 });

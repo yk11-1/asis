@@ -31,7 +31,15 @@ import { isDocServeAllowed, isPathAllowed } from "@plannotator/shared/doc-resolv
 import { isSshTunnelRequest, isThisMachineRequest, notePeer } from "./this-machine";
 import { isReferenceReadPath, referenceReadRefusal } from "@plannotator/shared/reference-reader";
 import { getPlanVersion, getVersionCount, listVersions } from "@plannotator/shared/storage";
-import { computeAnnotateHistory, deriveAnnotateHistorySlug, persistAnnotateSubmission, type AnnotateHistoryResult } from "@plannotator/shared/annotate-history";
+import {
+  applyAnnotateFeedbackRef,
+  computeAnnotateHistory,
+  deriveAnnotateHistorySlug,
+  loadAnnotateRoundSnapshots,
+  persistAnnotateSubmission,
+  registerAnnotateFeedbackRef,
+  type AnnotateHistoryResult,
+} from "@plannotator/shared/annotate-history";
 import { ANNOTATE_LIVE_VERSION_PATH, annotateLiveVersionFilePath, saveAnnotateLiveVersion } from "@plannotator/shared/annotate-live-version";
 import { htmlDiff } from "@plannotator/shared/html-diff";
 import {
@@ -214,6 +222,8 @@ export interface AnnotateServerOptions {
   refRunner?: RefRunner;
   /** Project name for keying per-file version history (powers the annotate version diff). */
   project?: string;
+  /** Verifiable feedback reference declared by the agent (`--applied-feedback <ref>`). */
+  appliedFeedbackRef?: string;
   /** Called when server starts with the URL, remote status, and port */
   onReady?: (url: string, isRemote: boolean, port: number) => void | Promise<void>;
 }
@@ -238,6 +248,8 @@ export interface AnnotateServerResult {
     /** A Done with nothing to send (see isNothingToSendFeedbackBody): the
      *  feedback is still the legacy zero-state sentence. */
     nothingToSend?: boolean;
+    /** Verifiable feedback reference registered for non-empty local-file feedback. */
+    feedbackRef?: string;
     /** The host closed the session (`POST /api/host/close`): an `exit` that keeps the draft. */
     closedBy?: "agent";
     /** With `closedBy`: the reviewer's unsent comments kept in the draft. */
@@ -317,6 +329,7 @@ export async function startAnnotateServer(
     convertHtml = false,
     agentCwd,
     project,
+    appliedFeedbackRef,
     liveApp,
     onReady,
   } = options;
@@ -416,6 +429,15 @@ export async function startAnnotateServer(
     // never throws — it logs and returns null on any storage error.)
     if (eligible) {
       annotateHistory = computeAnnotateHistory(annotateProjectName, resolvePath(filePath), historyContent);
+      if (annotateHistory && appliedFeedbackRef?.trim()) {
+        applyAnnotateFeedbackRef({
+          project: annotateProjectName,
+          slug: annotateHistory.slug,
+          feedbackRef: appliedFeedbackRef,
+          targetVersion: annotateHistory.versionInfo.version,
+          targetPlan: annotateHistory.diffCurrent,
+        });
+      }
     }
   }
 
@@ -817,6 +839,8 @@ export async function startAnnotateServer(
     /** A Done with nothing to send (see isNothingToSendFeedbackBody): the
      *  feedback is still the legacy zero-state sentence. */
     nothingToSend?: boolean;
+    /** Verifiable feedback reference registered for non-empty local-file feedback. */
+    feedbackRef?: string;
     /** The host closed the session (`POST /api/host/close`): an `exit` that keeps the draft. */
     closedBy?: "agent";
     /** With `closedBy`: the reviewer's unsent comments kept in the draft. */
@@ -832,6 +856,8 @@ export async function startAnnotateServer(
     /** A Done with nothing to send (see isNothingToSendFeedbackBody): the
      *  feedback is still the legacy zero-state sentence. */
     nothingToSend?: boolean;
+    /** Verifiable feedback reference registered for non-empty local-file feedback. */
+    feedbackRef?: string;
     /** The host closed the session (`POST /api/host/close`): an `exit` that keeps the draft. */
     closedBy?: "agent";
     /** With `closedBy`: the reviewer's unsent comments kept in the draft. */
@@ -909,34 +935,6 @@ export async function startAnnotateServer(
   let liveProxy: LiveAppProxy | null = null;
   let liveSessionToken = "";
   let liveAppUrl = "";
-
-  const MAX_ROUND_SNAPSHOT_VERSIONS = 12;
-  const MAX_ROUND_SNAPSHOTS_TOTAL_BYTES = 2 * 1024 * 1024;
-  function loadRoundSnapshots(
-    history: AnnotateHistoryResult | null,
-  ): Array<{ version: number; plan: string }> | undefined {
-    if (!history || history.versionInfo.totalVersions < 2) return undefined;
-    const listed = listVersions(annotateProjectName, history.slug);
-    if (listed.length < 2) return undefined;
-    const recent = listed.slice(-MAX_ROUND_SNAPSHOT_VERSIONS);
-    const collected: Array<{ version: number; plan: string }> = [];
-    let totalBytes = 0;
-    for (let i = recent.length - 1; i >= 0; i -= 1) {
-      const version = recent[i].version;
-      const content = getPlanVersion(annotateProjectName, history.slug, version);
-      if (content === null) continue;
-      const bytes = Buffer.byteLength(content, "utf8");
-      if (totalBytes + bytes > MAX_ROUND_SNAPSHOTS_TOTAL_BYTES) {
-        if (collected.length >= 2) break;
-        return undefined;
-      }
-      totalBytes += bytes;
-      collected.push({ version, plan: content });
-    }
-    if (collected.length < 2) return undefined;
-    collected.reverse();
-    return collected;
-  }
 
   const canonicalLocalFilePath = singleFileLocalAnnotate
     ? (() => {
@@ -1059,7 +1057,9 @@ export async function startAnnotateServer(
                 ? htmlAssets.rewriteHtml(htmlDiff(annotateHistory.previousPlan, servedHtml), filePath)
                 : undefined;
             const primarySource = getPrimarySource();
-            const roundSnapshots = !displayRawHtml ? loadRoundSnapshots(annotateHistory) : undefined;
+            const roundSnapshots = !displayRawHtml
+              ? loadAnnotateRoundSnapshots(annotateProjectName, annotateHistory)
+              : undefined;
             return Response.json({
               plan: primarySource.plan,
               origin,
@@ -1219,14 +1219,7 @@ export async function startAnnotateServer(
               project: annotateProjectName,
             });
             // Later /api/plan reads (a tab reload) describe the new version.
-            if (outcome.status === 200) {
-              annotateHistory = outcome.history;
-              const roundSnapshots = loadRoundSnapshots(annotateHistory);
-              return Response.json(
-                roundSnapshots ? { ...outcome.body, roundSnapshots } : outcome.body,
-                { status: 200 },
-              );
-            }
+            if (outcome.status === 200) annotateHistory = outcome.history;
             return Response.json(outcome.body, { status: outcome.status });
           }
 
@@ -1696,13 +1689,30 @@ export async function startAnnotateServer(
                 draftGeneration?: number;
               };
               if (checkServerSession(body, serverSession) === "mismatch") return sessionMismatch();
+              if (decision.isSettled()) return alreadyDecided();
+
+              const feedbackText = typeof body.feedback === "string" ? body.feedback : "";
+              const annotationList = Array.isArray(body.annotations) ? body.annotations : [];
+              const nothingToSend = isNothingToSendFeedbackBody(body);
+              const hasFeedbackContent =
+                !nothingToSend && (feedbackText.trim().length > 0 || annotationList.length > 0);
+              const feedbackRef =
+                hasFeedbackContent && singleFileLocalAnnotate && annotateHistoryEnabled && annotateHistory
+                  ? registerAnnotateFeedbackRef({
+                      project: annotateProjectName,
+                      slug: annotateHistory.slug,
+                      baseVersion: annotateHistory.versionInfo.version,
+                      basePlan: annotateHistory.diffCurrent,
+                    }) ?? undefined
+                  : undefined;
 
               const feedbackWon = decision.settle({
-                feedback: body.feedback || "",
-                annotations: body.annotations || [],
+                feedback: feedbackText,
+                annotations: annotationList,
                 selectedMessageId: body.selectedMessageId,
                 feedbackScope: body.feedbackScope,
-                ...(isNothingToSendFeedbackBody(body) && { nothingToSend: true }),
+                ...(nothingToSend && { nothingToSend: true }),
+                ...(feedbackRef ? { feedbackRef } : {}),
               });
               if (!feedbackWon) return alreadyDecided();
               // Make the submitted feedback durable BEFORE deleting the draft:

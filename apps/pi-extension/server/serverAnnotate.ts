@@ -29,7 +29,15 @@ import { createPiRefCards, handleRefCards, type RefRunner } from "./ref-cards.ts
 import { createRequestHostGuard } from "./request-host-guard.ts";
 import { isSameOriginRequest, refuseCrossOriginWrite } from "./request-origin-guard.ts";
 import { getPlanVersion, getVersionCount, listVersions } from "../generated/storage.ts";
-import { computeAnnotateHistory, deriveAnnotateHistorySlug, persistAnnotateSubmission, type AnnotateHistoryResult } from "../generated/annotate-history.ts";
+import {
+	applyAnnotateFeedbackRef,
+	computeAnnotateHistory,
+	deriveAnnotateHistorySlug,
+	loadAnnotateRoundSnapshots,
+	persistAnnotateSubmission,
+	registerAnnotateFeedbackRef,
+	type AnnotateHistoryResult,
+} from "../generated/annotate-history.ts";
 import { ANNOTATE_LIVE_VERSION_PATH, annotateLiveVersionFilePath, saveAnnotateLiveVersion } from "../generated/annotate-live-version.ts";
 import { htmlDiff } from "../generated/html-diff.ts";
 import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, saveConfig, detectGitUser, getServerConfig, isAgentTerminalSide, loadConfig, resolveAIEnabled, resolveSharingEnabled, resolveAnnotateHistory, resolveFeedbackHistory, type PromptRuntime } from "../generated/config.ts";
@@ -130,7 +138,7 @@ export interface AnnotateServerResult {
 	liveProxyPort?: number;
 	portSource: "env" | "remote-default" | "random";
 	url: string;
-	waitForDecision: () => Promise<{ feedback: string; annotations: unknown[]; exit?: boolean; approved?: boolean; selectedMessageId?: string; feedbackScope?: "message" | "messages"; closedBy?: "agent"; unsentAnnotations?: number }>;
+	waitForDecision: () => Promise<{ feedback: string; annotations: unknown[]; exit?: boolean; approved?: boolean; selectedMessageId?: string; feedbackScope?: "message" | "messages"; nothingToSend?: boolean; feedbackRef?: string; closedBy?: "agent"; unsentAnnotations?: number }>;
 	stop: () => void;
 	/** Host-only status and close (packages/shared/host-control.ts), for Pi to call in-process. */
 	hostControl: HostControl;
@@ -342,6 +350,8 @@ export async function startAnnotateServer(options: {
 	agentCwd?: string;
 	/** Project name for keying per-file version history (powers the annotate version diff). */
 	project?: string;
+	/** Verifiable feedback reference declared by the agent (`--applied-feedback <ref>`). */
+	appliedFeedbackRef?: string;
 	/**
 	 * Live local app annotation (mode "annotate-app"): the server starts a
 	 * loopback reverse proxy (node:http transport over the shared core)
@@ -391,6 +401,8 @@ export async function startAnnotateServer(options: {
 		feedbackScope?: "message" | "messages";
 		/** A Done with nothing to send (see isNothingToSendFeedbackBody). */
 		nothingToSend?: boolean;
+		/** Verifiable feedback reference registered for non-empty local-file feedback. */
+		feedbackRef?: string;
 		/** The host closed the session: an `exit` that keeps the draft. */
 		closedBy?: "agent";
 		/** With `closedBy`: the reviewer's unsent comments kept in the draft. */
@@ -405,6 +417,8 @@ export async function startAnnotateServer(options: {
 		feedbackScope?: "message" | "messages";
 		/** A Done with nothing to send (see isNothingToSendFeedbackBody). */
 		nothingToSend?: boolean;
+		/** Verifiable feedback reference registered for non-empty local-file feedback. */
+		feedbackRef?: string;
 		/** The host closed the session: an `exit` that keeps the draft. */
 		closedBy?: "agent";
 		/** With `closedBy`: the reviewer's unsent comments kept in the draft. */
@@ -562,6 +576,15 @@ export async function startAnnotateServer(options: {
 		// throws — it logs and returns null on any storage error.)
 		if (eligible) {
 			annotateHistory = computeAnnotateHistory(annotateProjectName, resolvePath(options.filePath), historyContent);
+			if (annotateHistory && options.appliedFeedbackRef?.trim()) {
+				applyAnnotateFeedbackRef({
+					project: annotateProjectName,
+					slug: annotateHistory.slug,
+					feedbackRef: options.appliedFeedbackRef,
+					targetVersion: annotateHistory.versionInfo.version,
+					targetPlan: annotateHistory.diffCurrent,
+				});
+			}
 		}
 	}
 
@@ -1038,6 +1061,9 @@ export async function startAnnotateServer(options: {
 					? htmlAssets.rewriteHtml(htmlDiff(annotateHistory.previousPlan, servedHtml), options.filePath)
 					: undefined;
 			const primarySource = getPrimarySource();
+			const roundSnapshots = !displayRawHtml
+				? loadAnnotateRoundSnapshots(annotateProjectName, annotateHistory)
+				: undefined;
 			json(res, {
 				plan: primarySource.plan,
 				origin: options.origin ?? "pi",
@@ -1061,6 +1087,7 @@ export async function startAnnotateServer(options: {
 							previousPlan: annotateHistory.previousPlan,
 							versionInfo: annotateHistory.versionInfo,
 							diffCurrent: servedIsSnapshot || !servedHtml ? annotateHistory.diffCurrent : servedHtml,
+							...(roundSnapshots ? { roundSnapshots } : {}),
 					  }
 					: {}),
 				// The editor may save a disk change as a version (#2037); absent
@@ -1503,12 +1530,31 @@ export async function startAnnotateServer(options: {
 					json(res, serverSessionMismatchBody(), 409);
 					return;
 				}
+				if (decision.isSettled()) {
+					sendAlreadyDecided(res);
+					return;
+				}
+				const feedbackText = typeof body.feedback === "string" ? body.feedback : "";
+				const annotationList = Array.isArray(body.annotations) ? body.annotations : [];
+				const nothingToSend = isNothingToSendFeedbackBody(body);
+				const hasFeedbackContent =
+					!nothingToSend && (feedbackText.trim().length > 0 || annotationList.length > 0);
+				const feedbackRef =
+					hasFeedbackContent && singleFileLocalAnnotate && annotateHistoryEnabled && annotateHistory
+						? registerAnnotateFeedbackRef({
+								project: annotateProjectName,
+								slug: annotateHistory.slug,
+								baseVersion: annotateHistory.versionInfo.version,
+								basePlan: annotateHistory.diffCurrent,
+						  }) ?? undefined
+						: undefined;
 				const feedbackWon = decision.settle({
-					feedback: (body.feedback as string) || "",
-					annotations: (body.annotations as unknown[]) || [],
+					feedback: feedbackText,
+					annotations: annotationList,
 					selectedMessageId: typeof body.selectedMessageId === "string" ? body.selectedMessageId : undefined,
 					feedbackScope: body.feedbackScope === "messages" ? "messages" : body.feedbackScope === "message" ? "message" : undefined,
-					...(isNothingToSendFeedbackBody(body) && { nothingToSend: true }),
+					...(nothingToSend && { nothingToSend: true }),
+					...(feedbackRef ? { feedbackRef } : {}),
 				});
 				if (!feedbackWon) {
 					sendAlreadyDecided(res);

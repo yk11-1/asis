@@ -205,7 +205,7 @@ function createMockFetch(options: {
   gate?: boolean;
   sourceSave?: boolean;
   serverSession?: string;
-  roundSnapshots?: Array<{ version: number; plan: string }>;
+  roundSnapshots?: Array<{ version: number; plan: string; round?: number | null }>;
   versionInfo?: { version: number; totalVersions: number; project: string };
   chronicleTree?: AsisChronicleTree | null;
   projectRoot?: string;
@@ -303,7 +303,7 @@ async function mountApp(options: {
   gate?: boolean;
   sourceSave?: boolean;
   serverSession?: string;
-  roundSnapshots?: Array<{ version: number; plan: string }>;
+  roundSnapshots?: Array<{ version: number; plan: string; round?: number | null }>;
   versionInfo?: { version: number; totalVersions: number; project: string };
   chronicleTree?: AsisChronicleTree | null;
   projectRoot?: string;
@@ -1115,9 +1115,9 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       plan: v3,
       versionInfo: { version: 3, totalVersions: 3, project: 'asis-planner' },
       roundSnapshots: [
-        { version: 1, plan: v1 },
-        { version: 2, plan: v2 },
-        { version: 3, plan: v3 },
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
+        { version: 3, plan: v3, round: 2 },
       ],
     });
 
@@ -1163,5 +1163,25 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await settle();
     expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
     expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
+  });
+
+  test('R7.1: revisions without confirmed feedback round render clean with zero highlights and no filter bar', async () => {
+    const v1 = '# Plan Limpio\n\nTexto base inicial.\n';
+    const v2 = '# Plan Limpio\n\nTexto revisado ordinariamente sin feedback.\n\nBloque agregado sin feedback.\n';
+
+    await mountApp({
+      mode: 'annotate',
+      gate: true,
+      plan: v2,
+      versionInfo: { version: 2, totalVersions: 2, project: 'asis-planner' },
+      roundSnapshots: [
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: null },
+      ],
+    });
+
+    expect(document.querySelector('[data-asis-round-filter-bar="true"]')).toBeNull();
+    expect(document.querySelectorAll('[data-asis-round-active="true"]').length).toBe(0);
+    expect(document.querySelectorAll('[data-asis-round]').length).toBe(0);
   });
 });

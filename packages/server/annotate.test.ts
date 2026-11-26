@@ -16,13 +16,14 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { liveAppDraftIdentity, runGuardedShutdown, startAnnotateServer } from "./annotate";
 import { getServerConfig, loadConfig } from "./config";
-import { deriveAnnotateHistorySlug } from "@plannotator/shared/annotate-history";
+import { deriveAnnotateHistorySlug, FEEDBACK_ROUNDS_FILENAME, readAnnotateFeedbackRounds } from "@plannotator/shared/annotate-history";
+import { hashSourceBytes } from "@plannotator/shared/source-save-node";
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 
 const MINIMAL_HTML = "<html><body>Plannotator</body></html>";
@@ -2508,5 +2509,321 @@ describe("annotate server: guarded shutdown (runGuardedShutdown)", () => {
     );
     expect(ran).toEqual(["a", "b", "listener"]);
     expect(logged).toEqual([]);
+  });
+});
+
+describe("annotate server: feedback rounds", () => {
+  const ENV_KEYS = [
+    "ASIS_DATA_DIR",
+    "PLANNOTATOR_DATA_DIR",
+    "PLANNOTATOR_PORT",
+    "PLANNOTATOR_REMOTE",
+    "PLANNOTATOR_AI",
+    "PLANNOTATOR_ANNOTATE_HISTORY",
+  ] as const;
+  const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
+  let root = "";
+  let dataDir = "";
+  const project = "r7-feedback-rounds-http";
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    root = realpathSync(mkdtempSync(join(tmpdir(), "asis-feedback-rounds-")));
+    dataDir = join(root, "data");
+    delete process.env.ASIS_DATA_DIR;
+    process.env.PLANNOTATOR_DATA_DIR = dataDir;
+    delete process.env.PLANNOTATOR_PORT;
+    process.env.PLANNOTATOR_REMOTE = "0";
+    process.env.PLANNOTATOR_AI = "disabled";
+    delete process.env.PLANNOTATOR_ANNOTATE_HISTORY;
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key]!;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("ordinary revisions serve round: null, feedback emits verifiable feedbackRef, and appliedFeedbackRef assigns rounds idempotently without mutating the .md", async () => {
+    const docPath = join(root, "plan.md");
+    const v1 = "# Plan\n\nVersión inicial v1.\n";
+    const v2 = "# Plan\n\nVersión ordinaria v2 sin feedback.\n";
+    const v3 = "# Plan\n\nVersión corregida v3 aplicando feedback R1.\n";
+    const v4 = "# Plan\n\nVersión ordinaria v4 posterior a R1.\n";
+
+    // v1 -> v2 without feedback
+    writeFileSync(docPath, v1, "utf-8");
+    const s1 = await startAnnotateServer({ markdown: v1, filePath: docPath, htmlContent: MINIMAL_HTML, project });
+    s1.stop();
+
+    writeFileSync(docPath, v2, "utf-8");
+    const s2 = await startAnnotateServer({ markdown: v2, filePath: docPath, htmlContent: MINIMAL_HTML, project });
+    let ref1: string | undefined;
+    try {
+      const plan2 = (await (await fetch(`${s2.url}/api/plan`)).json()) as {
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(plan2.roundSnapshots).toEqual([
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: null },
+      ]);
+
+      // Submit real feedback with content on v2
+      const decisionPromise = s2.waitForDecision();
+      const postRes = await fetch(`${s2.url}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feedback: "Reemplaza la segunda línea con la redacción final.",
+          annotations: [{ id: "a1", text: "Reemplaza la segunda línea" }],
+        }),
+      });
+      expect(postRes.status).toBe(200);
+      expect(await postRes.json()).toEqual({ ok: true });
+
+      const decision = await decisionPromise;
+      expect(decision.feedbackRef).toMatch(/^fb-2-[0-9a-f]{8}$/);
+      ref1 = decision.feedbackRef;
+
+      // Markdown file bytes are untouched
+      expect(readFileSync(docPath, "utf-8")).toBe(v2);
+
+      // Metadata file persisted with 0600 permissions
+      const slug = deriveAnnotateHistorySlug(resolve(docPath));
+      const metaPath = join(dataDir, "history", project, slug, FEEDBACK_ROUNDS_FILENAME);
+      expect(existsSync(metaPath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(statSync(metaPath).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      s2.stop();
+    }
+
+    // Reopen v2 with ref1 BEFORE editing: no round assigned and ref1 remains unused
+    const s2Again = await startAnnotateServer({
+      markdown: v2,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+      appliedFeedbackRef: ref1,
+    });
+    try {
+      const plan2Again = (await (await fetch(`${s2Again.url}/api/plan`)).json()) as {
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(plan2Again.roundSnapshots?.map((s) => s.round)).toEqual([null, null]);
+    } finally {
+      s2Again.stop();
+    }
+
+    // Edit to v3 and reopen declaring appliedFeedbackRef: v3 gets round 1
+    writeFileSync(docPath, v3, "utf-8");
+    const v3HashBefore = createHash("sha256").update(readFileSync(docPath)).digest("hex");
+    const s3 = await startAnnotateServer({
+      markdown: v3,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+      appliedFeedbackRef: ref1,
+    });
+    try {
+      const plan3 = (await (await fetch(`${s3.url}/api/plan`)).json()) as {
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(plan3.roundSnapshots).toEqual([
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: null },
+        { version: 3, plan: v3, round: 1 },
+      ]);
+      // File bytes untouched
+      expect(createHash("sha256").update(readFileSync(docPath)).digest("hex")).toBe(v3HashBefore);
+    } finally {
+      s3.stop();
+    }
+
+    // Repeating appliedFeedbackRef on v3 is idempotent (nextRound stays 2, no duplicate)
+    const s3Repeat = await startAnnotateServer({
+      markdown: v3,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+      appliedFeedbackRef: ref1,
+    });
+    try {
+      const slug = deriveAnnotateHistorySlug(resolve(docPath));
+      const state = readAnnotateFeedbackRounds(project, slug);
+      expect(state.nextRound).toBe(2);
+      expect(state.versionRounds).toEqual({ "3": 1 });
+      const plan3Repeat = (await (await fetch(`${s3Repeat.url}/api/plan`)).json()) as {
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(plan3Repeat.roundSnapshots?.map((s) => s.round)).toEqual([null, null, 1]);
+
+      // Live version save (POST /api/plan/versions) for an ordinary edit v4 returns roundSnapshots with v4.round = null
+      writeFileSync(docPath, v4, "utf-8");
+      const liveRes = await fetch(`${s3Repeat.url}/api/plan/versions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hash: hashSourceBytes(new TextEncoder().encode(v4)) }),
+      });
+      expect(liveRes.status).toBe(200);
+      const liveBody = (await liveRes.json()) as {
+        ok: boolean;
+        saved: boolean;
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(liveBody.ok).toBe(true);
+      expect(liveBody.saved).toBe(true);
+      expect(liveBody.roundSnapshots).toEqual([
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: null },
+        { version: 3, plan: v3, round: 1 },
+        { version: 4, plan: v4, round: null },
+      ]);
+    } finally {
+      s3Repeat.stop();
+    }
+  });
+
+  test("approvals (even with notes), nothingToSend feedback, empty feedback, and exit never emit feedbackRef", async () => {
+    const docPath = join(root, "no-ref.md");
+    const content = "# Plan\n\nSin cambios.\n";
+    writeFileSync(docPath, content, "utf-8");
+
+    // 1. Approve with notes
+    const sApprove = await startAnnotateServer({
+      markdown: content,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      gate: true,
+      approvalNotesSupported: true,
+      project,
+    });
+    try {
+      const wait = sApprove.waitForDecision();
+      const res = await fetch(`${sApprove.url}/api/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback: "LGTM with minor note", annotations: [{ id: "n1" }] }),
+      });
+      expect(res.status).toBe(200);
+      const decision = await wait;
+      expect(decision.approved).toBe(true);
+      expect(decision.feedbackRef).toBeUndefined();
+    } finally {
+      sApprove.stop();
+    }
+
+    // 2. Done with nothingToSend: true
+    const sNothing = await startAnnotateServer({
+      markdown: content,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+    });
+    try {
+      const wait = sNothing.waitForDecision();
+      const res = await fetch(`${sNothing.url}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feedback: "User reviewed the document and has no feedback.",
+          annotations: [],
+          nothingToSend: true,
+        }),
+      });
+      expect(res.status).toBe(200);
+      const decision = await wait;
+      expect(decision.nothingToSend).toBe(true);
+      expect(decision.feedbackRef).toBeUndefined();
+    } finally {
+      sNothing.stop();
+    }
+
+    // 3. Empty whitespace feedback with empty annotations
+    const sEmpty = await startAnnotateServer({
+      markdown: content,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+    });
+    try {
+      const wait = sEmpty.waitForDecision();
+      const res = await fetch(`${sEmpty.url}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback: "   ", annotations: [] }),
+      });
+      expect(res.status).toBe(200);
+      const decision = await wait;
+      expect(decision.feedbackRef).toBeUndefined();
+    } finally {
+      sEmpty.stop();
+    }
+
+    // 4. Exit / dismiss
+    const sExit = await startAnnotateServer({
+      markdown: content,
+      filePath: docPath,
+      htmlContent: MINIMAL_HTML,
+      project,
+    });
+    try {
+      const wait = sExit.waitForDecision();
+      const res = await fetch(`${sExit.url}/api/exit`, { method: "POST" });
+      expect(res.status).toBe(200);
+      const decision = await wait;
+      expect(decision.exit).toBe(true);
+      expect(decision.feedbackRef).toBeUndefined();
+    } finally {
+      sExit.stop();
+    }
+
+    const slug = deriveAnnotateHistorySlug(resolve(docPath));
+    expect(readAnnotateFeedbackRounds(project, slug).refs).toEqual({});
+  });
+
+  test("foreign or invalid appliedFeedbackRef leaves rounds intact", async () => {
+    const docA = join(root, "doc-a.md");
+    const docB = join(root, "doc-b.md");
+    writeFileSync(docA, "# Doc A v1\n", "utf-8");
+    writeFileSync(docB, "# Doc B v1\n", "utf-8");
+
+    const sA = await startAnnotateServer({ markdown: "# Doc A v1\n", filePath: docA, htmlContent: MINIMAL_HTML, project });
+    let foreignRef = "";
+    try {
+      const wait = sA.waitForDecision();
+      await fetch(`${sA.url}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback: "Fix doc A", annotations: [] }),
+      });
+      foreignRef = (await wait).feedbackRef ?? "";
+      expect(foreignRef).toMatch(/^fb-1-[0-9a-f]{8}$/);
+    } finally {
+      sA.stop();
+    }
+
+    const sB1 = await startAnnotateServer({ markdown: "# Doc B v1\n", filePath: docB, htmlContent: MINIMAL_HTML, project });
+    sB1.stop();
+
+    writeFileSync(docB, "# Doc B v2\n", "utf-8");
+    const sB2 = await startAnnotateServer({
+      markdown: "# Doc B v2\n",
+      filePath: docB,
+      htmlContent: MINIMAL_HTML,
+      project,
+      appliedFeedbackRef: foreignRef,
+    });
+    try {
+      const planB2 = (await (await fetch(`${sB2.url}/api/plan`)).json()) as {
+        roundSnapshots?: Array<{ version: number; plan: string; round: number | null }>;
+      };
+      expect(planB2.roundSnapshots?.map((s) => s.round)).toEqual([null, null]);
+    } finally {
+      sB2.stop();
+    }
   });
 });

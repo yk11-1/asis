@@ -110,6 +110,8 @@ export function formatAnnotateOutcome(
       // the zero-state sentence, and a consumer that starts agent turns (the
       // OpenCode CLI bridge) skips the turn (#1701).
       ...(result.nothingToSend === true ? { nothingToSend: true } : {}),
+      // Additive, and only when non-empty feedback registered a verifiable ref (R7.2).
+      ...(result.feedbackRef && result.nothingToSend !== true ? { feedbackRef: result.feedbackRef } : {}),
       ...count,
       ...target,
     });

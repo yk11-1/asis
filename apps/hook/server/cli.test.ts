@@ -12,6 +12,7 @@ import {
   isTopLevelHelpInvocation,
   isUninstallConfirmationAccepted,
   isVersionInvocation,
+  parseAppliedFeedbackOption,
   parseStrictAnnotateOptions,
   parseTitleOption,
   parseUninstallOptions,
@@ -475,4 +476,50 @@ describe("--title through the entrypoint (#2289)", () => {
       removeStubbedHtml(stubbed);
     }
   }, 30_000);
+});
+
+describe("parseAppliedFeedbackOption (R7.2)", () => {
+  test("extracts --applied-feedback <ref> and --applied-feedback=<ref> for annotate", () => {
+    expect(
+      parseAppliedFeedbackOption(["annotate", "plan.md", "--applied-feedback", "fb-4-a1b2c3d4", "--gate", "--json"]),
+    ).toEqual({
+      appliedFeedbackRef: "fb-4-a1b2c3d4",
+      remainingArgs: ["annotate", "plan.md", "--gate", "--json"],
+    });
+
+    expect(
+      parseAppliedFeedbackOption(["annotate", "--applied-feedback=fb-4-deadbeef", "plan.md", "--gate"]),
+    ).toEqual({
+      appliedFeedbackRef: "fb-4-deadbeef",
+      remainingArgs: ["annotate", "plan.md", "--gate"],
+    });
+
+    expect(parseAppliedFeedbackOption(["annotate", "plan.md", "--gate"])).toEqual({
+      remainingArgs: ["annotate", "plan.md", "--gate"],
+    });
+  });
+
+  test("rejects missing value, duplicates, and non-annotate subcommands", () => {
+    expect(() => parseAppliedFeedbackOption(["annotate", "plan.md", "--applied-feedback"])).toThrow(
+      "Missing value for --applied-feedback",
+    );
+    expect(() => parseAppliedFeedbackOption(["annotate", "plan.md", "--applied-feedback", "--gate"])).toThrow(
+      "Missing value for --applied-feedback",
+    );
+    expect(() => parseAppliedFeedbackOption(["annotate", "plan.md", "--applied-feedback="])).toThrow(
+      "Missing value for --applied-feedback",
+    );
+    expect(() =>
+      parseAppliedFeedbackOption([
+        "annotate",
+        "plan.md",
+        "--applied-feedback",
+        "fb-1-aaaaaaaa",
+        "--applied-feedback=fb-2-bbbbbbbb",
+      ]),
+    ).toThrow("--applied-feedback may only be specified once");
+    expect(() => parseAppliedFeedbackOption(["review", "--applied-feedback", "fb-1-aaaaaaaa"])).toThrow(
+      "--applied-feedback is only valid with annotate",
+    );
+  });
 });

@@ -69,8 +69,8 @@ describe("roundHighlightEngine", () => {
     const blocks = parseMarkdownToBlocks(v2);
     const result = computeRoundHighlights(
       [
-        { version: 1, plan: v1 },
-        { version: 2, plan: v2 },
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
       ],
       v2,
       blocks,
@@ -135,9 +135,9 @@ describe("roundHighlightEngine", () => {
     const blocks = parseMarkdownToBlocks(v3);
     const result = computeRoundHighlights(
       [
-        { version: 1, plan: v1 },
-        { version: 2, plan: v2 },
-        { version: 3, plan: v3 },
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
+        { version: 3, plan: v3, round: 2 },
       ],
       v3,
       blocks,
@@ -185,11 +185,11 @@ describe("roundHighlightEngine", () => {
     const blocks = parseMarkdownToBlocks(v5);
     const result = computeRoundHighlights(
       [
-        { version: 1, plan: v1 },
-        { version: 2, plan: v2 },
-        { version: 3, plan: v3 },
-        { version: 4, plan: v4 },
-        { version: 5, plan: v5 },
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
+        { version: 3, plan: v3, round: 2 },
+        { version: 4, plan: v4, round: 3 },
+        { version: 5, plan: v5, round: 4 },
       ],
       v5,
       blocks,
@@ -222,9 +222,9 @@ describe("roundHighlightEngine", () => {
     const blocks = parseMarkdownToBlocks(v3);
     const result = computeRoundHighlights(
       [
-        { version: 1, plan: v1 },
-        { version: 2, plan: v2 },
-        { version: 3, plan: v3 },
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
+        { version: 3, plan: v3, round: 2 },
       ],
       v3,
       blocks,
@@ -255,5 +255,114 @@ describe("roundHighlightEngine", () => {
         { text: " final", round: 2 },
       ],
     ]);
+  });
+
+  test("R7.1: revisions without confirmed feedback round (null or omitted) render completely clean", () => {
+    const v1 = "# Plan\n\nVersión uno.\n";
+    const v2 = "# Plan\n\nVersión dos con edición ordinaria.\n";
+    const v3 = "# Plan\n\nVersión tres con otro bloque.\n\n## Sección v3\n\nTexto v3.\n";
+    const v4 = "# Plan\n\nVersión cuatro sin feedback previo.\n\n## Sección v3\n\nTexto v4 actualizado.\n\n## Sección v4\n\nNuevo bloque limpio.\n";
+
+    const blocks = parseMarkdownToBlocks(v4);
+    const withNulls = computeRoundHighlights(
+      [
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: null },
+        { version: 3, plan: v3, round: null },
+        { version: 4, plan: v4, round: null },
+      ],
+      v4,
+      blocks,
+    );
+    expect(withNulls.rounds).toEqual([]);
+    expect(withNulls.byBlockId.size).toBe(0);
+
+    const withOmittedAndInvalid = computeRoundHighlights(
+      [
+        { version: 1, plan: v1 },
+        { version: 2, plan: v2, round: 0 },
+        { version: 3, plan: v3, round: -1 },
+        { version: 4, plan: v4, round: 1.5 },
+      ],
+      v4,
+      blocks,
+    );
+    expect(withOmittedAndInvalid.rounds).toEqual([]);
+    expect(withOmittedAndInvalid.byBlockId.size).toBe(0);
+  });
+
+  test("R7.1: ordinary revision (round: null) enters clean while preserving surviving prior round highlights", () => {
+    const v1 = [
+      "# Plan",
+      "",
+      "Párrafo base con frase original.",
+    ].join("\n");
+
+    const v2 = [
+      "# Plan",
+      "",
+      "Párrafo base con frase corregida en ronda uno.",
+      "",
+      "Bloque entero nacido en R1.",
+    ].join("\n");
+
+    // Ordinary revision without feedback: adds a new block and edits part of the R1 block
+    const v3 = [
+      "# Plan",
+      "",
+      "Párrafo base con frase corregida en ronda uno.",
+      "",
+      "Bloque entero nacido en R1. Nota ordinaria agregada sin feedback.",
+      "",
+      "Sección nueva ordinaria sin feedback.",
+    ].join("\n");
+
+    // Confirmed R2 revision after the ordinary revision
+    const v4 = [
+      "# Plan",
+      "",
+      "Párrafo base con frase corregida en ronda uno.",
+      "",
+      "Bloque entero nacido en R1. Nota ordinaria agregada sin feedback.",
+      "",
+      "Sección nueva ordinaria sin feedback.",
+      "",
+      "Cambio puntual confirmado en R2.",
+    ].join("\n");
+
+    const blocks = parseMarkdownToBlocks(v4);
+    const result = computeRoundHighlights(
+      [
+        { version: 1, plan: v1, round: null },
+        { version: 2, plan: v2, round: 1 },
+        { version: 3, plan: v3, round: null },
+        { version: 4, plan: v4, round: 2 },
+      ],
+      v4,
+      blocks,
+    );
+
+    expect(result.rounds).toEqual([1, 2]);
+
+    // First paragraph keeps its inline R1 highlight untouched
+    const p1 = result.byBlockId.get(blocks[1].id);
+    expect(p1?.rounds).toEqual([1]);
+    const p1R1 = (p1?.segments ?? []).filter((s) => s.round === 1).map((s) => s.text).join(" ");
+    expect(p1R1).toContain("corregida en ronda uno");
+
+    // Block born in R1 and partially edited in ordinary v3: surviving R1 sentence keeps R1, ordinary addition is clean (round: null)
+    const p2 = result.byBlockId.get(blocks[2].id);
+    expect(p2?.wholeBlockRound).toBeNull();
+    expect(p2?.rounds).toEqual([1]);
+    const p2R1 = (p2?.segments ?? []).filter((s) => s.round === 1).map((s) => s.text).join("");
+    const p2Clean = (p2?.segments ?? []).filter((s) => s.round === null).map((s) => s.text).join("");
+    expect(p2R1).toContain("Bloque entero nacido en R1.");
+    expect(p2Clean).toContain("Nota ordinaria agregada sin feedback.");
+
+    // Brand-new block from ordinary v3 stays completely clean
+    expect(result.byBlockId.has(blocks[3].id)).toBe(false);
+
+    // Brand-new block from confirmed v4 is whole-block R2
+    expect(result.byBlockId.get(blocks[4].id)?.wholeBlockRound).toBe(2);
   });
 });

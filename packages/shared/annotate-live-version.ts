@@ -26,7 +26,12 @@
  */
 
 import { statSync } from "node:fs";
-import { computeAnnotateHistory, type AnnotateHistoryResult } from "./annotate-history";
+import {
+  computeAnnotateHistory,
+  loadAnnotateRoundSnapshots,
+  type AnnotateHistoryResult,
+  type AnnotateRoundSnapshot,
+} from "./annotate-history";
 import { readSourceFileSnapshot } from "./source-save-node";
 import { MAX_ANNOTATABLE_FILE_BYTES } from "@plannotator/core/annotatable";
 import { isSourceSaveFilePath } from "@plannotator/core/source-save";
@@ -66,6 +71,7 @@ export interface AnnotateLiveVersionSaved {
   saved: boolean;
   previousPlan: string | null;
   versionInfo: AnnotateHistoryResult["versionInfo"];
+  roundSnapshots?: AnnotateRoundSnapshot[];
 }
 
 function refuse(status: 400 | 404 | 409 | 413 | 500, code: string, error: string): AnnotateLiveVersionOutcome {
@@ -125,6 +131,7 @@ export function saveAnnotateLiveVersion(
   if (!history) {
     return refuse(500, "history_unavailable", "The version could not be saved.");
   }
+  const roundSnapshots = loadAnnotateRoundSnapshots(ctx.project, history);
   return {
     status: 200,
     history,
@@ -133,6 +140,7 @@ export function saveAnnotateLiveVersion(
       saved: history.isNew,
       previousPlan: history.previousPlan,
       versionInfo: history.versionInfo,
+      ...(roundSnapshots ? { roundSnapshots } : {}),
     },
   };
 }

@@ -160,6 +160,57 @@ export function parseTitleOption(args: string[]): ParsedTitleOption {
   return title === undefined ? { remainingArgs } : { title, remainingArgs };
 }
 
+export interface ParsedAppliedFeedbackOption {
+  /** Verifiable feedback reference declared by the agent (`--applied-feedback <ref>`). */
+  appliedFeedbackRef?: string;
+  remainingArgs: string[];
+}
+
+/**
+ * Take `--applied-feedback <ref>` or `--applied-feedback=<ref>` out of the
+ * arguments (Asis Fase 2 · R7.2). Valid only for `annotate`; throws on a
+ * missing/empty value, duplicate flag, or unsupported subcommand.
+ */
+export function parseAppliedFeedbackOption(args: string[]): ParsedAppliedFeedbackOption {
+  let appliedFeedbackRef: string | undefined;
+  let seen = false;
+  const remainingArgs: string[] = [];
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--applied-feedback") {
+      if (seen) throw new Error("--applied-feedback may only be specified once");
+      seen = true;
+      const value = args[index + 1];
+      if (!value || value.startsWith("--")) {
+        throw new Error("Missing value for --applied-feedback");
+      }
+      const trimmed = value.trim();
+      if (!trimmed) throw new Error("Missing value for --applied-feedback");
+      appliedFeedbackRef = trimmed;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--applied-feedback=")) {
+      if (seen) throw new Error("--applied-feedback may only be specified once");
+      seen = true;
+      const trimmed = arg.slice("--applied-feedback=".length).trim();
+      if (!trimmed) throw new Error("Missing value for --applied-feedback");
+      appliedFeedbackRef = trimmed;
+      continue;
+    }
+    remainingArgs.push(arg);
+  }
+
+  if (seen && remainingArgs[0] !== "annotate") {
+    throw new Error("--applied-feedback is only valid with annotate");
+  }
+
+  return appliedFeedbackRef === undefined
+    ? { remainingArgs }
+    : { appliedFeedbackRef, remainingArgs };
+}
+
 /** True when any token is a help flag (`--help` / `-h`). */
 export function hasHelpFlag(args: string[]): boolean {
   return args.some((arg) => HELP_FLAGS.has(arg));
@@ -1128,6 +1179,8 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
     "                usage/startup errors exit 2)",
     "  --result-file <path>",
     "                Atomically publish the stdout JSON (requires --gate --json)",
+    "  --applied-feedback <ref>",
+    "                Declare the verifiable feedback reference applied by this revision",
   ].join("\n"),
   "annotate-last": [
     "Usage:",

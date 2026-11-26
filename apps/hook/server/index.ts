@@ -249,6 +249,7 @@ import {
   isSubcommandHelpInvocation,
   isTopLevelHelpInvocation,
   isVersionInvocation,
+  parseAppliedFeedbackOption,
   parseStrictAnnotateOptions,
   parseTitleOption,
   isUninstallConfirmationAccepted,
@@ -680,6 +681,17 @@ try {
   const parsedTitle = parseTitleOption(args);
   sessionTitle = parsedTitle.title;
   args.splice(0, args.length, ...parsedTitle.remainingArgs);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile }));
+}
+
+// Annotate feedback-round declaration: --applied-feedback <ref> (or =<ref>)
+let appliedFeedbackRef: string | undefined;
+try {
+  const parsedAppliedFeedback = parseAppliedFeedbackOption(args);
+  appliedFeedbackRef = parsedAppliedFeedback.appliedFeedbackRef;
+  args.splice(0, args.length, ...parsedAppliedFeedback.remainingArgs);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile }));
@@ -2190,6 +2202,7 @@ if (args[0] === "sessions") {
     convertHtml: convertHtmlToMarkdown,
     agentCwd: projectRoot,
     project: annotateProject,
+    appliedFeedbackRef,
     htmlContent: planHtmlContent(),
     tailnetPublished: tailscaleFlag || cloudflareAccessFlag,
     onReady: async (url, isRemote, port) => {

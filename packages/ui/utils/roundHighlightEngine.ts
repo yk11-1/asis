@@ -1,16 +1,16 @@
 /**
- * Cumulative Round Highlight Engine (Asis Fase 2 · Piso 1 · R4)
+ * Cumulative Round Highlight Engine (Asis Fase 2 · Piso 1 · R4 / R7.1)
  *
  * Computes faithful multi-round provenance across chronological plan snapshots
  * (`v1 -> v2 -> v3 -> v4 -> v5...`) without any red strikethrough text:
- *   - Round 1 (`R1`) = changes from v1 -> v2 (palette 1: blue)
- *   - Round 2 (`R2`) = changes from v2 -> v3 (palette 2: green)
- *   - Round 3 (`R3`) = changes from v3 -> v4 (palette 3: amber)
- *   - Round 4 (`R4`) = changes from v4 -> v5 (palette 4: violet)
- *   - Round 5+ cycles palette 1..4 via `roundPaletteIndex(round)`.
- *
- * Retained text keeps its earlier round tag (e.g. R1 stays blue when R2 arrives
- * in green). Deleted text disappears cleanly with zero strikethrough.
+ *   - Only snapshots with a positive integer `round` (`>= 1`) assign a round
+ *     color to that step's delta (R1=blue, R2=green, R3=amber, R4=violet;
+ *     R5+ cycles palette 1..4 via `roundPaletteIndex(round)`).
+ *   - Snapshots with `round: null` (or omitted) represent ordinary revisions
+ *     without verifiable feedback linkage: new/edited text enters clean
+ *     (`round = null`), while surviving text from earlier confirmed rounds
+ *     preserves its prior round color.
+ *   - Deleted text disappears cleanly with zero strikethrough.
  */
 
 import { diffArrays } from "diff";
@@ -20,6 +20,11 @@ import { parseMarkdownToBlocks } from "./parser";
 export interface RoundSnapshot {
   version: number;
   plan: string;
+  /**
+   * Confirmed feedback round (`>= 1`) applied by this version, or `null` /
+   * omitted for an ordinary revision without verifiable feedback linkage.
+   */
+  round?: number | null;
 }
 
 export type RoundFilter = "all" | "clean" | number;
@@ -449,10 +454,14 @@ function uniformRoundOfTokens(tokens: readonly TaggedToken[]): number | null {
   return sawContent ? single : null;
 }
 
+function normalizeSnapshotRound(round: number | null | undefined): number | null {
+  return typeof round === "number" && Number.isInteger(round) && round >= 1 ? round : null;
+}
+
 function diffBlockTokens(
   oldTokens: readonly TaggedToken[],
   newContent: string,
-  round: number,
+  round: number | null,
 ): TaggedToken[] {
   const oldTexts = oldTokens.map((t) => t.text);
   const newTexts = tokenizeMarkdownInline(newContent);
@@ -498,7 +507,7 @@ function createFreshTrackedBlock(block: Block, round: number | null): TrackedBlo
 function advanceTrackedBlocks(
   prevTracked: readonly TrackedBlock[],
   nextBlocks: readonly Block[],
-  round: number,
+  round: number | null,
 ): TrackedBlock[] {
   const prevKeys = prevTracked.map((tb) => blockExactKey(tb.block));
   const nextKeys = nextBlocks.map((b) => blockExactKey(b));
@@ -620,13 +629,21 @@ export function computeRoundHighlights(
   }
 
   const ordered = [...snapshots].sort((a, b) => a.version - b.version);
+  const hasConfirmedRound = ordered
+    .slice(1)
+    .some((snap) => normalizeSnapshotRound(snap.round) !== null);
+  if (!hasConfirmedRound) {
+    return { byBlockId: new Map(), rounds: [] };
+  }
+
   const baseBlocks = parseMarkdownToBlocks(normalizeLineEndings(ordered[0].plan));
   let tracked: TrackedBlock[] = baseBlocks.map((block) => createFreshTrackedBlock(block, null));
 
   for (let step = 1; step < ordered.length; step += 1) {
+    const stepRound = normalizeSnapshotRound(ordered[step].round);
     const nextPlan = normalizeLineEndings(ordered[step].plan);
     const nextBlocks = parseMarkdownToBlocks(nextPlan);
-    tracked = advanceTrackedBlocks(tracked, nextBlocks, step);
+    tracked = advanceTrackedBlocks(tracked, nextBlocks, stepRound);
   }
 
   const targetBlocks =
