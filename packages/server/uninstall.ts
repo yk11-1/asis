@@ -29,9 +29,10 @@ import {
   relative,
   resolve,
 } from "node:path";
-import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
+import { getDefaultPlannotatorDataDir, getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { ASIS_T3_SETTINGS_BACKUP_SUFFIX } from "@plannotator/shared/t3-hook-command";
 import {
+  canonicalizePath,
   executeWithJournal,
   inspectJournalRecovery,
   recoverOwnershipJournal,
@@ -520,9 +521,34 @@ export async function runPlannotatorUninstall(
   environment = createDefaultUninstallEnvironment(),
 ): Promise<UninstallResult> {
   const ownershipDir = resolveAsisOwnershipDir(environment);
-  const recoveryPlan = request.dryRun
+  const dataDir = resolve(environment.dataDir);
+  const dataDirSafetyIssue = getDataDirSafetyIssue(dataDir, resolve(environment.homeDir), resolve(environment.tempDir), environment.platform)
+    ?? inspectDataDir(dataDir);
+  const inspected = request.purge || request.dryRun
     ? inspectJournalRecovery(ownershipDir, environment.platform)
-    : recoverOwnershipJournal(ownershipDir, environment.platform);
+    : null;
+  if (request.purge) {
+    const legacyRoots = [
+      getDefaultPlannotatorDataDir(environment.homeDir, environment.env.XDG_DATA_HOME ?? ""),
+      join(environment.homeDir, ".local", "share", "plannotator"),
+    ];
+    const target = canonicalizePath(dataDir);
+    const overlapsLegacy = legacyRoots.some((path) => {
+      const legacy = canonicalizePath(path);
+      return compareAncestorRelation(legacy, target, environment.platform) !== "different" ||
+        compareAncestorRelation(target, legacy, environment.platform) !== "different";
+    });
+    const issue = dataDirSafetyIssue ?? (overlapsLegacy ? "the data directory overlaps the legacy Plannotator backup"
+      : inspected?.status !== "none" ? "the Asis ownership journal requires attention"
+      : null);
+    if (issue) {
+      return {
+        ok: false, dataDir, planned: [], removed: [], preserved: [], warnings: [],
+        errors: [`Refusing to purge ${dataDir}: ${issue}.`],
+      };
+    }
+  }
+  const recoveryPlan = inspected ?? recoverOwnershipJournal(ownershipDir, environment.platform);
 
   const recorded = collectRecordedHookRefs(recoveryPlan.manifestState);
   const state: MutableUninstallResult = {
@@ -552,35 +578,6 @@ export async function runPlannotatorUninstall(
   }
 
   const initialDataDirIdentity = readPathIdentity(state.dataDir);
-  const dataDirSafetyIssue =
-    getDataDirSafetyIssue(
-      state.dataDir,
-      resolve(environment.homeDir),
-      resolve(environment.tempDir),
-      environment.platform,
-    ) ?? inspectDataDir(state.dataDir);
-
-  if (request.purge && dataDirSafetyIssue) {
-    const {
-      reported: _reported,
-      projectedHookConfigs: _projectedHookConfigs,
-      platform: _platform,
-      ownershipDir: _ownershipDir,
-      manifestState: _manifestState,
-      removedManifestKeys: _removedManifestKeys,
-      recordedHookRefs: _recordedHookRefs,
-      recordedBinaries: _recordedBinaries,
-      ...result
-    } = state;
-    return {
-      ...result,
-      ok: false,
-      errors: [
-        `Refusing to purge ${state.dataDir}: ${dataDirSafetyIssue}.`,
-      ],
-    };
-  }
-
   const sharedDataDir = isSharedOrForeignDataDir(state.dataDir, environment, state.manifestState);
 
   // A running Inbox writes into inbox/ until it exits: purge stops it first,
@@ -588,7 +585,7 @@ export async function runPlannotatorUninstall(
   // ~/.plannotator directory where the running Inbox may belong to Plannotator).
   let inboxBlocksPurge = false;
   let othersInbox = false;
-  if (request.purge && !dataDirSafetyIssue && !sharedDataDir) {
+  if (request.purge && !sharedDataDir) {
     if (request.dryRun) {
       const status = await inboxStatus(state.dataDir);
       if (status.state === "running") {
@@ -2645,7 +2642,7 @@ function compareAncestorRelation(
   const rel = platform === "win32"
     ? relative(resolvedParent.toLowerCase(), resolvedChild.toLowerCase())
     : relative(resolvedParent, resolvedChild);
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+  if (rel === "" || (rel !== ".." && !/^\.\.[\\/]/.test(rel) && !isAbsolute(rel))) {
     return "same";
   }
 

@@ -1251,7 +1251,7 @@ describe("default uninstall", () => {
     expect(existsSync(asisBinary)).toBe(false);
   });
 
-  test("reverse-order coexistence uninstall: upstream removal before asis, and asis --purge before upstream", async () => {
+  test("default uninstall preserves upstream artifacts in both removal orders", async () => {
     const setupCoexisting = () => {
       const fixture = createFixture();
       const upstreamBin = join(fixture.homeDir, ".local", "bin", "plannotator");
@@ -1283,10 +1283,10 @@ describe("default uninstall", () => {
       return { fixture, env, upstreamBin, asisBin, upstreamSkill, asisSkill, codexHooks, codexConfig, upstreamDataDir };
     };
 
-    // Order A: asis uninstall --purge runs FIRST -> upstream artifacts remain 100% intact.
+    // Order A: asis uninstall runs FIRST -> upstream artifacts remain 100% intact.
     {
       const s = setupCoexisting();
-      const res = await runPlannotatorUninstall({ purge: true, dryRun: false }, s.env);
+      const res = await runPlannotatorUninstall({ purge: false, dryRun: false }, s.env);
       expect(res.ok).toBe(true);
       expect(existsSync(s.asisBin)).toBe(false);
       expect(existsSync(s.asisSkill)).toBe(false);
@@ -1299,7 +1299,7 @@ describe("default uninstall", () => {
       ]);
     }
 
-    // Order B: upstream removal runs FIRST -> asis uninstall --purge afterward still cleans all remaining Asis artifacts.
+    // Order B: upstream removal runs FIRST -> asis uninstall afterward still cleans all remaining Asis artifacts.
     {
       const s = setupCoexisting();
       rmSync(s.upstreamBin, { force: true });
@@ -1311,7 +1311,7 @@ describe("default uninstall", () => {
       );
       writeJson(s.codexHooks, parsed);
 
-      const res = await runPlannotatorUninstall({ purge: true, dryRun: false }, s.env);
+      const res = await runPlannotatorUninstall({ purge: false, dryRun: false }, s.env);
       expect(res.ok).toBe(true);
       expect(existsSync(s.asisBin)).toBe(false);
       expect(existsSync(s.asisSkill)).toBe(false);
@@ -1713,7 +1713,7 @@ describe("purge uninstall", () => {
     expect(existsSync(vendorDirectory)).toBe(true);
   });
 
-  test("preserves shared ~/.plannotator data directory even with --purge", async () => {
+  test("refuses dry-run and destructive purge of the legacy backup", async () => {
     const fixture = createFixture();
     const sharedPlannotatorData = join(fixture.homeDir, ".plannotator");
     const planPath = join(sharedPlannotatorData, "plans", "upstream-plan.md");
@@ -1727,7 +1727,8 @@ describe("purge uninstall", () => {
       { purge: true, dryRun: true },
       { ...fixture.environment, dataDir: sharedPlannotatorData },
     );
-    expect(dry.ok).toBe(true);
+    expect(dry.ok).toBe(false);
+    expect(dry.errors.join(" ")).toContain("legacy Plannotator backup");
     expect(dry.planned).not.toContain(planPath);
     expect(dry.planned).not.toContain(upstreamConfig);
 
@@ -1735,10 +1736,40 @@ describe("purge uninstall", () => {
       { purge: true, dryRun: false },
       { ...fixture.environment, dataDir: sharedPlannotatorData },
     );
-    expect(real.ok).toBe(true);
-    expect(existsSync(asisBin)).toBe(false);
+    expect(real.ok).toBe(false);
+    expect(existsSync(asisBin)).toBe(true);
     expect(readFileSync(planPath, "utf8")).toBe("# upstream user plan\n");
     expect(readJson(upstreamConfig)).toEqual({ theme: "light" });
+  });
+
+  test("refuses destructive purge below the cold XDG backup", async () => {
+    const fixture = createFixture();
+    const xdg = join(fixture.homeDir, ".local", "share");
+    const dataDir = join(xdg, "plannotator", "nested");
+    const plan = join(dataDir, "plans", "retained.md");
+    writeText(plan, "# Original bytes\n");
+    const result = await runPlannotatorUninstall({ purge: true, dryRun: false }, {
+      ...fixture.environment, dataDir, env: { XDG_DATA_HOME: xdg },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(" ")).toContain("legacy Plannotator backup");
+    expect(readFileSync(plan, "utf8")).toBe("# Original bytes\n");
+  });
+
+  test("refuses purge before modifying data or recovering an unsafe ownership journal", async () => {
+    const fixture = createFixture();
+    const journal = getJournalPath(getOwnershipDir(fixture));
+    const plan = join(fixture.dataDir, "plans", "plan.md");
+    writeText(journal, "incomplete");
+    writeText(plan, "# Original");
+    for (const dryRun of [true, false]) {
+      const result = await runPlannotatorUninstall({ purge: true, dryRun }, fixture.environment);
+      expect(result.ok).toBe(false);
+      expect(result.errors.join(" ")).toContain("ownership journal");
+      expect(readFileSync(journal, "utf8")).toBe("incomplete");
+      expect(readFileSync(plan, "utf8")).toBe("# Original");
+      expect(fixture.commandCalls).toHaveLength(0);
+    }
   });
 
   test("removes known local data while preserving unknown top-level entries", async () => {
