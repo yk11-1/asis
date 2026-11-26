@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { NO_BROWSER } from "./helpers/no-browser";
@@ -22,11 +22,11 @@ afterAll(() => {
   removeStubbedHtml(stubbedHtml);
 });
 
-function buildCommand(): string[] {
+function buildCommand(browser = NO_BROWSER): string[] {
   if (ASIS_TEST_BIN) {
-    return [ASIS_TEST_BIN, "--browser", NO_BROWSER];
+    return [ASIS_TEST_BIN, "--browser", browser];
   }
-  return [process.execPath, "run", HOOK_ENTRYPOINT, "--browser", NO_BROWSER];
+  return [process.execPath, "run", HOOK_ENTRYPOINT, "--browser", browser];
 }
 
 function buildSandboxEnv(
@@ -191,13 +191,23 @@ describe("Codex Stop hook (Asis canary)", () => {
     }
   });
 
-  test("serves /api/plan and exits 0 with {} on POST /api/approve", async () => {
+  test("prefers --browser over both env overrides and exits 0 with {} on approval", async () => {
     const scratchDir = mkdtempSync(join(tmpdir(), "asis-codex-stop-approve-"));
     let proc: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
 
     try {
       const port = await allocateFreePort();
-      const env = buildSandboxEnv(scratchDir, { ASIS_PORT: String(port) });
+      const makeBrowser = (name: string) => {
+        const path = join(scratchDir, name);
+        writeFileSync(path, '#!/bin/sh\nprintf "%s" "$1" > "$0.called"\n', { mode: 0o700 });
+        return path;
+      };
+      const cliBrowser = makeBrowser("cli-browser");
+      const asisBrowser = makeBrowser("asis-browser");
+      const legacyBrowser = makeBrowser("legacy-browser");
+      const env = buildSandboxEnv(scratchDir, {
+        ASIS_PORT: String(port), ASIS_BROWSER: asisBrowser, PLANNOTATOR_BROWSER: legacyBrowser,
+      });
       const rolloutPath = join(scratchDir, "rollout-approve.jsonl");
       const planMarkdown = "# Canary Plan\n\n- Verify Codex Stop hook approval\n";
       const sessionId = "sess-canary-approve";
@@ -210,7 +220,7 @@ describe("Codex Stop hook (Asis canary)", () => {
         planMarkdown,
       });
 
-      proc = Bun.spawn(buildCommand(), {
+      proc = Bun.spawn(buildCommand(cliBrowser), {
         cwd: scratchDir,
         env,
         stdin: new Response(
@@ -252,6 +262,9 @@ describe("Codex Stop hook (Asis canary)", () => {
       const [exitCode, stdout] = await Promise.all([proc.exited, stdoutPromise, stderrPromise]);
       expect(exitCode).toBe(0);
       expect(JSON.parse(stdout.trim())).toEqual({});
+      expect(readFileSync(cliBrowser + ".called", "utf8")).toContain(String(port));
+      expect(existsSync(asisBrowser + ".called")).toBe(false);
+      expect(existsSync(legacyBrowser + ".called")).toBe(false);
     } finally {
       await terminateProcess(proc);
       rmSync(scratchDir, { recursive: true, force: true });
