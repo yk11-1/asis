@@ -159,6 +159,22 @@ function tomlCommand(source: string, binary: string): string {
   return result.join("");
 }
 
+function hasCodexStopHookTrust(codexPath: string, hooksPath: string): boolean {
+  const file = privateFile(codexPath);
+  if (!file) return false;
+  const escapedHooks = hooksPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const headerRe = new RegExp(`^[ \\t]*\\[hooks\\.state\\."${escapedHooks}:stop:[^"\\r\\n]*"\\][ \\t]*(?:#[^\\r\\n]*)?\\r?\\n?$`);
+  let inTrustSection = false;
+  for (const line of file.bytes.toString("utf8").match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    if (/^[ \t]*\[/.test(line)) {
+      inTrustSection = headerRe.test(line);
+      continue;
+    }
+    if (inTrustSection && /^[ \t]*trusted_hash[ \t]*=/.test(line)) return true;
+  }
+  return false;
+}
+
 // Resolve the JSON editor already used by the server's uninstaller.
 const { applyEdits, findNodeAtLocation, modify, parseTree } =
   createRequire(new URL("../packages/server/package.json", import.meta.url))("jsonc-parser");
@@ -501,7 +517,8 @@ export async function cutover(args: string[], inbox = daemon): Promise<unknown> 
   const oldEntry = ownership.manifestState.status === "valid" ? ownership.manifestState.manifest.entries[key] ?? null : null;
   const report = () => ({ paths, complete: current?.complete ?? [], pending: current?.pending,
     binary: snapshot(paths.binary), recordedBinary: oldEntry?.sha256 ?? null, manifest: snapshot(getManifestPath(state)),
-    selector: snapshot(paths.selector), journal: ownership.status });
+    selector: snapshot(paths.selector), journal: ownership.status,
+    codexStopHookReapprovalRequired: hasCodexStopHookTrust(paths.codex, paths.hooks) });
   if (action === "inspect" || action === "status") return report();
   const phase = values.phase as Phase;
   if (phase !== "1" && phase !== "2") throw new Error("Expected --phase 1 or 2");

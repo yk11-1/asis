@@ -80,7 +80,7 @@ test.skipIf(process.platform !== "linux")("applies both cuts and reverses config
     [hooks, JSON.stringify({ hooks: { PreToolUse: [], Stop: [{ hooks: [
       { type: "command", command: join(bin, "plannotator"), timeout: 321 }, { type: "command", command: "other" },
     ] }] } })],
-    [config, '# preserve formatting\r\n[mcp_servers.plannotator-inbox]\r\ncommand = "plannotator" # only this value\r\nargs = ["inbox", "mcp"]\r\n[other]\r\ncommand="untouched"\r\n'],
+    [config, `# preserve formatting\r\n[mcp_servers.plannotator-inbox]\r\ncommand = "plannotator" # only this value\r\nargs = ["inbox", "mcp"]\r\n[other]\r\ncommand="untouched"\r\n[hooks.state."${hooks}:stop:0:0"]\r\ntrusted_hash = "sha256:deadbeef"\r\n`],
     [antigravity, JSON.stringify({ mcpServers: { "plannotator-inbox": { command: "plannotator", args: ["inbox", "mcp"] }, other: { command: "untouched" } } })],
     [browser, "before helper"],
     [asis, "old binary with drift"],
@@ -104,6 +104,8 @@ test.skipIf(process.platform !== "linux")("applies both cuts and reverses config
       'const events = []; let running = null;',
       'const inbox = { status: async () => ({ state: "missing" }), start: async (_, root) => { running = root; events.push(["start", root]); }, stop: async (root) => { running = null; events.push(["stop", root]); } };',
       'const run = (...args) => cutover([...args, "--run-dir", p.runDir], inbox);',
+      'const inspected = await run("inspect");',
+      'assert.equal(inspected.codexStopHookReapprovalRequired, true);',
       'const prepare = ["apply", "--phase", "1", "--step", "prepare", "--candidate", p.candidate, "--antigravity-config", p.antigravity, "--include-claude"];',
       'await assert.rejects(run(...prepare), /binary drift/);',
       'const sha = createHash("sha256").update(readFileSync(p.asis)).digest("hex");',
