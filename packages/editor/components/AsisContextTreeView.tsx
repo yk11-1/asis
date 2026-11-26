@@ -359,8 +359,8 @@ export const AsisContextTreeView: React.FC<AsisContextTreeViewProps> = ({
       const ratio = nextScale / prev.scale;
       return {
         scale: nextScale,
-        x: Math.round(anchorX - (anchorX - prev.x) * ratio),
-        y: Math.round(anchorY - (anchorY - prev.y) * ratio),
+        x: anchorX - (anchorX - prev.x) * ratio,
+        y: anchorY - (anchorY - prev.y) * ratio,
       };
     });
   }, []);
