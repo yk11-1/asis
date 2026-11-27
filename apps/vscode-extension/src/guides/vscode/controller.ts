@@ -7,8 +7,8 @@
 import * as vscode from "vscode";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
-import { createGuideHtml, guideExportFilename, resolveGuideViewerAssets } from "@plannotator/core/guide-format";
-import { GUIDE_VIEWER_MANIFEST } from "@plannotator/core/guide-viewer-manifest";
+import { createGuideHtml, guideExportFilename } from "@plannotator/core/guide-format";
+import { loadOfflineGuideViewer } from "../../../../../packages/server/guide/offline-viewer";
 import { findSavedGuideById } from "@plannotator/shared/guide-store";
 import { readGuideInstructions } from "@plannotator/shared/guide-instructions-store";
 import { AcpClient, killPendingProcessGroups } from "@plannotator/acp-client/client";
@@ -1809,7 +1809,7 @@ export class GuidesController implements vscode.Disposable {
       void vscode.window.showWarningMessage("This guide's diff was not kept, so it cannot be exported.");
       return;
     }
-    const html = createGuideHtml(snapshot, { viewer: resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: process.env.PLANNOTATOR_GUIDE_VIEWER_URL }) });
+    const html = createGuideHtml(snapshot, { inlineViewer: loadOfflineGuideViewer() });
     const defaultUri = vscode.Uri.joinPath(vscode.Uri.file(this.dashboard?.repo?.root ?? this.context.globalStorageUri.fsPath), guideExportFilename(snapshot.guide.title));
     const target = await vscode.window.showSaveDialog({ defaultUri, filters: { HTML: ["html"] }, title: "Download portable guide" });
     if (!target) return;

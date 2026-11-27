@@ -536,7 +536,7 @@
     ]
   },
   "scripts": {
-    "build": "bun run ./scripts/build.ts",
+    "build": "bun run --cwd ../.. build:guide-viewer-offline && bun run ./scripts/build.ts",
     "watch": "bun run ./scripts/watch.ts",
     "test": "bun test",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.guides.json && tsc --noEmit -p tsconfig.webview.json",

@@ -24,9 +24,9 @@ import {
   createGuideHtml,
   guideExportFilename,
   listGuidePatchFiles,
+  normalizeGuideViewerBaseUrl,
   parseGuideSnapshot,
   parseGuideSnapshotJson,
-  resolveGuideViewerAssets,
   type GuideSnapshot,
   type GuideSnapshotGenerator,
   type GuideSnapshotSource,
@@ -47,6 +47,7 @@ import { parseRemoteUrl } from "@plannotator/shared/repo";
 import { loadConfig, resolveGuideShareUrl, resolveSharingEnabled } from "@plannotator/shared/config";
 import { validateGuideOutput } from "./guide-review";
 import { GuideShareError, shareGuide, unshareGuide } from "./guide-share";
+import { loadOfflineGuideViewer } from "./offline-viewer";
 
 export interface GuideCliResult {
   code: 0 | 1 | 2;
@@ -65,7 +66,7 @@ export const GUIDE_CLI_USAGE = [
   "  plannotator guide unshare <id> --token <deleteToken>",
   "  plannotator guide import --guide <guide.json> --patch <diff.patch | -> | --snapshot <snapshot.json> [--pr <url>]",
   "",
-  "Export a Guided Review as one portable HTML file (the viewer loads from guides.show),",
+  "Export a Guided Review as one self-contained HTML file that opens offline,",
   "or share it as a link on guides.show (or your own deployment of it: PLANNOTATOR_GUIDE_SHARE_URL,",
   "or `guideShareUrl` in config.json in the data dir; `plannotator data-dir` prints it).",
   "",
@@ -81,7 +82,7 @@ export const GUIDE_CLI_USAGE = [
   "  --patch <file>     The unified diff the guide describes (`git diff <base>...HEAD > guide.patch`); `-` reads stdin",
   "  --snapshot <file>  A complete portable guide snapshot document (JSON)",
   "  --out <file>       Where to write the HTML (default: ./guided-review-<slug>.html); `-` writes to stdout",
-  "  --viewer-url <u>   Viewer base URL override (default https://guides.show/v1/; also PLANNOTATOR_GUIDE_VIEWER_URL)",
+  "  --viewer-url <u>   Opt in to an external viewer base URL (also ASIS_GUIDE_VIEWER_URL or PLANNOTATOR_GUIDE_VIEWER_URL)",
   "  --pr <url>         (import) The PR this guide reviews: it's saved with that PR's repository and labelled with it.",
   "                     Default: the guide's own PR, else the origin remote, else this directory.",
   "                     A --pr that names a different PR than the guide is refused.",
@@ -387,8 +388,11 @@ export function runGuideExport(argv: string[], env: NodeJS.ProcessEnv = process.
   if (!source.ok) return source.result;
   const { snapshot } = source;
 
-  const viewer = resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: viewerOpt.value ?? env.PLANNOTATOR_GUIDE_VIEWER_URL });
-  const html = createGuideHtml(snapshot, { viewer });
+  const viewerUrl = viewerOpt.value ?? env.ASIS_GUIDE_VIEWER_URL ?? env.PLANNOTATOR_GUIDE_VIEWER_URL;
+  const external = viewerUrl && normalizeGuideViewerBaseUrl(viewerUrl.trim());
+  const html = createGuideHtml(snapshot, external
+    ? { viewer: { ...GUIDE_VIEWER_MANIFEST, baseUrl: external.href } }
+    : { inlineViewer: loadOfflineGuideViewer() });
   if (outOpt.value === "-") return { code: 0, stdout: html };
   const outPath = resolve(cwd, outOpt.value ?? guideExportFilename(snapshot.guide.title));
   try {
@@ -446,7 +450,7 @@ export async function runGuideShare(argv: string[], env: NodeJS.ProcessEnv = pro
   const serviceUrl = resolveGuideShareUrl(loadConfig(), env);
   let shared;
   try {
-    shared = await shareGuide(source.snapshot, { serviceUrl, mode, ttlSeconds, viewer: GUIDE_VIEWER_MANIFEST, fetch: io.fetch });
+    shared = await shareGuide(source.snapshot, { serviceUrl, mode, ttlSeconds, viewer: GUIDE_VIEWER_MANIFEST, fetch: io.fetch, env });
   } catch (e) {
     if (e instanceof GuideShareError) return { code: 1, stderr: `${e.message}\n` };
     throw e;
@@ -493,7 +497,7 @@ export async function runGuideUnshare(argv: string[], env: NodeJS.ProcessEnv = p
   const serviceUrl = remembered[0]?.envelope.share?.serviceUrl ?? resolveGuideShareUrl(loadConfig(), env);
 
   try {
-    await unshareGuide(id, tokenOpt.value, { serviceUrl, fetch: io.fetch });
+    await unshareGuide(id, tokenOpt.value, { serviceUrl, fetch: io.fetch, env });
   } catch (e) {
     if (e instanceof GuideShareError) return { code: 1, stderr: `${e.message}\n` };
     throw e;

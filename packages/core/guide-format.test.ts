@@ -115,6 +115,46 @@ describe("parseGuideSnapshot rejects what it must", () => {
   });
 });
 
+describe("createGuideHtml with an inline viewer", () => {
+  const inlineViewer = { js: 'globalThis.fixture = "</ScRiPt><!--";', css: 'p::after{content:"</StYlE>"}' };
+
+  test("embeds the viewer in a self-contained document governed by a zero-egress CSP", () => {
+    const html = createGuideHtml(FIXTURE_V1_PR, { inlineViewer });
+    expect(html).not.toContain("guides.show");
+    expect(html).not.toMatch(/<script[^>]*\ssrc=|<link[^>]*rel="stylesheet"[^>]*href="http|<link[^>]*rel="modulepreload"/i);
+    const csp = /Content-Security-Policy" content="([^"]+)"/.exec(html)![1];
+    expect(csp.split("; ")).toEqual([
+      "default-src 'none'",
+      "script-src 'unsafe-inline'",
+      "style-src 'unsafe-inline'",
+      "img-src data: blob:",
+      "font-src data:",
+      "connect-src 'none'",
+      "worker-src 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-src 'none'",
+    ]);
+    expect(csp).not.toMatch(/https?:\/\//);
+    expect(html).not.toMatch(/<a\s[^>]*href=/i);
+    expect(html).toContain("Self-contained offline Guided Review.");
+    expect(html).not.toContain("Connect to the internet");
+  });
+
+  test("escapes inline tag endings and preserves the snapshot byte-for-byte", () => {
+    const html = createGuideHtml(FIXTURE_V1_LOCAL, { inlineViewer });
+    expect(html).not.toContain("'</script><!--'");
+    expect(html).toContain(String.raw`<script>globalThis.fixture = "<\/ScRiPt><\!--";</script>`);
+    expect(html).toContain(String.raw`p::after{content:"<\/StYlE>"}</style>`);
+    expect(html.match(/<\/script>/gi)).toHaveLength(2);
+    expect(html.match(/<\/style>/gi)).toHaveLength(1);
+    const payload = /<script id="plannotator-guided-review" type="application\/json">([\s\S]*?)<\/script>/.exec(html)![1];
+    expect(parseGuideSnapshotJson(payload)).toEqual({ ok: true, value: FIXTURE_V1_LOCAL });
+    expect(snapshotFromHtml(html).review.rawPatch).toBe(FIXTURE_PATCH_TS_JSON);
+  });
+});
+
 describe("createGuideHtml", () => {
   test("a patch line containing </script> cannot terminate the snapshot element", () => {
     const html = createGuideHtml(FIXTURE_V1_LOCAL, { viewer: VIEWER });

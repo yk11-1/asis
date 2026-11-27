@@ -23,6 +23,7 @@ import './review-styles.css';
 import './portable.css';
 import React, { Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
+import { configStore } from '@plannotator/ui/config';
 // setStorageBackend directly (not configurePlannotatorUI): the configure barrel
 // statically imports every host seam and their UI, which drags markdown/math
 // renderers into a bundle that never uses them.
@@ -32,10 +33,25 @@ import { ModeToggle } from '@plannotator/ui/components/ModeToggle';
 import { TooltipProvider } from '@plannotator/ui/components/Tooltip';
 import { readEmbeddedGuideSnapshot, type GuideSnapshot } from '@plannotator/core/guide-format';
 import type { GuideOverviewDiagram } from '@plannotator/core/guide';
+import { EXTENSION_TO_FILE_FORMAT, getCustomExtensionsMap, getCustomExtensionsVersion, replaceCustomExtensions } from '@pierre/diffs';
+import { OFFLINE_LANGUAGES } from '../build/offline-languages';
 import { GuideSectionSkeleton, GuideViewer } from '@plannotator/guide-viewer';
 import { ReadOnlyDiffRenderer, getReadOnlyDiffRendererProps } from './ReadOnlyDiffRenderer';
 import { PortableWorkerPool, preparePortableWorkerFactory } from './portablePool';
 import { HostedDownloadButton, loadHostedEncryptedSnapshot, readHostedPage } from './hosted';
+
+const offline = typeof __ASIS_OFFLINE_VIEWER__ !== 'undefined' && __ASIS_OFFLINE_VIEWER__;
+if (offline) {
+  configStore.setServerSync(() => {});
+  // Pierre's resolver rejects missing grammars. Resolve unsupported extensions
+  // to its built-in plain text language before the diff renderer starts.
+  const supported = new Set<string>(OFFLINE_LANGUAGES);
+  const extensions = Object.fromEntries(
+    Object.entries({ ...EXTENSION_TO_FILE_FORMAT, ...getCustomExtensionsMap(), sh: 'shellscript', bash: 'shellscript', h: 'c' })
+      .map(([extension, lang]) => [extension, supported.has(lang) ? lang : 'text'] as const),
+  );
+  replaceCustomExtensions(getCustomExtensionsVersion() + 1, extensions);
+}
 
 // 1. Settings: localStorage if usable (private mode / disabled storage throw
 //    on access), else memory for the life of the page. Keys are namespaced so
@@ -61,11 +77,15 @@ setStorageBackend({
 // The overview diagram's engine loads only for a guide that has one (its own
 // chunk; see OverviewDiagram.tsx). HTML pictures are not drawn yet: the chain
 // shows its note for them.
-const OverviewDiagram = lazy(() => import('./OverviewDiagram'));
+const OverviewDiagram = offline ? null : lazy(() => import('./OverviewDiagram'));
+function diagramSource(source: string) {
+  return <pre className="overflow-x-auto whitespace-pre rounded-md bg-muted/50 p-3 font-mono text-[11px] text-muted-foreground"><code>{source}</code></pre>;
+}
 function renderOverviewDiagram(diagram: GuideOverviewDiagram): React.ReactNode | null {
   if (diagram.kind !== 'mermaid') return null;
+  if (!OverviewDiagram) return diagramSource(diagram.source);
   return (
-    <Suspense fallback={<pre className="overflow-x-auto whitespace-pre rounded-md bg-muted/50 p-3 font-mono text-[11px] text-muted-foreground"><code>{diagram.source}</code></pre>}>
+    <Suspense fallback={diagramSource(diagram.source)}>
       <OverviewDiagram source={diagram.source} />
     </Suspense>
   );
@@ -73,8 +93,9 @@ function renderOverviewDiagram(diagram: GuideOverviewDiagram): React.ReactNode |
 /** A chapter's diagram (format version 5): Mermaid, one drawing id per chapter; an HTML picture is not drawn (nothing shows). */
 function renderChapterDiagram(diagram: GuideOverviewDiagram, index: number): React.ReactNode | null {
   if (diagram.kind !== 'mermaid') return null;
+  if (!OverviewDiagram) return diagramSource(diagram.source);
   return (
-    <Suspense fallback={<pre className="overflow-x-auto whitespace-pre rounded-md bg-muted/50 p-3 font-mono text-[11px] text-muted-foreground"><code>{diagram.source}</code></pre>}>
+    <Suspense fallback={diagramSource(diagram.source)}>
       <OverviewDiagram source={diagram.source} id={`guide-chapter-${index + 1}-diagram`} />
     </Suspense>
   );
@@ -84,11 +105,11 @@ function SourceLine({ snapshot }: { snapshot: GuideSnapshot }) {
   const s = snapshot.source;
   const parts: React.ReactNode[] = [];
   if (s.kind === 'pr' && s.pr) {
+    const label = `${s.pr.number !== undefined ? `PR #${s.pr.number}` : 'Pull request'}${s.pr.title ? ` — ${s.pr.title}` : ''}`;
     parts.push(
-      <a key="pr" href={s.pr.url} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:text-foreground hover:underline">
-        {s.pr.number !== undefined ? `PR #${s.pr.number}` : 'Pull request'}
-        {s.pr.title ? ` — ${s.pr.title}` : ''}
-      </a>,
+      offline
+        ? <span key="pr">{label}</span>
+        : <a key="pr" href={s.pr.url} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:text-foreground hover:underline">{label}</a>,
     );
   } else if (s.kind === 'commit') {
     parts.push(<span key="c">commit {s.commitSha ? s.commitSha.slice(0, 12) : ''}</span>);
@@ -139,8 +160,8 @@ function App({ snapshot, workerFactory, hosted }: { snapshot: GuideSnapshot; wor
   // hosted); the in-app review UI composes its own header and never sees this.
   const headerActions = (
     <>
-      <BrandLink />
-      {hosted && <HostedDownloadButton snapshot={snapshot} scriptUrl={import.meta.url} />}
+      {!offline && <BrandLink />}
+      {!offline && hosted && <HostedDownloadButton snapshot={snapshot} scriptUrl={import.meta.url} />}
       <ModeToggle />
     </>
   );
@@ -156,14 +177,14 @@ function App({ snapshot, workerFactory, hosted }: { snapshot: GuideSnapshot; wor
       className="min-h-screen bg-background text-foreground"
     />
   );
-  return workerFactory ? <PortableWorkerPool workerFactory={workerFactory}>{view}</PortableWorkerPool> : view;
+  return !offline && workerFactory ? <PortableWorkerPool workerFactory={workerFactory}>{view}</PortableWorkerPool> : view;
 }
 
 async function boot() {
   const rootEl = document.getElementById('root');
   if (!rootEl) throw new Error('portable guide: #root missing');
 
-  const page = readHostedPage(document);
+  const page = offline ? { hostedUrl: null, payloadUrl: null } : readHostedPage(document);
   const hosted = page.hostedUrl !== null;
 
   // 2. Snapshot. Embedded when present (downloaded file, or a hosted plain
@@ -196,7 +217,7 @@ async function boot() {
   const skeleton = (palette: string | undefined) =>
     root.render(shell(<div className="min-h-screen bg-background text-foreground"><GuideSectionSkeleton /></div>, palette));
 
-  if (encrypted && page.payloadUrl) {
+  if (!offline && encrypted && page.payloadUrl) {
     // Hosted encrypted page: the host stamped WHERE the ciphertext is; the key
     // is ours alone (URL fragment, never sent). Skeleton while it travels.
     skeleton(undefined);
@@ -233,8 +254,8 @@ async function boot() {
   // 3. Worker (best effort). Preparing it means fetching the worker script and
   //    probing how this browser lets us construct one, so show the guide's
   //    own loading state meanwhile instead of the plain-text fallback.
-  skeleton(palette);
-  const workerFactory = await preparePortableWorkerFactory();
+  if (!offline) skeleton(palette);
+  const workerFactory = offline ? null : await preparePortableWorkerFactory();
   // 4. Render. Observable for smoke tests and support: which highlighting path
   //    this page took, and whether it is a hosted page.
   document.documentElement.dataset.pgrHighlighter = workerFactory ? 'worker' : 'main-thread';

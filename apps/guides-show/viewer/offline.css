@@ -1,0 +1,4 @@
+html[data-pgr-highlighter] {
+  --font-sans: system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
+}
