@@ -20,7 +20,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadConfig, resolveInboxReminder, resolveInboxReminderText, resolveSharingEnabled } from "@plannotator/shared/config";
+import { loadConfig, resolveInboxReminder, resolveInboxReminderText, resolveShareConfig } from "@plannotator/shared/config";
 import { readImprovementHook } from "@plannotator/shared/improvement-hooks";
 import { composeImproveContext } from "@plannotator/shared/pfm-reminder";
 import { isAskAiChild } from "@plannotator/shared/child-env";
@@ -346,20 +346,20 @@ const PlannotatorPlugin: Plugin = async (ctx, rawOptions?: PlannotatorOpenCodeOp
       // @ts-ignore - share config may exist
       const share = response?.data?.share;
       if (share !== undefined) {
-        return share !== "disabled";
+        return share !== "disabled" && resolveShareConfig({ share: "enabled" }).sharingEnabled;
       }
     } catch {
       // Config read failed, fall through to env var / plannotator config
     }
-    return resolveSharingEnabled(loadConfig());
+    return resolveShareConfig(loadConfig()).sharingEnabled;
   }
 
   function getShareBaseUrl(): string | undefined {
-    return process.env.PLANNOTATOR_SHARE_URL || undefined;
+    return resolveShareConfig({}).shareBaseUrl;
   }
 
   function getPasteApiUrl(): string | undefined {
-    return process.env.PLANNOTATOR_PASTE_URL || undefined;
+    return resolveShareConfig({}).pasteApiUrl;
   }
 
   async function getOpenCodeAgents(): Promise<any[] | undefined> {

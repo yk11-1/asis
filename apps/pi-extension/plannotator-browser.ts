@@ -45,7 +45,7 @@ import {
 } from "./generated/pr-provider.ts";
 import { parseRemoteUrl } from "./generated/repo.ts";
 import { fetchRef, createWorktree, removeWorktree, ensureObjectAvailable } from "./generated/worktree.ts";
-import { loadConfig, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveSharingEnabled } from "./generated/config.ts";
+import { loadConfig, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveShareConfig } from "./generated/config.ts";
 import {
 	WorkspaceReviewSession,
 	type WorkspaceDiffType,
@@ -419,9 +419,7 @@ export async function startPlanReviewBrowserSession(
 		plan: planContent,
 		htmlContent: planHtmlContent,
 		origin: "pi",
-		sharingEnabled: resolveSharingEnabled(loadConfig()),
-		shareBaseUrl: process.env.PLANNOTATOR_SHARE_URL || undefined,
-		pasteApiUrl: process.env.PLANNOTATOR_PASTE_URL || undefined,
+		...resolveShareConfig(loadConfig()),
 		sessionBridge: options.sessionBridge,
 		planRevisions: options.planRevisions,
 		// Pi delivers an approval's notes (deliverPlanDecision's approved-with-
@@ -855,13 +853,11 @@ async function createCodeReviewBrowserSession(
 		htmlContent: reviewHtmlContent,
 		diagramEngine: readReviewDiagramEngine,
 		semDiff: readReviewSemDiff,
-		sharingEnabled: resolveSharingEnabled(loadConfig()),
+		...resolveShareConfig(loadConfig()),
 		// Pi's review consumer (index.ts) sends approve-time feedback after the
 		// approved prompt, so the advert is unconditional — same shape as the
 		// annotate session's advert below (spec §6.4).
 		approvalNotesSupported: true,
-		shareBaseUrl: process.env.PLANNOTATOR_SHARE_URL || undefined,
-		pasteApiUrl: process.env.PLANNOTATOR_PASTE_URL || undefined,
 		onCleanup: worktreeCleanup,
 	}));
 
@@ -980,9 +976,7 @@ export async function startMarkdownAnnotationSession(
 		renderHtml,
 		convertHtml,
 		htmlContent: planHtmlContent,
-		sharingEnabled: resolveSharingEnabled(loadConfig()),
-		shareBaseUrl: process.env.PLANNOTATOR_SHARE_URL || undefined,
-		pasteApiUrl: process.env.PLANNOTATOR_PASTE_URL || undefined,
+		...resolveShareConfig(loadConfig()),
 		agentCwd: ctx.cwd,
 		project: detectProjectName(),
 	}));
@@ -1054,9 +1048,7 @@ export async function openArchiveBrowserAction(
 		origin: "pi",
 		mode: "archive",
 		customPlanPath,
-		sharingEnabled: resolveSharingEnabled(loadConfig()),
-		shareBaseUrl: process.env.PLANNOTATOR_SHARE_URL || undefined,
-		pasteApiUrl: process.env.PLANNOTATOR_PASTE_URL || undefined,
+		...resolveShareConfig(loadConfig()),
 	}));
 
 	return openBrowserAndWait(server, ctx, async () => {

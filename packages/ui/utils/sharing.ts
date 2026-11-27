@@ -198,12 +198,12 @@ export async function generateShareUrl(
   markdown: string,
   annotations: Annotation[],
   globalAttachments?: ImageAttachment[],
-  baseUrl: string = DEFAULT_SHARE_BASE,
+  baseUrl?: string,
   rawHtml?: string,
   renderAs?: DocumentRenderAs,
 ): Promise<string | null> {
   // HTML content is too large for URL hashes — force paste service path
-  if (rawHtml) return null;
+  if (!baseUrl || rawHtml) return null;
   const diffContexts = buildDiffContextArray(annotations);
   const sources = buildSourceArray(annotations);
   const payload: SharePayload = {
@@ -255,7 +255,6 @@ export function formatUrlSize(url: string): string {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_PASTE_API = 'https://plannotator-paste.plannotator.workers.dev';
-const DEFAULT_SHARE_BASE = 'https://share.plannotator.ai';
 
 export class ShortShareUrlError extends Error {
   constructor(message: string) {
@@ -278,7 +277,7 @@ export async function createShortShareUrl(
   annotations: Annotation[],
   globalAttachments?: ImageAttachment[],
   options?: {
-    /** Override the paste API base URL (default: https://plannotator-paste.plannotator.workers.dev) */
+    /** Paste API base URL */
     pasteApiUrl?: string;
     /** Override the share site base URL used in the returned short link */
     shareBaseUrl?: string;
@@ -286,8 +285,9 @@ export async function createShortShareUrl(
   rawHtml?: string,
   renderAs?: DocumentRenderAs,
 ): Promise<{ shortUrl: string; id: string } | null> {
-  const pasteApi = options?.pasteApiUrl ?? DEFAULT_PASTE_API;
-  const shareBase = options?.shareBaseUrl ?? DEFAULT_SHARE_BASE;
+  const pasteApi = options?.pasteApiUrl;
+  const shareBase = options?.shareBaseUrl;
+  if (!pasteApi || !shareBase) return null;
 
   try {
     const diffContexts = buildDiffContextArray(annotations);
@@ -357,9 +357,10 @@ async function readPasteError(response: Response, fallback: string): Promise<str
  */
 export async function loadFromPasteId(
   pasteId: string,
-  pasteApiUrl: string = DEFAULT_PASTE_API,
+  pasteApiUrl?: string,
   encryptionKey?: string
 ): Promise<SharePayload | null> {
+  if (!pasteApiUrl) return null;
   try {
     const response = await fetch(`${pasteApiUrl}/api/paste/${pasteId}`, {
       signal: AbortSignal.timeout(10_000),

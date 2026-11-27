@@ -905,7 +905,7 @@ const App: React.FC = () => {
   const [pendingPasteImage, setPendingPasteImage] = useState<{ file: File; blobUrl: string; initialName: string } | null>(null);
   const [showPermissionModeSetup, setShowPermissionModeSetup] = useState(false);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('bypassPermissions');
-  const [sharingEnabled, setSharingEnabled] = useState(true);
+  const [sharingEnabled, setSharingEnabled] = useState(false);
   const [shareBaseUrl, setShareBaseUrl] = useState<string | undefined>(undefined);
   const [pasteApiUrl, setPasteApiUrl] = useState<string | undefined>(undefined);
   const [repoInfo, setRepoInfo] = useState<{ display: string; branch?: string; host?: string } | null>(null);
@@ -2691,7 +2691,7 @@ const App: React.FC = () => {
 
   // Code-file comments are intentionally not serialized into share URLs in v1.
   // Hide share entry points once they exist so we do not silently drop feedback.
-  const canShareCurrentSession = sharingEnabled && codeAnnotations.length === 0;
+  const canShareCurrentSession = sharingEnabled && Boolean(shareBaseUrl) && codeAnnotations.length === 0;
 
   const resolveRawHtmlForShare = useCallback(async (): Promise<string | null> => {
     if (renderAs !== 'html' || !rawHtml) return null;
@@ -2715,6 +2715,14 @@ const App: React.FC = () => {
   }, [htmlShareContext, isApiMode, rawHtml, renderAs, shareHtml]);
 
   // URL-based sharing
+  const callbackConfig = React.useMemo(() => getCallbackConfig(), []);
+  // A review requested by a bot returns feedback through the portal that opened it.
+  const callbackShareBaseUrl = React.useMemo(() => {
+    if (!callbackConfig || !/^https?:$/.test(window.location.protocol)) return undefined;
+    const { origin, pathname } = window.location;
+    return origin + pathname.replace(/\/p\/[A-Za-z0-9]{6,16}$/, '').replace(/\/+$/, '');
+  }, [callbackConfig]);
+
   const {
     isSharedSession,
     isLoadingShared,
@@ -2743,7 +2751,7 @@ const App: React.FC = () => {
       // When loaded from share, mark as loaded
       setIsLoading(false);
     },
-    shareBaseUrl,
+    shareBaseUrl ?? callbackShareBaseUrl,
     pasteApiUrl,
     renderAs === 'html' ? rawHtml : undefined,
     resolveRawHtmlForShare,
@@ -2752,6 +2760,7 @@ const App: React.FC = () => {
     setRenderAs,
     htmlRefresh.reloadGeneration,
     renderAs,
+    canShareCurrentSession || Boolean(callbackShareBaseUrl),
   );
 
   useEffect(() => {
@@ -6057,11 +6066,9 @@ const App: React.FC = () => {
     handleAskAI(question, { kind: 'general', label: aiDocumentMode ? 'Document' : 'Plan', sourcePath: aiDocumentPath });
   }, [aiDocumentMode, aiDocumentPath, handleAskAI]);
 
-  // Bot callback config — read once from URL search params (?cb=&ct=)
   // TODO: bot callbacks post shareUrl which doesn't include code-file annotations.
   // If a user adds code comments and hits the callback button, those comments are silently dropped.
   // Fix: either disable callbacks when codeAnnotations exist, or include annotationsOutput in the payload.
-  const callbackConfig = React.useMemo(() => getCallbackConfig(), []);
   // The bot's answer may name where the link came from: the done screen shows
   // it as a link the person clicks (never an automatic move; see callback.ts).
   const [callbackReturnLink, setCallbackReturnLink] = useState<ReturnLink | null>(null);
@@ -6977,7 +6984,9 @@ const App: React.FC = () => {
   const handleOpenSettings = useCallback(() => setMobileSettingsOpen(true), []);
   const handleCloseSettings = useCallback(() => setMobileSettingsOpen(false), []);
   const handleOpenExport = useCallback(() => { setInitialExportTab(undefined); setShowExport(true); }, []);
-  const handleOpenImport = useCallback(() => setShowImport(true), []);
+  const handleOpenImport = useCallback(() => {
+    if (canShareCurrentSession) setShowImport(true);
+  }, [canShareCurrentSession]);
   const handleSaveToObsidian = useCallback(() => headerHandlersRef.current.handleQuickSaveToNotes('obsidian'), []);
   const handleSaveToOctarine = useCallback(() => headerHandlersRef.current.handleQuickSaveToNotes('octarine'), []);
   const handleSaveToNotion = useCallback(() => headerHandlersRef.current.handleQuickSaveToNotes('notion'), []);
@@ -8638,7 +8647,7 @@ const App: React.FC = () => {
           shortShareUrl={shortShareUrl}
           isGeneratingShortUrl={isGeneratingShortUrl}
           shortUrlError={shortUrlError}
-          onGenerateShortUrl={generateShortUrl}
+          onGenerateShortUrl={pasteApiUrl && shareBaseUrl ? generateShortUrl : undefined}
           annotationsOutput={
             // Computed only while the modal is open: composeFeedback runs a
             // unified diff when edits exist — not per-render work.
@@ -8657,7 +8666,7 @@ const App: React.FC = () => {
 
         {/* Import Modal */}
         <ImportModal
-          isOpen={showImport}
+          isOpen={canShareCurrentSession && showImport}
           onClose={() => setShowImport(false)}
           onImport={importFromShareUrl}
           shareBaseUrl={shareBaseUrl}

@@ -101,7 +101,7 @@ function Harness({
       isGeneratingShortUrl={result.isGeneratingShortUrl}
       shortUrlError={result.shortUrlError}
       onGenerateShortUrl={modal.shortLinksSupported === false ? undefined : result.generateShortUrl}
-      sharingEnabled={modal.sharingEnabled}
+      sharingEnabled={modal.sharingEnabled ?? true}
       annotationsOutput=""
       annotationCount={annotations.length}
       markdown={markdown}
@@ -227,6 +227,26 @@ function displayedShortUrl(): string {
 }
 
 describe.if(hasDom)('useSharing short URL lifecycle', () => {
+  test('does not fetch an upstream paste requested by an incoming URL fragment', async () => {
+    const paste = btoa('https://plannotator-paste.plannotator.workers.dev');
+    window.location.href = `http://localhost/p/AbCd1234#key=example&paste=${paste}`;
+    let requests = 0;
+    const failFetch = () => {
+      requests += 1;
+      throw new Error('Unexpected paste request');
+    };
+    globalThis.fetch = Object.assign(failFetch, { preconnect: failFetch });
+
+    const capture: HarnessCapture = { result: null, controls: null };
+    await mountHarness(0, capture);
+    expect(capture.result?.isLoadingShared).toBe(false);
+    expect(capture.result?.isSharedSession).toBe(false);
+
+    const imported = await capture.result!.importFromShareUrl(window.location.href);
+    expect(imported.success).toBe(false);
+    expect(requests).toBe(0);
+  });
+
   test('offers an explicit replacement for an edited small incoming encrypted snapshot', async () => {
     const originalPayload: SharePayload = {
       p: '# Shared plan\n\nOriginal document',

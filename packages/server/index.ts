@@ -55,6 +55,7 @@ import {
 import { getRepoInfo } from "./repo";
 import { createRefCardsWithLinear, refCardRouteResponse, type RefRunner } from "./ref-cards";
 import { detectProjectName } from "./project";
+import { resolveShareConfig } from "@plannotator/shared/config";
 import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, loadConfig, saveConfig, detectGitUser, getServerConfig, resolveAIEnabled, resolveFeedbackHistory } from "./config";
 import { getAutoUpdateAdvert, getUpdateAdvert, handleUpdateRoute } from "./auto-update";
 import { appendFeedbackRecord, type FeedbackDecision } from "@plannotator/shared/feedback-archive";
@@ -246,7 +247,8 @@ async function historyProjects(historyRoot: string | undefined): Promise<string[
 export async function startPlannotatorServer(
   options: ServerOptions
 ): Promise<ServerResult> {
-  const { origin, htmlContent, permissionMode, sharingEnabled = true, shareBaseUrl, pasteApiUrl, onReady, mode, customPlanPath, planFilePath } = options;
+  const { origin, htmlContent, permissionMode, onReady, mode, customPlanPath, planFilePath } = options;
+  const { sharingEnabled, shareBaseUrl, pasteApiUrl } = resolveShareConfig(loadConfig(), process.env, options);
   const approvalNotesSupported = options.approvalNotesSupported === true;
   // `plan`, its slug, file trust and version diff are `let`: a host with
   // `planRevisions` pushes revised plans into the open review (updatePlan).

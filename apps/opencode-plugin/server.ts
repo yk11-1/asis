@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadConfig, resolveAgentTool, resolveInboxReminder, resolveInboxReminderText, resolveSharingEnabled, type PlannotatorConfig } from "@plannotator/shared/config";
+import { loadConfig, resolveAgentTool, resolveInboxReminder, resolveInboxReminderText, resolveShareConfig, type PlannotatorConfig } from "@plannotator/shared/config";
 import { INBOX_COMMAND_BRIEFING, INBOX_REMINDER_TEXT, INBOX_REMINDER_TEXT_NO_WAKE, INBOX_TOOL_NAME } from "@plannotator/shared/inbox/connection";
 import { readImprovementHook } from "@plannotator/shared/improvement-hooks";
 import { composeImproveContext } from "@plannotator/shared/pfm-reminder";
@@ -391,7 +391,7 @@ const serverPlugin = {
                 client,
                 runtime: workflowOptions.runtime,
                 planContent,
-                sharingEnabled: bridge.sharingEnabled ?? true,
+                sharingEnabled: bridge.sharingEnabled ?? false,
                 shareBaseUrl: bridge.shareBaseUrl,
                 pasteApiUrl: bridge.pasteApiUrl,
                 timeoutSeconds: getPlanTimeoutSeconds(),
@@ -457,9 +457,7 @@ async function getBridgeContext(
   toolCapable: boolean,
 ): Promise<OpenCodeBridgeContext> {
   return {
-    sharingEnabled: resolveSharingEnabled(loadConfig()),
-    shareBaseUrl: process.env.PLANNOTATOR_SHARE_URL || undefined,
-    pasteApiUrl: process.env.PLANNOTATOR_PASTE_URL || undefined,
+    ...resolveShareConfig(loadConfig()),
     agents: await getAgents(),
     ...(toolCapable ? { toolCapable: true } : {}),
   };

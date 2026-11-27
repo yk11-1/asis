@@ -110,7 +110,7 @@ import {
   handleGoalSetupServerReady,
 } from "@plannotator/server/goal-setup";
 import { type DiffType, detectManagedVcs, prepareLocalReviewDiff, gitRuntime } from "@plannotator/server/vcs";
-import { loadConfig, saveConfig, resolveAIEnabled, resolvePlanReview, resolveSessionTailscale, sessionTailscaleOptOut, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveSharingEnabled } from "@plannotator/shared/config";
+import { loadConfig, saveConfig, resolveAIEnabled, resolvePlanReview, resolveSessionTailscale, sessionTailscaleOptOut, resolveDefaultDiffType, resolveDefaultDiffTypeFor, resolveShareConfig } from "@plannotator/shared/config";
 import { formatIgnoredReviewWords, parseReviewArgs, resolveReviewTarget, withReviewDirectory, type ParsedReviewArgs } from "@plannotator/shared/review-args";
 import { resolveReviewOpenState, type ReviewOpenState } from "@plannotator/shared/review-open-state";
 import { listBranches, type AvailableBranches } from "@plannotator/shared/review-core";
@@ -1244,18 +1244,7 @@ function registerCliSession(info: SessionInfo): void {
 process.once("SIGINT", () => process.exit(130));
 process.once("SIGTERM", () => process.exit(143));
 
-// Custom share portal URL for self-hosting
-const shareBaseUrl = process.env.ASIS_SHARE_URL || process.env.PLANNOTATOR_SHARE_URL || undefined;
-
-// Paste service URL for short URL sharing
-const pasteApiUrl = process.env.ASIS_PASTE_URL || process.env.PLANNOTATOR_PASTE_URL || undefined;
-
-// URL sharing to upstream plannotator.ai / workers.dev is disabled by default in asis
-// unless opted in explicitly or a custom self-hosted URL is provided.
-const allowUpstreamShare = process.env.ASIS_ALLOW_UPSTREAM_SHARE === "1";
-const sharingEnabled =
-  resolveSharingEnabled(loadConfig()) &&
-  (allowUpstreamShare || Boolean(shareBaseUrl || pasteApiUrl));
+const { sharingEnabled, shareBaseUrl, pasteApiUrl } = resolveShareConfig(loadConfig());
 
 // Detect calling agent from environment variables set by agent runtimes.
 // The priority chain (and how to add an agent) is documented on detectOrigin.
@@ -1287,16 +1276,12 @@ function parseOpenCodeBridgeInput<T extends object>(
   }
 }
 
-function getBridgeSharingEnabled(input: OpenCodeBridgeInput): boolean {
-  return typeof input.sharingEnabled === "boolean" ? input.sharingEnabled : sharingEnabled;
-}
-
-function getBridgeShareBaseUrl(input: OpenCodeBridgeInput): string | undefined {
-  return typeof input.shareBaseUrl === "string" && input.shareBaseUrl ? input.shareBaseUrl : shareBaseUrl;
-}
-
-function getBridgePasteApiUrl(input: OpenCodeBridgeInput): string | undefined {
-  return typeof input.pasteApiUrl === "string" && input.pasteApiUrl ? input.pasteApiUrl : pasteApiUrl;
+function resolveBridgeShareConfig(input: OpenCodeBridgeInput) {
+  return resolveShareConfig(loadConfig(), process.env, {
+    sharingEnabled: typeof input.sharingEnabled === "boolean" ? input.sharingEnabled : undefined,
+    shareBaseUrl: typeof input.shareBaseUrl === "string" ? input.shareBaseUrl : undefined,
+    pasteApiUrl: typeof input.pasteApiUrl === "string" ? input.pasteApiUrl : undefined,
+  });
 }
 
 function normalizeOpenCodeBridgeAgents(value: unknown): OpenCodeBridgeAgent[] | undefined {
@@ -2645,9 +2630,7 @@ if (args[0] === "sessions") {
       : null;
 
   const planProject = (await detectProjectName()) ?? "_unknown";
-  const bridgeSharingEnabled = getBridgeSharingEnabled(input);
-  const bridgeShareBaseUrl = getBridgeShareBaseUrl(input);
-  const bridgePasteApiUrl = getBridgePasteApiUrl(input);
+  const { sharingEnabled: bridgeSharingEnabled, shareBaseUrl: bridgeShareBaseUrl, pasteApiUrl: bridgePasteApiUrl } = resolveBridgeShareConfig(input);
   const server = await startPlannotatorServer({
     plan: planContent,
     historyAgent: planHistoryAgent(),
@@ -2927,8 +2910,7 @@ if (args[0] === "sessions") {
     }
   }
 
-  const bridgeSharingEnabled = getBridgeSharingEnabled(input);
-  const bridgeShareBaseUrl = getBridgeShareBaseUrl(input);
+  const { sharingEnabled: bridgeSharingEnabled, shareBaseUrl: bridgeShareBaseUrl } = resolveBridgeShareConfig(input);
   const reviewProject = (await detectProjectName(reviewDirectory ? reviewCwd : undefined)) ?? "_unknown";
   // What this review is of, in full: the ready file and the JSON record name
   // it, so the plugin's decision message never guesses it from words.
@@ -3056,9 +3038,7 @@ if (args[0] === "sessions") {
 
   console.error("Opening annotation UI for last message...");
 
-  const bridgeSharingEnabled = getBridgeSharingEnabled(input);
-  const bridgeShareBaseUrl = getBridgeShareBaseUrl(input);
-  const bridgePasteApiUrl = getBridgePasteApiUrl(input);
+  const { sharingEnabled: bridgeSharingEnabled, shareBaseUrl: bridgeShareBaseUrl, pasteApiUrl: bridgePasteApiUrl } = resolveBridgeShareConfig(input);
   const annotateProject = (await detectProjectName()) ?? "_unknown";
   const pickerMessages = recentMessages.length > 1 ? recentMessages : undefined;
 

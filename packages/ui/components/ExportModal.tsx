@@ -91,7 +91,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   annotationsOutput,
   annotationCount,
   taterSprite,
-  sharingEnabled = true,
+  sharingEnabled = false,
   markdown,
   isApiMode = false,
   initialTab,

@@ -87,6 +87,14 @@ describe("generateRemoteShareUrl", () => {
         env: {},
       }),
     ).rejects.toThrow("Upstream paste sharing is disabled");
+    await expect(
+      generateRemoteShareUrl("", "https://share.example.test", {
+        rawHtml: "<h1>Hello</h1>",
+        fetchImpl,
+        env: {},
+      }),
+    ).rejects.toThrow("Upstream paste sharing is disabled");
+
     expect(fetchImpl).toHaveBeenCalledTimes(0);
 
     const optedIn = await generateRemoteShareUrl("# Plan", undefined, {

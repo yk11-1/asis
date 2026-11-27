@@ -9,7 +9,6 @@ interface LandingProps {
 }
 
 export const Landing: React.FC<LandingProps> = ({ onEnter, shareBaseUrl }) => {
-  const demoUrl = shareBaseUrl || "https://share.plannotator.ai";
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Nav */}
@@ -113,9 +112,9 @@ export const Landing: React.FC<LandingProps> = ({ onEnter, shareBaseUrl }) => {
                       />
                     </svg>
                   </button>
-                ) : (
+                ) : shareBaseUrl && (
                   <a
-                    href={demoUrl}
+                    href={shareBaseUrl}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-primary text-primary-foreground font-medium hover:opacity-90 transition-opacity"
                   >
                     Open Demo

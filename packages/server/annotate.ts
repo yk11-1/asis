@@ -70,6 +70,7 @@ import {
   type AnnotateClientLeaseStreamSession,
 } from "@plannotator/shared/annotate-client-lease";
 import { createAnnotateDecisionSettler, isNothingToSendFeedbackBody } from "@plannotator/shared/annotate-decision";
+import { resolveShareConfig } from "@plannotator/shared/config";
 import { agentSwitchConfigToSave, agentToolSaveFailed, cookieHostConfigWrite, saveConfig, detectGitUser, getServerConfig, isAgentTerminalSide, loadConfig, resolveAIEnabled, resolveAnnotateHistory, resolveFeedbackHistory } from "./config";
 import { getAutoUpdateAdvert, getUpdateAdvert, handleUpdateRoute } from "./auto-update";
 import { appendFeedbackRecord, type FeedbackDecision, type FeedbackSurface } from "@plannotator/shared/feedback-archive";
@@ -318,9 +319,6 @@ export async function startAnnotateServer(
     sourceInfo,
     title,
     sourceConverted,
-    sharingEnabled = true,
-    shareBaseUrl,
-    pasteApiUrl,
     gate = false,
     approvalNotesSupported = false,
     clientLeaseTestOverrides,
@@ -333,6 +331,7 @@ export async function startAnnotateServer(
     liveApp,
     onReady,
   } = options;
+  const { sharingEnabled, shareBaseUrl, pasteApiUrl } = resolveShareConfig(loadConfig(), process.env, options);
 
   // Several files reviewed as one (`annotate-bundle`): the explicit, ordered
   // list, and the deepest directory containing them all (labels and the

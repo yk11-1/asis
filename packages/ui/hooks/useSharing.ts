@@ -95,6 +95,19 @@ function looksLikeSharePayload(rawHash: string): boolean {
   return hash.length >= 30 && /^[A-Za-z0-9_-]+$/.test(hash) && /[A-Z]/.test(hash);
 }
 
+function resolvePasteReadUrl(fragmentUrl?: string, configuredUrl?: string): string | undefined {
+  if (!fragmentUrl) return configuredUrl;
+  const url = new URL(fragmentUrl);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
+  const host = url.hostname.replace(/\.$/, '');
+  if (host === 'share.plannotator.ai' || host === 'plannotator-paste.plannotator.workers.dev') {
+    return configuredUrl && new URL(configuredUrl).hostname.replace(/\.$/, '') === host
+      ? configuredUrl
+      : undefined;
+  }
+  return fragmentUrl;
+}
+
 export function useSharing(
   markdown: string,
   annotations: Annotation[],
@@ -113,6 +126,7 @@ export function useSharing(
   contentRevision = 0,
   /** Render kind of the shared document; `asciidoc` travels as `r: 'asciidoc'`. */
   renderAs?: DocumentRenderAs,
+  sharingEnabled = true,
 ): UseSharingResult {
   const [isSharedSession, setIsSharedSession] = useState(false);
   const [isLoadingShared, setIsLoadingShared] = useState(true);
@@ -139,6 +153,7 @@ export function useSharing(
     rawHtml,
     contentRevision,
     renderAs,
+    sharingEnabled,
   ]);
   const latestShareRequestContextRef = useRef(shareRequestContext);
   latestShareRequestContextRef.current = shareRequestContext;
@@ -172,7 +187,7 @@ export function useSharing(
           ? atob(params.get('paste')!.replace(/-/g, '+').replace(/_/g, '/'))
           : undefined;
 
-        const payload = await loadFromPasteId(pasteId, pasteFromFragment ?? pasteApiUrl, encryptionKey);
+        const payload = await loadFromPasteId(pasteId, resolvePasteReadUrl(pasteFromFragment, pasteApiUrl), encryptionKey);
         if (payload) {
           if (payload.h && payload.r === 'html') {
             setRawHtml?.(payload.h);
@@ -278,6 +293,16 @@ export function useSharing(
     loadFromHash().finally(() => setIsLoadingShared(false));
   }, []); // Only run on mount
 
+  const previousPasteApiUrl = useRef(pasteApiUrl);
+  useEffect(() => {
+    if (pasteApiUrl === previousPasteApiUrl.current) return;
+    previousPasteApiUrl.current = pasteApiUrl;
+    if (pasteApiUrl && /^\/p\/[A-Za-z0-9]{6,16}$/.test(window.location.pathname)) {
+      clearShareLoadError();
+      void loadFromHash();
+    }
+  }, [pasteApiUrl, clearShareLoadError, loadFromHash]);
+
   // Listen for hash changes (when user pastes a new share URL)
   useEffect(() => {
     const handleHashChange = () => {
@@ -293,7 +318,9 @@ export function useSharing(
   const refreshShareUrl = useCallback(async () => {
     const requestContext = shareRequestContext;
     try {
-      const url = await generateShareUrl(markdown, annotations, globalAttachments, shareBaseUrl, rawHtml, renderAs);
+      const url = sharingEnabled && shareBaseUrl
+        ? await generateShareUrl(markdown, annotations, globalAttachments, shareBaseUrl, rawHtml, renderAs)
+        : null;
       if (latestShareRequestContextRef.current !== requestContext) return;
       setShareUrl(url ?? '');
       setShareUrlSize(url ? formatUrlSize(url) : '');
@@ -303,7 +330,7 @@ export function useSharing(
       setShareUrl('');
       setShareUrlSize('');
     }
-  }, [markdown, annotations, globalAttachments, shareBaseUrl, rawHtml, renderAs, shareRequestContext]);
+  }, [markdown, annotations, globalAttachments, shareBaseUrl, rawHtml, renderAs, sharingEnabled, shareRequestContext]);
 
   // Auto-refresh share URL when dependencies change
   useEffect(() => {
@@ -355,7 +382,7 @@ export function useSharing(
    * hash-based URL remains usable as a fallback.
    */
   const generateShortUrl = useCallback(async (): Promise<string | null> => {
-    if (!markdown && !rawHtml) return null;
+    if (!sharingEnabled || !pasteApiUrl || !shareBaseUrl || (!markdown && !rawHtml)) return null;
 
     setIsGeneratingShortUrl(true);
     setShortUrlError('');
@@ -402,7 +429,7 @@ export function useSharing(
     } finally {
       if (latestShareRequestContextRef.current === requestContext) setIsGeneratingShortUrl(false);
     }
-  }, [markdown, annotations, globalAttachments, shareBaseUrl, pasteApiUrl, rawHtml, resolveRawHtmlForShare, renderAs, shareRequestContext]);
+  }, [markdown, annotations, globalAttachments, shareBaseUrl, pasteApiUrl, rawHtml, resolveRawHtmlForShare, renderAs, sharingEnabled, shareRequestContext]);
 
   // Import annotations from a teammate's share URL (supports both hash-based and short /p/<id> URLs)
   const importFromShareUrl = useCallback(async (url: string): Promise<ImportResult> => {
@@ -418,7 +445,7 @@ export function useSharing(
         const pasteFromFragment = fragParams.get('paste')
           ? atob(fragParams.get('paste')!.replace(/-/g, '+').replace(/_/g, '/'))
           : undefined;
-        const loaded = await loadFromPasteId(pasteId, pasteFromFragment ?? pasteApiUrl, encryptionKey);
+        const loaded = await loadFromPasteId(pasteId, resolvePasteReadUrl(pasteFromFragment, pasteApiUrl), encryptionKey);
         if (!loaded) {
           return { success: false, count: 0, planTitle: '', error: 'Failed to load from short URL — paste may have expired' };
         }

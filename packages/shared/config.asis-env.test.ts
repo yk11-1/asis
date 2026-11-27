@@ -37,6 +37,7 @@ import {
   resolvePublicUrl,
   resolveReviewProgress,
   resolveSessionTailscale,
+  resolveShareConfig,
   resolveSharingEnabled,
   resolveTodoProviderEnabled,
   resolveUpdateCheck,
@@ -279,5 +280,48 @@ describe("process.env-based helpers ASIS_* > PLANNOTATOR_* precedence", () => {
     expect(resolveInboxDebug({}, { ASIS_INBOX_DEBUG: "1", PLANNOTATOR_INBOX_DEBUG: "0" })).toBe(true);
     expect(isAgentTerminalRemoteEnabled({ ASIS_AGENT_TERMINAL_REMOTE: "1", PLANNOTATOR_AGENT_TERMINAL_REMOTE: "0" })).toBe(true);
     expect(shouldSkipAgentTerminalRuntimeInstall({ ASIS_SKIP_AGENT_TERMINAL_INSTALL: "1", PLANNOTATOR_SKIP_AGENT_TERMINAL_INSTALL: "0" })).toBe(true);
+  });
+});
+
+
+describe("resolveShareConfig", () => {
+  const disabled = { sharingEnabled: false, shareBaseUrl: undefined, pasteApiUrl: undefined };
+  const shareBaseUrl = "https://share.internal.test";
+  const pasteApiUrl = "https://paste.internal.test";
+
+  test("requires a share portal while preserving the default sharing preference", () => {
+    expect(resolveSharingEnabled({}, {})).toBe(true);
+    expect(resolveShareConfig({}, {})).toEqual(disabled);
+    expect(resolveShareConfig({}, { ASIS_PASTE_URL: pasteApiUrl })).toEqual(disabled);
+  });
+
+  test("allows a custom portal with or without a custom paste service", () => {
+    expect(resolveShareConfig({}, { ASIS_SHARE_URL: shareBaseUrl })).toEqual({
+      sharingEnabled: true, shareBaseUrl, pasteApiUrl: undefined,
+    });
+    expect(resolveShareConfig({}, { ASIS_SHARE_URL: shareBaseUrl, ASIS_PASTE_URL: pasteApiUrl })).toEqual({
+      sharingEnabled: true, shareBaseUrl, pasteApiUrl,
+    });
+  });
+
+  test("rejects upstream endpoints under both env prefixes without opt-in", () => {
+    expect(resolveShareConfig({}, { PLANNOTATOR_SHARE_URL: "https://share.plannotator.ai" })).toEqual(disabled);
+    expect(resolveShareConfig({}, {
+      ASIS_SHARE_URL: shareBaseUrl,
+      PLANNOTATOR_PASTE_URL: "https://PLANNOTATOR-PASTE.plannotator.workers.dev./api",
+    })).toEqual({ sharingEnabled: true, shareBaseUrl, pasteApiUrl: undefined });
+  });
+
+  test("opts into explicit upstream defaults and still honors the disabled preference", () => {
+    const env = { ASIS_ALLOW_UPSTREAM_SHARE: "1" };
+    expect(resolveShareConfig({}, env)).toEqual({
+      sharingEnabled: true,
+      shareBaseUrl: "https://share.plannotator.ai",
+      pasteApiUrl: "https://plannotator-paste.plannotator.workers.dev",
+    });
+    expect(resolveShareConfig({ share: "disabled" }, env)).toEqual(disabled);
+    expect(resolveShareConfig({}, { ...env, ASIS_SHARE_URL: shareBaseUrl, ASIS_PASTE_URL: pasteApiUrl })).toEqual({
+      sharingEnabled: true, shareBaseUrl, pasteApiUrl,
+    });
   });
 });

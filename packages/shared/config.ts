@@ -1656,7 +1656,7 @@ export function saveConfig(partial: Partial<PlannotatorConfig>): boolean {
     }
 
     const read = readConfigForSave(getConfigPath());
-    if (!read.ok) {
+    if (read.ok === false) {
       process.stderr.write(
         `[plannotator] Warning: not saving config.json because ${read.reason}; `
         + `the settings in it are kept. Fix or remove ${getConfigPath()} to save settings again.\n`,
@@ -2629,6 +2629,35 @@ export function resolveSharingEnabled(config: PlannotatorConfig, env: NodeJS.Pro
   return true;
 }
 
+export const DEFAULT_SHARE_BASE = "https://share.plannotator.ai";
+export const DEFAULT_PASTE_API = "https://plannotator-paste.plannotator.workers.dev";
+
+/** Resolve usable share endpoints separately from the user's sharing preference. */
+export function resolveShareConfig(
+  config: PlannotatorConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { sharingEnabled?: boolean; shareBaseUrl?: string; pasteApiUrl?: string } = {},
+): { sharingEnabled: boolean; shareBaseUrl: string | undefined; pasteApiUrl: string | undefined } {
+  const disabled = { sharingEnabled: false, shareBaseUrl: undefined, pasteApiUrl: undefined };
+  if (options.sharingEnabled === false || !resolveSharingEnabled(config, env)) return disabled;
+
+  const allowUpstream = env.ASIS_ALLOW_UPSTREAM_SHARE === "1";
+  function resolveEndpoint(value: string | undefined, upstreamDefault: string): string | undefined {
+    const normalized = normalizeGuideShareUrl(value ?? "");
+    if (!normalized) return allowUpstream ? upstreamDefault : undefined;
+    const host = new URL(normalized).hostname.replace(/\.$/, "");
+    if (!allowUpstream && (host === new URL(DEFAULT_SHARE_BASE).hostname || host === new URL(DEFAULT_PASTE_API).hostname)) {
+      return undefined;
+    }
+    return normalized;
+  }
+
+  const shareBaseUrl = resolveEndpoint(options.shareBaseUrl ?? getAsisEnv("SHARE_URL", env), DEFAULT_SHARE_BASE);
+  if (!shareBaseUrl) return disabled;
+  const pasteApiUrl = resolveEndpoint(options.pasteApiUrl ?? getAsisEnv("PASTE_URL", env), DEFAULT_PASTE_API);
+  return { sharingEnabled: true, shareBaseUrl, pasteApiUrl };
+}
+
 /** Where shared Guided Reviews are uploaded by default (guide share hosting contract, §7). */
 export const DEFAULT_GUIDE_SHARE_URL = "https://guides.show";
 
@@ -2835,7 +2864,7 @@ export function saveCookieHost(on: boolean, env: NodeJS.ProcessEnv = process.env
     lockPath = getConfigLockPath();
     locked = acquireConfigLock(lockPath);
     const read = readConfigForSave(getConfigPath());
-    if (!read.ok) {
+    if (read.ok === false) {
       process.stderr.write(`[plannotator] Warning: not saving config.json because ${read.reason}; the settings in it are kept.\n`);
     } else if (otherConfigUrlHost(read.config) !== undefined) {
       outcome = "url_host";

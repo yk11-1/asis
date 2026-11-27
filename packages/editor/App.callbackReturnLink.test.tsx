@@ -52,12 +52,17 @@ class SilentEventSource {
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 let botCalls = 0;
+let botShareUrl: string | undefined;
 
 /** No Plannotator server (a share page); the bot answers `botAnswer`. */
 function shareFetch(botAnswer: () => Response): typeof fetch {
-  return async (input) => {
+  return async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : String(input);
-    if (rawUrl === BOT) { botCalls += 1; return botAnswer(); }
+    if (rawUrl === BOT) {
+      botCalls += 1;
+      botShareUrl = (JSON.parse(String(init?.body)) as { annotated_url: string }).annotated_url;
+      return botAnswer();
+    }
     if (rawUrl.startsWith("https://api.github.com/")) return new Response(null, { status: 404 });
     const url = new URL(rawUrl, "http://localhost");
     if (url.pathname.startsWith("/api/")) return new Response(null, { status: 404 });
@@ -70,18 +75,20 @@ async function settle(): Promise<void> {
 }
 
 function approveButton(): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>('button[title="Approve design and notify bot"]');
+  return document.querySelector<HTMLButtonElement>('button[title="Aprobar y enviar al bot"]');
 }
 
 function feedbackButton(): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>('button[title="Send feedback to bot"]');
+  return Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+    .find((button) => button.textContent?.trim() === "Enviar feedback") ?? null;
 }
 
 async function mountShare(botAnswer: () => Response): Promise<void> {
   const { generateShareUrl } = await import("@plannotator/ui/utils/sharing");
   const url = await generateShareUrl(PLAN, [], undefined, "http://localhost");
-  window.location.hash = `${new URL(url!).hash}?cb=${encodeURIComponent(BOT)}&ct=tok-test`;
+  window.location.href = `${url}?cb=${encodeURIComponent(BOT)}&ct=tok-test`;
   botCalls = 0;
+  botShareUrl = undefined;
   globalThis.fetch = shareFetch(botAnswer);
   // SAFETY: the App only uses EventSource's constructor, handlers, and close.
   globalThis.EventSource = SilentEventSource as unknown as typeof EventSource;
@@ -136,6 +143,7 @@ describeDom("shared plan with a bot callback: the way back", () => {
     await click(approveButton());
 
     expect(doneScreen()?.getAttribute("data-completion-state")).toBe("approved");
+    expect(new URL(botShareUrl!).origin).toBe(window.location.origin);
     const links = doneLinks();
     expect(links.map((a) => a.textContent)).toEqual(["Back to github.com"]);
     expect(links[0].getAttribute("href")).toBe("https://github.com/owner/repo/issues/42");
@@ -151,6 +159,9 @@ describeDom("shared plan with a bot callback: the way back", () => {
 
   test("Send Feedback: the done screen shows the same link", async () => {
     await mountShare(answer({ return_url: "https://dev.azure.com/org/project/_workitems/edit/7" }));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Opciones de aprobación"]')!.click();
+    });
     await click(feedbackButton());
 
     expect(doneScreen()?.getAttribute("data-completion-state")).toBe("denied");
