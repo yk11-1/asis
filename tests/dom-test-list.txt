@@ -405,6 +405,7 @@ packages/review-editor/edit/useEditSession.recovery.test.tsx
 packages/review-editor/edit/discardRestoreRender.test.tsx
 packages/review-editor/edit/selectionActionPopover.test.ts
 packages/review-editor/components/AllFilesCodeView.lifecycle.test.tsx
+packages/review-editor/components/AllFilesCodeView.inlineAnnotation.test.tsx
 packages/review-editor/components/AllFilesCodeView.flushTrailing.test.tsx
 packages/review-editor/components/AllFilesCodeView.hostLineNotes.test.tsx
 packages/review-editor/components/AllFilesCodeView.hostSemantic.test.tsx
@@ -425,6 +426,13 @@ packages/review-editor/components/guide/overviewDiagram.test.tsx
 packages/review-editor/hooks/useMarkdownPreview.test.tsx
 packages/review-editor/components/MarkdownViewMenu.test.tsx
 packages/review-editor/components/DiffViewer.compactTouchSelection.test.tsx
+packages/review-editor/components/DiffViewer.binaryNotice.test.tsx
+packages/review-editor/components/DiffViewer.changeNavigation.test.tsx
+packages/review-editor/components/DiffViewer.fullContentSwap.test.tsx
+packages/review-editor/components/DiffViewer.headerControls.test.tsx
+packages/review-editor/components/DiffViewer.imagePreview.test.tsx
+packages/review-editor/components/DiffViewer.markdownPreview.test.tsx
+packages/review-editor/components/DiffViewer.oversizedStub.test.tsx
 packages/guide-viewer/GuideSectionCard.test.tsx
 packages/guide-viewer/GuideSectionCard.fileKinds.test.tsx
 packages/guide-viewer/GuideView.test.tsx
@@ -482,6 +490,7 @@ packages/ui/hooks/useExternalAnnotations.seam.test.tsx
 packages/ui/hooks/useAIChat.seam.test.tsx
 packages/ui/hooks/useAIChat.supersede.test.tsx
 packages/ui/hooks/useFileBrowser.seam.test.tsx
+packages/ui/hooks/useFileBrowser.test.tsx
 packages/ui/hooks/usePlanDiff.test.tsx
 packages/ui/hooks/useLinkedDoc.test.tsx
 packages/ui/components/DocBadges.test.tsx
@@ -630,6 +639,8 @@ packages/editor/components/CompactPlanStage.test.tsx
 packages/editor/components/FolderAnnotationEmptyState.test.tsx
 packages/editor/components/AppHeader.mobile.test.tsx
 packages/editor/components/AppHeader.documentName.test.tsx
+packages/editor/components/AsisShell.test.tsx
+packages/editor/components/asis-v2/AsisV2Components.test.tsx
 packages/editor/components/CompactAnnotationControls.test.tsx
 packages/editor/components/AnnotateAgentTerminalPanel.displayReset.test.tsx
 packages/inbox/shortcutHints.test.tsx

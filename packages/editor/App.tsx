@@ -42,7 +42,8 @@ import { LINK_WAITS_FOR_DRAFT_TITLE, linkWaitsForDraftDescription, typedCommentD
 import { createPortal } from 'react-dom';
 import { annotateFileFeedback, annotateMessageFeedback, wrapFeedbackForClipboard, type AnnotateFeedbackTemplates } from '@plannotator/shared/feedback-templates';
 import { parseMarkdownToBlocks, exportAnnotations, exportLinkedDocAnnotations, exportEditorAnnotations, exportCodeFileAnnotations, exportMessageAnnotations, formatDraftAnnotationsForAsk, extractFrontmatter, wrapFeedbackForAgent, Frontmatter, type LinkedDocAnnotationEntry, type MessageAnnotationEntry } from '@plannotator/ui/utils/parser';
-import { primeSkillCatalog, primeSkillContentsForExport } from '@plannotator/ui/utils/skillCatalog';
+import { fetchSkillCatalog, onSkillCatalogReload, primeSkillCatalog, primeSkillContentsForExport } from '@plannotator/ui/utils/skillCatalog';
+import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
 import { Viewer, ViewerHandle } from '@plannotator/ui/components/Viewer';
 import type { AnnotationRestoreReport } from '@plannotator/ui/hooks/useAnnotationHighlighter';
 import { HtmlViewer } from '@plannotator/ui/components/html-viewer';
@@ -283,7 +284,7 @@ import {
   usePlanDiffViewAutoExit,
 } from './hooks/usePlanDiffViewAutoExit';
 import { AsisIconSprite } from './components/AsisIconSprite';
-import { AsisWorkspaceSidebar, type AsisWorkspaceCardId } from './components/AsisWorkspaceSidebar';
+import { detectReferencedSkills, type AsisWorkspaceCardId } from './components/AsisWorkspaceSidebar';
 import {
   computeBottomUpTreeLayout,
   parseAsisChronicleTree,
@@ -296,7 +297,34 @@ import {
   type ContextTreeNode,
 } from './components/AsisContextTreeView';
 import { AsisPlanTimeline } from './components/AsisPlanTimeline';
-import { AsisReviewCard } from './components/AsisReviewCard';
+import {
+  derivePlanBranches,
+  detectUnifiedPlannerMode,
+  useAsisPlanner,
+  type PlannerPlanDto,
+  type PlannerRoundDto,
+} from './hooks/useAsisPlanner';
+import {
+  AsisDecisionCapsule,
+  AsisFloatingSidebar,
+  AsisGateNotificationToast,
+  AsisGitPanelView,
+  AsisPlanHeaderBar,
+  AsisSettingsModal,
+  AsisSkillsView,
+  AsisV2Icon,
+  loadAsisV2Settings,
+  saveAsisV2Settings,
+  useAsisDesktopGateNotifications,
+  type AsisV2ApprovalOption,
+  type AsisV2BranchItem,
+  type AsisV2ConflictState,
+  type AsisV2PlanSummary,
+  type AsisV2SettingsState,
+  type AsisV2SettingsTabId,
+  type AsisV2SidebarLegacyItem,
+  type AsisV2ViewId,
+} from './components/asis-v2';
 import { useLiveAnnotateVersion, type LiveAnnotateVersion } from './hooks/useLiveAnnotateVersion';
 import { useHtmlRefresh, type HtmlRefreshedDocument } from './hooks/useHtmlRefresh';
 import { useAnnotationJump } from './hooks/useAnnotationJump';
@@ -543,6 +571,17 @@ const itemId = (item: { id: string }): string => item.id;
 /** Hint shown following the cursor while hovering a sidebar/panel resize handle. */
 const RESIZE_HANDLE_TOOLTIP = 'Click to close · Drag to resize';
 
+/** Maps F1 PlanBranchItem[] into Bloque 2 AsisV2BranchItem[] without data loss. */
+function mapPlannerBranches(plan: PlannerPlanDto, allPlans: PlannerPlanDto[]): AsisV2BranchItem[] {
+  return derivePlanBranches(plan, allPlans).map((item) => ({
+    name: item.name,
+    base: item.isDefault ? null : 'main',
+    ...(item.provider ? { agent: item.provider } : {}),
+    status: item.isActive ? 'activa' : 'hermana',
+    ...(item.worktreePath ? { worktreePath: item.worktreePath } : {}),
+  }));
+}
+
 /** Synchronizes `document.documentElement.dataset.mode` with ThemeProvider's resolvedMode. */
 const AsisThemeModeSync: React.FC = () => {
   const { resolvedMode } = useTheme();
@@ -557,7 +596,8 @@ const App: React.FC = () => {
   // A plain-text paste into our text fields is inserted by the page: Chrome 155-156 on macOS drops
   // dictated (synthetic ⌘V) text otherwise. Remove once Chrome 157 is stable (pasteInsert.ts).
   useEffect(() => installPlainTextPaste(), []);
-  const [markdown, setMarkdown] = useState(DEMO_PLAN_CONTENT);
+  const isUnifiedPlannerRoute = useMemo(() => detectUnifiedPlannerMode(), []);
+  const [markdown, setMarkdown] = useState(() => (isUnifiedPlannerRoute ? '' : DEMO_PLAN_CONTENT));
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const annotationsRef = useRef<Annotation[]>(annotations);
   useEffect(() => {
@@ -654,48 +694,61 @@ const App: React.FC = () => {
   // the chord and the card's `Edit` control share one enter path.
   const handleEditToggleRef = useRef<() => void>(() => {});
   const [isPanelOpen, setIsPanelOpen] = useState(false);
-  const [asisView, setAsisView] = useState<'plan' | 'tree'>('plan');
+  const [asisView, setAsisView] = useState<AsisV2ViewId>('plan');
+  const [asisV2Settings, setAsisV2Settings] = useState<AsisV2SettingsState>(() => loadAsisV2Settings());
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [settingsModalInitialTab, setSettingsModalInitialTab] = useState<AsisV2SettingsTabId>('general');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [commentDraftsByPlanId, setCommentDraftsByPlanId] = useState<Record<string, string>>({});
+  const commentDraftsByPlanIdRef = useRef<Record<string, string>>({});
+  commentDraftsByPlanIdRef.current = commentDraftsByPlanId;
+  const [asisToast, setAsisToast] = useState<{
+    id: number;
+    kind: 'ok' | 'warn' | 'err' | 'info';
+    message: string;
+  } | null>(null);
+  const asisToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isUnifiedSubmitting, setIsUnifiedSubmitting] = useState(false);
+  const [skillCatalog, setSkillCatalog] = useState<SkillCatalogEntry[]>([]);
+  const [skillCatalogLoaded, setSkillCatalogLoaded] = useState(false);
+  const asisMainBoundsRef = useRef<HTMLDivElement>(null);
+  const asisHeaderBarRef = useRef<HTMLDivElement>(null);
   const [workspacePanelOpen, setWorkspacePanelOpen] = useState(false);
   const [workspaceActiveCard, setWorkspaceActiveCard] = useState<AsisWorkspaceCardId>('plan');
-  const [isReviewCardOpen, setIsReviewCardOpen] = useState(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 900,
-  );
-  const isReviewCardOpenRef = useRef(isReviewCardOpen);
-  isReviewCardOpenRef.current = isReviewCardOpen;
-  const [reviewCommentsRequest, setReviewCommentsRequest] = useState<{ seq: number; nodeId?: string } | null>(null);
   const [selectedTreeNodeId, setSelectedTreeNodeId] = useState('');
   const [chronicleTree, setChronicleTree] = useState<AsisChronicleTree | null>(null);
-  const [, setKnownSkillNames] = useState<string[]>([]);
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.documentElement.dataset.review = isReviewCardOpen ? 'open' : 'closed';
-  }, [isReviewCardOpen]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 899px)');
-    const handleNarrowChange = (event: MediaQueryListEvent) => {
-      if (event.matches && workspacePanelOpen && isReviewCardOpen) {
-        setIsReviewCardOpen(false);
+    return () => {
+      if (asisToastTimerRef.current !== null) {
+        clearTimeout(asisToastTimerRef.current);
+        asisToastTimerRef.current = null;
       }
     };
-    mq.addEventListener('change', handleNarrowChange);
-    return () => mq.removeEventListener('change', handleNarrowChange);
-  }, [isReviewCardOpen, workspacePanelOpen]);
+  }, []);
+
+  const showAsisToast = useCallback((kind: 'ok' | 'warn' | 'err' | 'info', message: string) => {
+    if (asisToastTimerRef.current !== null) {
+      clearTimeout(asisToastTimerRef.current);
+    }
+    setAsisToast({ id: Date.now(), kind, message });
+    asisToastTimerRef.current = setTimeout(() => {
+      asisToastTimerRef.current = null;
+      setAsisToast(null);
+    }, 4500);
+  }, []);
+
+  const handleUpdateAsisV2Settings = useCallback((patch: Partial<AsisV2SettingsState>) => {
+    setAsisV2Settings((prev) => {
+      const next = { ...prev, ...patch };
+      saveAsisV2Settings(next);
+      return next;
+    });
+  }, []);
 
   const handleWorkspacePanelOpenChange = useCallback((open: boolean) => {
     setWorkspacePanelOpen(open);
-    if (open && typeof window !== 'undefined' && window.innerWidth < 900) {
-      setIsReviewCardOpen(false);
-    }
-  }, []);
-
-  const handleReviewCardOpenChange = useCallback((open: boolean) => {
-    setIsReviewCardOpen(open);
-    if (open && typeof window !== 'undefined' && window.innerWidth < 900) {
-      setWorkspacePanelOpen(false);
-    }
+    if (open) setIsSidebarCollapsed(false);
   }, []);
   const [rightSidebarTab, setRightSidebarTab] = useState<'annotations' | 'ai'>('annotations');
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
@@ -1628,94 +1681,8 @@ const App: React.FC = () => {
     scrollViewport,
   });
 
-  // Active document's version-diff baseline: the root document's own
-  // previousPlan/versionInfo (set once from /api/plan) when no linked/folder
-  // doc is open, or the active document's own baseline when one is —
-  // captured from its /api/doc response and cached across navigation by
-  // useLinkedDoc. /api/doc only ever populates these for eligible folder
-  // files, so any other linked doc naturally resolves to null/null here,
-  // same as the (now-removed) blanket "linkedDocHook.isActive ? null : ..."
-  // suppression used to force.
-  const activeDiffPreviousPlan = linkedDocHook.isActive ? linkedDocHook.diffPreviousPlan : previousPlan;
-  const activeDiffVersionInfo = linkedDocHook.isActive ? linkedDocHook.diffVersionInfo : versionInfo;
   const activeDocFilepath = linkedDocHook.isActive ? linkedDocHook.filepath : null;
   const activeHtmlPath = linkedDocHook.filepath ?? sourceFilePath ?? null;
-
-  // Per-document version fetchers: only needed while a document with its own
-  // diff baseline is active (folder annotate) — usePlanDiff's bare-endpoint
-  // defaults already cover the root document.
-  const activeDocDiffFetchers = useMemo<PlanDiffFetchers | undefined>(() => {
-    if (!activeDocFilepath) return undefined;
-    const filepath = activeDocFilepath;
-    return {
-      fetchVersion: async (version: number) => {
-        const res = await fetch(`/api/plan/version?v=${version}&path=${encodeURIComponent(filepath)}`);
-        if (!res.ok) throw new Error(`Failed to load version ${version}.`);
-        return (await res.json()) as { plan: string; version: number };
-      },
-      fetchVersions: async () => {
-        const res = await fetch(`/api/plan/versions?path=${encodeURIComponent(filepath)}`);
-        if (!res.ok) throw new Error('Failed to load versions.');
-        return (await res.json()) as { project: string; slug: string; versions: VersionEntry[] };
-      },
-    };
-  }, [activeDocFilepath]);
-
-  // Plan diff computation. On the HTML surface the diff is rendered as the real
-  // page with inline highlights (htmlDiffHtml) instead of the markdown block diff,
-  // so suppress the markdown diff path there (markdown is empty for HTML).
-  // `activeDocFilepath` as the docKey resets the diff-base state whenever the
-  // active document changes, so a newly opened document starts from ITS OWN
-  // baseline instead of inheriting whatever the previous document had.
-  const planDiff = usePlanDiff(
-    markdown,
-    isHtmlSurface ? null : activeDiffPreviousPlan,
-    isHtmlSurface ? null : activeDiffVersionInfo,
-    activeDocDiffFetchers,
-    // A revision loaded in place is a new root identity: the diff base
-    // re-seeds from the revision's own previous version.
-    activeDocFilepath ?? (
-      liveSavedVersion !== null
-        ? `live-version:${liveSavedVersion}`
-        : appliedPlanRevision !== null ? `plan-revision:${appliedPlanRevision}` : null
-    ),
-  );
-  // Exit diff view when the active document switches to one with no diff
-  // baseline (e.g. a history-less folder file) — otherwise the stale active
-  // flag hides the annotation toolstrip until Escape. Gated off HTML surfaces,
-  // whose diff view is driven by htmlDiffHtml (usePlanDiff is fed nulls there,
-  // so hasPreviousVersion is always false). See usePlanDiffViewAutoExit.
-  const exitPlanDiffView = useCallback(() => setIsPlanDiffActive(false), []);
-  usePlanDiffViewAutoExit(
-    isPlanDiffActive && !isHtmlSurface,
-    planDiff.hasPreviousVersion,
-    exitPlanDiffView,
-  );
-  usePlanDiffNavigationAutoExit(
-    sidebar.activeTab === 'toc' || isCompactContentsSurfaceOpen,
-    exitPlanDiffView,
-  );
-  const warnFinishEditingFirst = useCallback((target: 'versions' | 'diff') => {
-    toast('Finish editing first', {
-      description: target === 'versions'
-        ? 'Use "Done editing" before changing the comparison version.'
-        : 'Use "Done editing" before opening the version diff.',
-    });
-  }, []);
-  const handleSelectBaseVersion = useCallback((version: number) => {
-    if (isEditingMarkdown) {
-      warnFinishEditingFirst('versions');
-      return Promise.resolve();
-    }
-    return planDiff.selectBaseVersion(version);
-  }, [isEditingMarkdown, planDiff.selectBaseVersion, warnFinishEditingFirst]);
-  const handleActivatePlanDiff = useCallback(() => {
-    if (isEditingMarkdown) {
-      warnFinishEditingFirst('diff');
-      return;
-    }
-    setIsPlanDiffActive(true);
-  }, [isEditingMarkdown, warnFinishEditingFirst]);
 
   // Keep the early parse-path mirror in sync with the active linked doc so
   // the blocks/frontmatter memos (declared before this hook) parse with the
@@ -2761,6 +2728,224 @@ const App: React.FC = () => {
     htmlRefresh.reloadGeneration,
     renderAs,
     canShareCurrentSession || Boolean(callbackShareBaseUrl),
+  );
+
+  // Unified Planner Engine (active only on /planner, /planner/*, or ?plan= and non-shared sessions).
+  const planner = useAsisPlanner({
+    enabled: isUnifiedPlannerRoute && !isSharedSession && !isLoadingShared,
+  });
+  const selectedDetailMatches = Boolean(
+    planner.selectedPlanDetail && planner.selectedPlanDetail.plan.id === planner.selectedPlanId,
+  );
+  const selectedPlanIdRef = useRef(planner.selectedPlanId);
+  useLayoutEffect(() => {
+    selectedPlanIdRef.current = planner.selectedPlanId;
+  }, [planner.selectedPlanId]);
+
+  // Synchronize markdown/blocks/frontmatter with the active Unified Planner round.
+  const lastUnifiedPlanSyncRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!planner.isUnifiedMode) {
+      lastUnifiedPlanSyncRef.current = null;
+      return;
+    }
+    const detail = planner.selectedPlanDetail;
+    if (!detail) return;
+    const syncKey = `${detail.plan.id}:v${detail.currentRound.version}:${detail.currentRound.contentSha256}`;
+    if (lastUnifiedPlanSyncRef.current === syncKey) return;
+    const prevPlanId = lastUnifiedPlanSyncRef.current?.split(':')[0] ?? null;
+    lastUnifiedPlanSyncRef.current = syncKey;
+
+    const normalized = detail.currentRound.content.replace(/\r\n?/g, '\n');
+    setRenderAs('markdown');
+    setMarkdown(normalized);
+    originalMarkdownRef.current = normalized;
+    if (prevPlanId && prevPlanId !== detail.plan.id) {
+      setAnnotations([]);
+      setSelectedAnnotationId(null);
+      setIsEditingMarkdown(false);
+      setIsPlanDiffActive(false);
+      setEditGeneration((g) => g + 1);
+    }
+  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
+
+  // Unified Planner diff inputs (previousRound vs currentRound + round fetcher).
+  const unifiedDiffPreviousPlan = planner.isUnifiedMode
+    ? (planner.selectedPlanDetail?.previousRound?.content ?? null)
+    : null;
+  const unifiedDiffVersionInfo = useMemo<VersionInfo | null>(() => {
+    if (!planner.isUnifiedMode || !planner.selectedPlanDetail) return null;
+    const { plan, currentRound, rounds } = planner.selectedPlanDetail;
+    const totalVersions = Math.max(rounds.length, currentRound.version, plan.version);
+    return {
+      version: currentRound.version,
+      totalVersions,
+      project: plan.projectName,
+    };
+  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
+  const unifiedDiffDocKey =
+    planner.isUnifiedMode && planner.selectedPlanDetail
+      ? `unified:${planner.selectedPlanDetail.plan.id}:v${planner.selectedPlanDetail.currentRound.version}`
+      : null;
+  const unifiedDiffFetchers = useMemo<PlanDiffFetchers | undefined>(() => {
+    if (!planner.isUnifiedMode || !planner.selectedPlanDetail) return undefined;
+    const detail = planner.selectedPlanDetail;
+    const planId = detail.plan.id;
+    return {
+      fetchVersion: async (version: number) => {
+        const res = await fetch(
+          `/api/planner/plans/${encodeURIComponent(planId)}/rounds/${version}`,
+        );
+        if (!res.ok) throw new Error(`Failed to load round v${version}.`);
+        const payload = (await res.json()) as { round?: PlannerRoundDto; plan?: string };
+        return {
+          plan: payload.round?.content ?? payload.plan ?? '',
+          version: payload.round?.version ?? version,
+        };
+      },
+      fetchVersions: async () => ({
+        project: detail.plan.projectName,
+        slug: detail.plan.id,
+        versions: detail.rounds.map((r) => ({
+          version: r.version,
+          timestamp: r.createdAt,
+        })),
+      }),
+    };
+  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
+
+  // Active document's version-diff baseline (Unified rounds OR linked/root legacy plan).
+  const activeDiffPreviousPlan = planner.isUnifiedMode
+    ? unifiedDiffPreviousPlan
+    : linkedDocHook.isActive
+      ? linkedDocHook.diffPreviousPlan
+      : previousPlan;
+  const activeDiffVersionInfo = planner.isUnifiedMode
+    ? unifiedDiffVersionInfo
+    : linkedDocHook.isActive
+      ? linkedDocHook.diffVersionInfo
+      : versionInfo;
+
+  // Per-document version fetchers for folder annotate (legacy) or unified rounds.
+  const activeDocDiffFetchers = useMemo<PlanDiffFetchers | undefined>(() => {
+    if (planner.isUnifiedMode) return unifiedDiffFetchers;
+    if (!activeDocFilepath) return undefined;
+    const filepath = activeDocFilepath;
+    return {
+      fetchVersion: async (version: number) => {
+        const res = await fetch(`/api/plan/version?v=${version}&path=${encodeURIComponent(filepath)}`);
+        if (!res.ok) throw new Error(`Failed to load version ${version}.`);
+        return (await res.json()) as { plan: string; version: number };
+      },
+      fetchVersions: async () => {
+        const res = await fetch(`/api/plan/versions?path=${encodeURIComponent(filepath)}`);
+        if (!res.ok) throw new Error('Failed to load versions.');
+        return (await res.json()) as { project: string; slug: string; versions: VersionEntry[] };
+      },
+    };
+  }, [activeDocFilepath, planner.isUnifiedMode, unifiedDiffFetchers]);
+
+  const effectivePlanForDiff =
+    planner.isUnifiedMode && planner.selectedPlanDetail && !isEditingMarkdown
+      ? planner.selectedPlanDetail.currentRound.content.replace(/\r\n?/g, '\n')
+      : markdown;
+
+  const planDiff = usePlanDiff(
+    effectivePlanForDiff,
+    isHtmlSurface ? null : activeDiffPreviousPlan,
+    isHtmlSurface ? null : activeDiffVersionInfo,
+    activeDocDiffFetchers,
+    planner.isUnifiedMode
+      ? unifiedDiffDocKey
+      : activeDocFilepath ?? (
+          liveSavedVersion !== null
+            ? `live-version:${liveSavedVersion}`
+            : appliedPlanRevision !== null ? `plan-revision:${appliedPlanRevision}` : null
+        ),
+  );
+  const exitPlanDiffView = useCallback(() => setIsPlanDiffActive(false), []);
+  usePlanDiffViewAutoExit(
+    isPlanDiffActive && !isHtmlSurface,
+    planDiff.hasPreviousVersion,
+    exitPlanDiffView,
+  );
+  usePlanDiffNavigationAutoExit(
+    sidebar.activeTab === 'toc' || isCompactContentsSurfaceOpen,
+    exitPlanDiffView,
+  );
+  const warnFinishEditingFirst = useCallback((target: 'versions' | 'diff') => {
+    toast('Finish editing first', {
+      description: target === 'versions'
+        ? 'Use "Done editing" before changing the comparison version.'
+        : 'Use "Done editing" before opening the version diff.',
+    });
+  }, []);
+  const handleSelectBaseVersion = useCallback((version: number) => {
+    if (isEditingMarkdown) {
+      warnFinishEditingFirst('versions');
+      return Promise.resolve();
+    }
+    return planDiff.selectBaseVersion(version);
+  }, [isEditingMarkdown, planDiff.selectBaseVersion, warnFinishEditingFirst]);
+  const handleActivatePlanDiff = useCallback(() => {
+    if (isEditingMarkdown) {
+      warnFinishEditingFirst('diff');
+      return;
+    }
+    setIsPlanDiffActive(true);
+  }, [isEditingMarkdown, warnFinishEditingFirst]);
+
+  // Load skill catalog for Bloque 2 badges, Skill Chips, and AsisSkillsView (with /api/inbox/skills fallback in Unified Mode).
+  const loadAppSkillCatalog = useCallback(async () => {
+    try {
+      let entries = await fetchSkillCatalog();
+      if (entries.length === 0 && planner.isUnifiedMode) {
+        try {
+          const res = await fetch('/api/inbox/skills');
+          if (res.ok) {
+            const payload = (await res.json()) as { skills?: unknown };
+            if (Array.isArray(payload.skills)) {
+              entries = payload.skills
+                .filter((raw): raw is Record<string, unknown> => Boolean(raw) && typeof raw === 'object' && typeof (raw as Record<string, unknown>).name === 'string')
+                .map((raw) => ({
+                  name: String(raw.name),
+                  root:
+                    raw.root === 'claude' ||
+                    raw.root === 'codex' ||
+                    raw.root === 'universal' ||
+                    raw.root === 'plannotator'
+                      ? raw.root
+                      : 'universal',
+                  ...(typeof raw.description === 'string' && raw.description
+                    ? { description: raw.description }
+                    : {}),
+                  humanOnly: raw.humanOnly === true,
+                  ...(typeof raw.dir === 'string' && raw.dir ? { dir: raw.dir } : {}),
+                }));
+            }
+          }
+        } catch {
+          // Ignore unified skill fallback errors.
+        }
+      }
+      setSkillCatalog(entries);
+      setSkillCatalogLoaded(true);
+    } catch {
+      setSkillCatalogLoaded(true);
+    }
+  }, [planner.isUnifiedMode]);
+
+  useEffect(() => {
+    if (!isApiMode && !planner.isUnifiedMode) return;
+    void loadAppSkillCatalog();
+    return onSkillCatalogReload(() => {
+      void loadAppSkillCatalog();
+    });
+  }, [isApiMode, loadAppSkillCatalog, planner.isUnifiedMode]);
+
+  const referencedSkills = useMemo(
+    () => detectReferencedSkills(skillCatalog, displayedMarkdown, allAnnotations),
+    [allAnnotations, displayedMarkdown, skillCatalog],
   );
 
   useEffect(() => {
@@ -4097,10 +4282,14 @@ const App: React.FC = () => {
   });
 
   // Check if we're in API mode (served from Bun hook server)
-  // Skip if we loaded from a shared URL
+  // Skip if we loaded from a shared URL or running in Unified Planner Mode (/planner or ?plan=)
   useEffect(() => {
     if (isLoadingShared) return; // Wait for share check to complete
     if (isSharedSession) return; // Already loaded from share
+    if (isUnifiedPlannerRoute) {
+      setIsLoading(false);
+      return;
+    }
 
     fetch('/api/plan')
       .then(res => {
@@ -4310,7 +4499,7 @@ const App: React.FC = () => {
         originalMarkdownRef.current = DEMO_PLAN_CONTENT;
       })
       .finally(() => setIsLoading(false));
-  }, [isLoadingShared, isSharedSession]);
+  }, [isLoadingShared, isSharedSession, isUnifiedPlannerRoute]);
 
   // Client-lease: while a local direct structured annotate gate is open, keep
   // exactly one EventSource open so the server can detect this tab going away
@@ -4657,7 +4846,7 @@ const App: React.FC = () => {
   }, [applyEditedDocument, repaintHighlights]);
   const planRevisions = usePlanRevisions({
     initialRevision: initialPlanRevision,
-    active: !submitted && !archive.archiveMode,
+    active: !planner.isUnifiedMode && !submitted && !archive.archiveMode,
     blocker: planRevisionBlocker({
       isEditing: isEditingMarkdown,
       hasDirectEdits,
@@ -5223,9 +5412,6 @@ const App: React.FC = () => {
         saveChrome();
       }
     }
-    if (!isReviewCardOpenRef.current) {
-      handleReviewCardOpenChange(true);
-    }
   };
 
   // Keep selection behavior explicit across mobile/wide-mode transitions.
@@ -5740,13 +5926,14 @@ const App: React.FC = () => {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     };
-    if (asisView !== 'plan') {
-      setAsisView('plan');
+    if (asisView !== 'plan' || isPlanDiffActive) {
+      if (asisView !== 'plan') setAsisView('plan');
+      if (isPlanDiffActive) setIsPlanDiffActive(false);
       requestAnimationFrame(() => requestAnimationFrame(scrollToBlock));
     } else {
       scrollToBlock();
     }
-  }, [asisView, linkedDocHook.cancelScrollRestore, scrollViewport]);
+  }, [asisView, isPlanDiffActive, linkedDocHook.cancelScrollRestore, scrollViewport]);
 
   const aiAnnotationsContext = useMemo(
     () => hasAnyAnnotations ? annotationsOutput : undefined,
@@ -7027,8 +7214,9 @@ const App: React.FC = () => {
   const headerDocumentName = useMemo(() => documentHeaderName(documentTitleInput), [documentTitleInput]);
   const tabTitle = useMemo(() => documentTabTitle(documentTitleInput), [documentTitleInput]);
   useEffect(() => {
+    if (planner.isUnifiedMode) return;
     document.title = tabTitle;
-  }, [tabTitle]);
+  }, [planner.isUnifiedMode, tabTitle]);
 
   // The header's file switcher for a review of several files.
   const bundleSwitcher = useMemo(() => {
@@ -7562,8 +7750,37 @@ const App: React.FC = () => {
     if (isCompactTouchLayout && !isEditingMarkdown) closeCompactNavigator();
   };
 
-  // Load optional repo chronicle `.asis/tree.json` via existing GET /api/doc endpoint
+  // Load optional repo chronicle `.asis/tree.json` via unified /api/planner/plans/:id/doc or legacy /api/doc
   useEffect(() => {
+    if (planner.isUnifiedMode) {
+      const targetPlanId = planner.selectedPlanDetail?.plan.id ?? planner.selectedPlanId;
+      if (!targetPlanId) {
+        setChronicleTree(null);
+        return;
+      }
+      let cancelled = false;
+      const treeUrl = `/api/planner/plans/${encodeURIComponent(targetPlanId)}/doc?path=${encodeURIComponent('.asis/tree.json')}`;
+      fetch(treeUrl)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload) => {
+          if (cancelled) return;
+          const rawTree =
+            payload &&
+            typeof payload === 'object' &&
+            typeof (payload as { content?: unknown }).content === 'string'
+              ? (payload as { content: string }).content
+              : payload;
+          const parsed = parseAsisChronicleTree(rawTree);
+          setChronicleTree(parsed);
+        })
+        .catch(() => {
+          if (!cancelled) setChronicleTree(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (!isApiMode) return;
     if (!projectRoot && asisView !== 'tree') return;
     let cancelled = false;
@@ -7585,7 +7802,7 @@ const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [asisView, isApiMode, projectRoot]);
+  }, [asisView, isApiMode, planner.isUnifiedMode, planner.selectedPlanDetail?.plan.id, planner.selectedPlanId, projectRoot]);
 
   const relatedFilesForTree = useMemo(() => {
     const files: string[] = [];
@@ -7599,29 +7816,79 @@ const App: React.FC = () => {
     return files;
   }, [navigatorFileBrowser.dirs]);
 
+  const activeUnifiedPlan = useMemo(
+    () =>
+      (selectedDetailMatches ? planner.selectedPlanDetail?.plan : null) ??
+      planner.plans.find((p) => p.id === planner.selectedPlanId) ??
+      null,
+    [planner.plans, planner.selectedPlanDetail?.plan, planner.selectedPlanId, selectedDetailMatches],
+  );
+
+  const activePlanTitle = planner.isUnifiedMode
+    ? (activeUnifiedPlan?.title ?? 'Asis Planner')
+    : (headerDocumentName?.name || compactDocumentTitle || planHeading || 'Plan');
+
+  const activeProjectName = planner.isUnifiedMode
+    ? (activeUnifiedPlan?.projectName ?? 'Asis')
+    : (titleRepo?.display || activeDiffVersionInfo?.project || 'Sesión local');
+
+  const activePlanBranches = useMemo<AsisV2BranchItem[]>(() => {
+    if (planner.isUnifiedMode) {
+      if (!activeUnifiedPlan) return [];
+      return mapPlannerBranches(activeUnifiedPlan, planner.plans);
+    }
+    if (!repoInfo?.branch) return [];
+    const isDefault = repoInfo.branch === 'main' || repoInfo.branch === 'master';
+    return [
+      {
+        name: repoInfo.branch,
+        base: isDefault ? null : 'main',
+        ...(origin ? { agent: getAgentName(origin) } : {}),
+        status: 'activa',
+      },
+    ];
+  }, [activeUnifiedPlan, origin, planner.isUnifiedMode, planner.plans, repoInfo?.branch]);
+
+  const effectiveRepoInfo = useMemo(() => {
+    if (planner.isUnifiedMode) {
+      return {
+        display: activeProjectName,
+        ...(activePlanBranches[0]?.name ? { branch: activePlanBranches[0].name } : {}),
+      };
+    }
+    return repoInfo;
+  }, [activePlanBranches, activeProjectName, planner.isUnifiedMode, repoInfo]);
+
+  const effectiveProjectRoot = planner.isUnifiedMode
+    ? (activeUnifiedPlan?.canonicalRoot ?? undefined)
+    : projectRoot;
+
   const fallbackChronicleTree = useMemo(
     () => deriveFallbackChronicleTree({
       markdown: displayedMarkdown,
       blocks,
       isHtmlSurface,
-      documentName: compactDocumentTitle,
+      documentName: planner.isUnifiedMode ? activePlanTitle : compactDocumentTitle,
       sourceFilePath: activeParseDocPath ?? null,
-      repoDisplay: titleRepo?.display ?? null,
-      branch: repoInfo?.branch ?? null,
+      repoDisplay: effectiveRepoInfo?.display ?? titleRepo?.display ?? null,
+      branch: effectiveRepoInfo?.branch ?? null,
       bundleFiles,
       bundleIndex,
       relatedFiles: relatedFilesForTree,
     }),
     [
       activeParseDocPath,
+      activePlanTitle,
       blocks,
       bundleFiles,
       bundleIndex,
       compactDocumentTitle,
       displayedMarkdown,
+      effectiveRepoInfo?.branch,
+      effectiveRepoInfo?.display,
       isHtmlSurface,
+      planner.isUnifiedMode,
       relatedFilesForTree,
-      repoInfo?.branch,
       titleRepo?.display,
     ],
   );
@@ -7670,9 +7937,11 @@ const App: React.FC = () => {
 
   const handleOpenNodeFeedback = useCallback((nodeId: string) => {
     if (nodeId) setSelectedTreeNodeId(nodeId);
-    handleReviewCardOpenChange(true);
-    setReviewCommentsRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, nodeId: nodeId || undefined }));
-  }, [handleReviewCardOpenChange]);
+    const commentBtn = document.querySelector<HTMLButtonElement>('[data-asis-capsule-comment="true"]');
+    if (commentBtn && commentBtn.getAttribute('aria-expanded') !== 'true') {
+      commentBtn.click();
+    }
+  }, []);
 
   const handleAddQuickComment = (text: string, nodeAnchor: ContextTreeNode | null) => {
     if (documentReadOnly) return;
@@ -7718,25 +7987,19 @@ const App: React.FC = () => {
     return ok;
   }, [displayedMarkdown, isHtmlSurface, rawHtml]);
 
-  const handleSkillCatalogLoaded = useCallback((skills: Array<{ name: string }>) => {
-    setKnownSkillNames((prev) => {
-      const next = skills.map((s) => s.name);
-      if (prev.length === next.length && prev.every((v, i) => v === next[i])) return prev;
-      return next;
-    });
+  const handleSkillCatalogUpdate = useCallback((entries: SkillCatalogEntry[]) => {
+    setSkillCatalog(entries);
+    setSkillCatalogLoaded(true);
   }, []);
 
+  // Always-Pinned Timeline: remains mounted across Lectura, Cambios (Diff), and Edición (Edit).
   const showPlanTimeline =
     asisView === 'plan' &&
     !isHtmlSurface &&
-    !isPlanDiffActive &&
-    !isEditingMarkdown &&
     !goalSetupMode &&
     wideModeType === null &&
     !isCompactTouchLayout &&
     tocHeadings(blocks).length >= 2;
-
-  const isReviewDockedLeft = showPlanTimeline && !isNarrowReviewViewport;
 
   // Region cards (#2100) show a crop of their image, loaded the way the
   // document loads it.
@@ -7830,7 +8093,7 @@ const App: React.FC = () => {
     />
   );
 
-  const isLiveFeedbackWait = isApiMode && submitted === 'denied';
+  const isLiveFeedbackWait = isApiMode && !planner.isUnifiedMode && submitted === 'denied';
   const liveWaitBaselineRef = useRef<LiveSessionSignature | null>(null);
   if (!isLiveFeedbackWait) {
     liveWaitBaselineRef.current = {
@@ -7853,14 +8116,14 @@ const App: React.FC = () => {
   }, [getCurrentScrollY]);
 
   useLiveNextSessionReload({
-    enabled: isLiveFeedbackWait,
+    enabled: !planner.isUnifiedMode && isLiveFeedbackWait,
     baseline: isLiveFeedbackWait ? liveWaitBaselineRef.current : null,
     getScrollY: getCurrentScrollY,
   });
 
   const restoredReloadScrollRef = useRef(false);
   useEffect(() => {
-    if (restoredReloadScrollRef.current || !isApiMode) return;
+    if (restoredReloadScrollRef.current || !isApiMode || planner.isUnifiedMode) return;
     const savedY = consumeReloadScrollPosition();
     restoredReloadScrollRef.current = true;
     if (savedY === null || savedY <= 0) return;
@@ -7873,84 +8136,598 @@ const App: React.FC = () => {
         window.scrollTo(0, savedY);
       }
     });
-  }, [isApiMode, usesDocumentScroll]);
+  }, [isApiMode, planner.isUnifiedMode, usesDocumentScroll]);
 
-  const renderAsisReviewCard = (placement: 'lane' | 'docked-left' | 'topbar') => (
-    <AsisReviewCard
-      placement={placement}
-      isOpen={isReviewCardOpen}
-      onClose={() => handleReviewCardOpenChange(false)}
-      onReopen={() => handleReviewCardOpenChange(true)}
-      activeView={asisView}
-      shortScopeTitle={annotateMode ? (headerDocumentName?.name || compactDocumentTitle) : null}
-      versionInfo={activeDiffVersionInfo}
-      isApiMode={isApiMode}
-      isSharedSession={isSharedSession}
-      annotateMode={annotateMode}
-      archiveMode={archive.archiveMode}
-      goalSetupMode={goalSetupMode}
-      documentReadOnly={documentReadOnly}
-      isSubmitting={isSubmitting}
-      isExiting={isExiting}
-      submitted={submitted}
-      onReloadNextRound={handleReloadNextRound}
-      planDecision={annotateMode ? undefined : planDecision}
-      annotateDecision={annotateMode ? annotateDecision : undefined}
-      hasFeedbackToSend={hasFeedbackToSend}
-      onOpenDecisionComposer={(id) => setCompactDecisionComposer(id)}
-      onOpenDecisionConfirm={(id) => setCompactDecisionConfirm(id)}
-      onAnnotateExit={handleHeaderAnnotateExit}
-      onSendWithComment={handleSendWithComment}
-      goalSetupCanSubmit={goalSetupAction.canSubmit}
-      goalSetupIsSubmitting={goalSetupAction.isSubmitting}
-      goalSetupSubmitLabel={goalSetupAction.submitLabel}
-      onGoalSetupSubmit={handleGoalSetupSubmit}
-      onGoalSetupExit={handleGoalSetupExit}
-      onArchiveDone={archive.done}
-      onArchiveCopy={archive.copy}
-      callbackConfig={callbackConfig}
-      callbackShareUrlReady={callbackShareUrlReady}
-      onCallbackApprove={handleCallbackApprove}
-      onCallbackFeedback={handleCallbackFeedback}
-      annotations={allAnnotations}
-      annotationCount={feedbackAnnotationCount}
-      selectedTreeNode={selectedTreeNode}
-      isAnnotationPanelOpen={isRightPanelVisible && rightSidebarTab === 'annotations'}
-      onToggleAnnotationPanel={handleAnnotationPanelToggle}
-      onSelectAnnotation={handleSelectAnnotation}
-      onAddQuickComment={handleAddQuickComment}
-      openCommentsRequest={reviewCommentsRequest}
-      onOpenSkills={() => {
-        setWorkspaceActiveCard('skills');
-        handleWorkspacePanelOpenChange(true);
-      }}
-      canShowDiff={planDiff.hasPreviousVersion || (!liveApp && !!htmlDiffHtml)}
-      isPlanDiffActive={isPlanDiffActive}
-      onTogglePlanDiff={() => setIsPlanDiffActive((prev) => !prev)}
-      inputMethod={effectiveInputMethod}
-      onInputMethodChange={handleInputMethodChange}
-      isHtmlSurface={isHtmlSurface}
-      htmlAnnotateArmed={htmlAnnotateArmed}
-      onToggleHtmlAnnotate={isHtmlSurface && !documentReadOnly ? handleHtmlAnnotateToggle : undefined}
-      canRefreshHtml={htmlRefresh.canRefresh}
-      isRefreshingHtml={htmlRefresh.isRefreshing}
-      onRefreshHtml={() => { void htmlRefresh.refresh(); }}
-      htmlLinkedDocBackTarget={htmlLinkedDocBackTarget}
-      onHtmlLinkedDocBack={htmlLinkedDocBackTarget ? handleLinkedDocBack : undefined}
-      canEditMarkdown={canEditMarkdown}
-      isEditingMarkdown={isEditingMarkdown}
-      onEditToggle={handleEditExitClick}
-      canUseWideMode={canUseWideMode}
-      wideModeType={wideModeType}
-      onToggleViewMode={toggleViewMode}
-      onExitWideMode={exitWideMode}
-      onCopyDocument={handleCopyDocument}
-      onOpenExport={handleOpenExport}
-      agentInstructionsEnabled={isApiMode && !archive.archiveMode && !goalSetupMode}
-      onCopyAgentInstructions={handleHeaderCopyAgentInstructions}
-      onOpenSettings={handleOpenSettings}
-    />
+  // --- Bloque 2 Unified & Legacy View-Model Wiring ---
+  const activeDraftPlanKey = planner.isUnifiedMode
+    ? (planner.selectedPlanId ?? 'unified-none')
+    : 'legacy';
+  const activeCommentDraft = commentDraftsByPlanId[activeDraftPlanKey] ?? '';
+  const handleCommentDraftChange = useCallback(
+    (nextDraft: string) => {
+      setCommentDraftsByPlanId((prev) =>
+        prev[activeDraftPlanKey] === nextDraft
+          ? prev
+          : { ...prev, [activeDraftPlanKey]: nextDraft },
+      );
+    },
+    [activeDraftPlanKey],
   );
+
+  const activeUnifiedConflict = useMemo<AsisV2ConflictState | null>(() => {
+    if (!planner.isUnifiedMode || !selectedDetailMatches) return null;
+    const { conflict409, incomingUpdate, selectedPlanId } = planner;
+    const incomingForSelection = incomingUpdate?.plan.id === selectedPlanId ? incomingUpdate : null;
+    if (conflict409 && conflict409.plan.id === selectedPlanId) {
+      return {
+        expectedVersion: conflict409.expectedVersion,
+        currentVersion: Math.max(conflict409.currentVersion, incomingForSelection?.latestVersion ?? 0),
+        planTitle: conflict409.plan.title,
+      };
+    }
+    if (
+      asisV2Settings.blockBlind409 &&
+      incomingForSelection &&
+      incomingForSelection.viewingVersion < incomingForSelection.latestVersion
+    ) {
+      return {
+        expectedVersion: incomingForSelection.viewingVersion,
+        currentVersion: incomingForSelection.latestVersion,
+        planTitle: incomingForSelection.plan.title,
+      };
+    }
+    return null;
+  }, [
+    asisV2Settings.blockBlind409,
+    planner.conflict409,
+    planner.incomingUpdate,
+    planner.isUnifiedMode,
+    planner.selectedPlanId,
+    selectedDetailMatches,
+  ]);
+
+  const handleOpenNotificationPlan = useCallback(
+    (notificationId: string) => {
+      void planner.openNotificationPlan(notificationId).then(() => {
+        setAsisView('plan');
+      });
+    },
+    [planner],
+  );
+
+  useAsisDesktopGateNotifications({
+    notifications: planner.incomingNotifications,
+    enabled: planner.isUnifiedMode && asisV2Settings.desktopPushNotifications,
+    onOpenPlan: handleOpenNotificationPlan,
+  });
+
+  const [completedAdoption, setCompletedAdoption] = useState<{ planId: string; version: number } | null>(null);
+  const handleAdoptLatestConflict = useCallback(async () => {
+    if (!activeUnifiedConflict || !planner.selectedPlanId) return;
+    const planId = planner.selectedPlanId;
+    const version = activeUnifiedConflict.currentVersion;
+    await planner.adoptLatestAfterConflict();
+    if (selectedPlanIdRef.current === planId) {
+      setCompletedAdoption({ planId, version });
+    }
+  }, [activeUnifiedConflict, planner.adoptLatestAfterConflict, planner.selectedPlanId]);
+
+  useEffect(() => {
+    if (!completedAdoption) return;
+    setCompletedAdoption(null);
+    const detail = planner.selectedPlanDetail;
+    // The hook returns void on both success and failure. Confirm the round from the rendered state.
+    if (
+      !planner.isUnifiedMode ||
+      planner.error ||
+      planner.conflict409?.plan.id === completedAdoption.planId ||
+      planner.selectedPlanId !== completedAdoption.planId ||
+      detail?.plan.id !== completedAdoption.planId ||
+      detail.currentRound.version < completedAdoption.version
+    ) return;
+
+    setAsisView('plan');
+    if (detail.currentRound.version > 1) {
+      setIsPlanDiffActive(true);
+    }
+    showAsisToast('ok', `Versión v${detail.currentRound.version} cargada`);
+  }, [
+    completedAdoption,
+    planner.conflict409,
+    planner.error,
+    planner.isUnifiedMode,
+    planner.selectedPlanDetail,
+    planner.selectedPlanId,
+    showAsisToast,
+  ]);
+
+  const handleUnifiedApprove = useCallback(async () => {
+    if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return;
+    if (!planner.selectedPlanDetail?.plan.activeGateId) {
+      showAsisToast('warn', 'No hay una compuerta activa para aprobar este plan.');
+      return;
+    }
+    setIsUnifiedSubmitting(true);
+    try {
+      const result = await planner.submitDecision({ approved: true });
+      if (result.ok) {
+        showAsisToast('ok', `Plan aprobado (v${result.plan.version})`);
+      } else if (result.conflict409) {
+        showAsisToast('warn', 'Conflicto 409: llegó una versión más nueva mientras revisabas.');
+      } else {
+        showAsisToast('err', result.error || 'No se pudo aprobar el plan.');
+      }
+    } finally {
+      setIsUnifiedSubmitting(false);
+    }
+  }, [activeUnifiedConflict, isUnifiedSubmitting, planner, selectedDetailMatches, showAsisToast]);
+
+  const handleUnifiedSendFeedback = useCallback(
+    async (extraComment?: string): Promise<boolean> => {
+      if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return false;
+      if (!planner.selectedPlanDetail?.plan.activeGateId) {
+        showAsisToast('warn', 'No hay una compuerta activa para enviar feedback.');
+        return false;
+      }
+      const submittedPlanId = planner.selectedPlanDetail.plan.id;
+      const trimmedExtra = (extraComment ?? activeCommentDraft).trim();
+      const exportedNotes =
+        allAnnotations.length > 0
+          ? exportAnnotations(blocks, allAnnotations, globalAttachments)
+          : '';
+      const combinedFeedback = [trimmedExtra, exportedNotes].filter(Boolean).join('\n\n');
+
+      setIsUnifiedSubmitting(true);
+      try {
+        const result = await planner.submitDecision({
+          approved: false,
+          feedback: combinedFeedback || 'Cambios solicitados desde Asis.',
+          annotations: allAnnotations,
+        });
+        if (result.ok) {
+          setCommentDraftsByPlanId((prev) => ({ ...prev, [submittedPlanId]: '' }));
+          if (selectedPlanIdRef.current === submittedPlanId) {
+            setAnnotations([]);
+          }
+          showAsisToast('ok', `Feedback enviado (v${result.plan.version})`);
+        } else if (result.conflict409) {
+          showAsisToast('warn', 'Conflicto 409: carga la última versión antes de decidir.');
+        } else {
+          showAsisToast('err', result.error || 'No se pudo enviar el feedback.');
+        }
+        return result.ok;
+      } finally {
+        setIsUnifiedSubmitting(false);
+      }
+    },
+    [
+      activeCommentDraft,
+      activeUnifiedConflict,
+      allAnnotations,
+      blocks,
+      globalAttachments,
+      isUnifiedSubmitting,
+      planner,
+      selectedDetailMatches,
+      showAsisToast,
+    ],
+  );
+
+  const handleTogglePlanPin = useCallback(
+    (planId: string, nextPinned: boolean) => {
+      void planner.updatePlan(planId, { pinned: nextPinned });
+    },
+    [planner],
+  );
+
+  const handleTogglePlanSettle = useCallback(
+    (planId: string, nextSettled: boolean) => {
+      void planner.updatePlan(planId, { status: nextSettled ? 'settled' : 'active' });
+    },
+    [planner],
+  );
+
+  const handleRenameActivePlan = useCallback(
+    (nextTitle: string) => {
+      const targetId = planner.selectedPlanDetail?.plan.id ?? planner.selectedPlanId;
+      if (!targetId) return;
+      void planner.updatePlan(targetId, { title: nextTitle });
+    },
+    [planner],
+  );
+
+  const useCallbackMode = Boolean(callbackConfig && !isApiMode && isSharedSession);
+  const activeLegacyDecision = annotateMode ? annotateDecision : planDecision;
+
+  const activePlanStatus: 'waiting' | 'active' | 'approved' | 'settled' = planner.isUnifiedMode
+    ? (activeUnifiedPlan?.status ?? 'active')
+    : submitted === 'approved' || submitted === 'done'
+      ? 'approved'
+      : submitted === 'exited' || archive.archiveMode
+        ? 'settled'
+        : 'waiting';
+
+  const activePlanVersion = planner.isUnifiedMode
+    ? Math.max(
+        activeUnifiedPlan?.version ?? 1,
+        planner.conflict409?.currentVersion ?? 0,
+        planner.incomingUpdate?.latestVersion ?? 0,
+      )
+    : (activeDiffVersionInfo?.version ?? 1);
+
+  const activeViewingVersion = planner.isUnifiedMode
+    ? (planner.selectedPlanDetail?.currentRound.version ?? activeUnifiedPlan?.version ?? 1)
+    : (activeDiffVersionInfo?.version ?? 1);
+
+  const activeStatusLabel = planner.isUnifiedMode
+    ? activePlanStatus === 'waiting'
+      ? 'esperando feedback'
+      : activePlanStatus === 'approved'
+        ? 'aprobado'
+        : activePlanStatus === 'settled'
+          ? 'settled'
+          : 'activo'
+    : isLiveFeedbackWait
+      ? 'esperando siguiente ronda'
+      : submitted === 'approved'
+        ? 'aprobado'
+        : submitted === 'denied'
+          ? 'feedback enviado'
+          : submitted === 'done'
+            ? 'listo'
+            : submitted === 'exited'
+              ? 'cerrado'
+              : feedbackAnnotationCount > 0
+                ? `${feedbackAnnotationCount} ${feedbackAnnotationCount === 1 ? 'nota' : 'notas'}`
+                : 'pendiente';
+
+  const sidebarPlans = useMemo<AsisV2PlanSummary[]>(() => {
+    const activeSkillNames = referencedSkills.map((s) => s.name);
+    if (planner.isUnifiedMode) {
+      return planner.plans.map((plan) => {
+        const isSelected = plan.id === planner.selectedPlanId;
+        const viewing =
+          isSelected && planner.selectedPlanDetail?.plan.id === plan.id
+            ? planner.selectedPlanDetail.currentRound.version
+            : plan.version;
+        const latestVersion = Math.max(
+          plan.version,
+          planner.conflict409?.plan.id === plan.id ? planner.conflict409.currentVersion : 0,
+          planner.incomingUpdate?.plan.id === plan.id ? planner.incomingUpdate.latestVersion : 0,
+        );
+        const hasConflict =
+          planner.conflict409?.plan.id === plan.id ||
+          (asisV2Settings.blockBlind409 &&
+            planner.incomingUpdate?.plan.id === plan.id &&
+            planner.incomingUpdate.viewingVersion < planner.incomingUpdate.latestVersion);
+        return {
+          id: plan.id,
+          title: plan.title,
+          projectId: plan.projectId,
+          projectName: plan.projectName,
+          version: latestVersion,
+          viewingVersion: viewing,
+          status: plan.status,
+          pinned: plan.pinned,
+          hasConflict,
+          branches: mapPlannerBranches(plan, planner.plans),
+          agentLabel: plan.agentMeta?.provider,
+          ...(isSelected && activeSkillNames.length > 0 ? { skillNames: activeSkillNames } : {}),
+          updatedAt: plan.updatedAt,
+        };
+      });
+    }
+
+    const legacyActive: AsisV2PlanSummary = {
+      id: 'legacy-active-plan',
+      title: activePlanTitle,
+      projectId: 'legacy-project',
+      projectName: activeProjectName,
+      version: activePlanVersion,
+      viewingVersion: activeViewingVersion,
+      status: activePlanStatus === 'settled' && archive.archiveMode ? 'active' : activePlanStatus,
+      branches: activePlanBranches,
+      ...(origin ? { agentLabel: getAgentName(origin) } : {}),
+      ...(activeSkillNames.length > 0 ? { skillNames: activeSkillNames } : {}),
+    };
+
+    const settledArchives: AsisV2PlanSummary[] = archive.plans.map((item) => ({
+      id: `archive:${item.filename}`,
+      title: item.title,
+      projectId: 'legacy-archive',
+      projectName: titleRepo?.display || 'Archivo',
+      version: 1,
+      status: 'settled',
+      branches: [],
+    }));
+
+    return [legacyActive, ...settledArchives];
+  }, [
+    activePlanBranches,
+    activePlanStatus,
+    activePlanTitle,
+    activePlanVersion,
+    activeProjectName,
+    activeViewingVersion,
+    archive.archiveMode,
+    archive.plans,
+    asisV2Settings.blockBlind409,
+    origin,
+    planner.conflict409,
+    planner.incomingUpdate,
+    planner.isUnifiedMode,
+    planner.plans,
+    planner.selectedPlanDetail,
+    planner.selectedPlanId,
+    referencedSkills,
+    titleRepo?.display,
+  ]);
+
+  const activeSidebarPlanId = planner.isUnifiedMode
+    ? planner.selectedPlanId
+    : archive.archiveMode && archive.selectedFile
+      ? `archive:${archive.selectedFile}`
+      : 'legacy-active-plan';
+
+  const handleSelectSidebarPlan = useCallback(
+    (planId: string) => {
+      if (planner.isUnifiedMode) {
+        void planner.selectPlan(planId);
+        return;
+      }
+      if (planId.startsWith('archive:')) {
+        const filename = planId.slice('archive:'.length);
+        handleNavigatorArchiveSelect(filename);
+        setAsisView('plan');
+        return;
+      }
+      setAsisView('plan');
+    },
+    [handleNavigatorArchiveSelect, planner],
+  );
+
+  const legacySidebarItems = useMemo<AsisV2SidebarLegacyItem[] | undefined>(() => {
+    if (planner.isUnifiedMode) return undefined;
+    if (bundleFiles && bundleFiles.length > 0) {
+      return bundleFiles.map((file, idx) => ({
+        id: `bundle:${file.path}`,
+        label: annotateBundleBaseName(file.path),
+        subtitle: file.path,
+        isSelected: idx === bundleIndex,
+        onSelect: () => {
+          openBundleFileAt(idx);
+          setAsisView('plan');
+        },
+      }));
+    }
+    if (annotateSource === 'message' && recentMessages.length > 1) {
+      return recentMessages.map((msg, idx) => ({
+        id: `msg:${msg.messageId}`,
+        label: `Mensaje ${idx + 1}`,
+        subtitle: msg.text.slice(0, 40),
+        isSelected: msg.messageId === selectedMessageId,
+        onSelect: () => {
+          handleNavigatorMessageSelect(msg.messageId);
+          setAsisView('plan');
+        },
+      }));
+    }
+    return undefined;
+  }, [
+    annotateSource,
+    bundleFiles,
+    bundleIndex,
+    handleNavigatorMessageSelect,
+    openBundleFileAt,
+    planner.isUnifiedMode,
+    recentMessages,
+    selectedMessageId,
+  ]);
+
+  const legacySidebarSectionLabel = bundleFiles && bundleFiles.length > 0
+    ? 'Archivos del bundle'
+    : annotateSource === 'message' && recentMessages.length > 1
+      ? 'Mensajes recientes'
+      : 'Sesión local';
+
+  const handleLegacyApprove = useCallback(() => {
+    if (isSubmitting || isExiting || goalSetupAction.isSubmitting) return;
+    if (goalSetupMode) {
+      if (goalSetupAction.canSubmit) handleGoalSetupSubmit();
+      return;
+    }
+    if (archive.archiveMode) {
+      archive.done();
+      return;
+    }
+    if (useCallbackMode) {
+      if (callbackShareUrlReady) handleCallbackApprove();
+      return;
+    }
+    if (activeLegacyDecision && !activeLegacyDecision.spec.primary.muted) {
+      activeLegacyDecision.handlers.primary();
+    }
+  }, [
+    activeLegacyDecision,
+    archive,
+    callbackShareUrlReady,
+    goalSetupAction.canSubmit,
+    goalSetupAction.isSubmitting,
+    goalSetupMode,
+    handleCallbackApprove,
+    handleGoalSetupSubmit,
+    isExiting,
+    isSubmitting,
+    useCallbackMode,
+  ]);
+
+  const handleLegacyFeedback = useCallback(() => {
+    if (isSubmitting || isExiting || goalSetupAction.isSubmitting) return;
+    if (useCallbackMode) {
+      if (callbackShareUrlReady) handleCallbackFeedback();
+      return;
+    }
+    if (activeCommentDraft.trim()) {
+      const text = activeCommentDraft;
+      setCommentDraftsByPlanId((prev) => ({ ...prev, [activeDraftPlanKey]: '' }));
+      handleSendWithComment(text, asisView === 'tree' ? selectedTreeNode : null);
+      return;
+    }
+    if (hasFeedbackToSend || feedbackAnnotationCount > 0) {
+      submitPrimaryDecision();
+      return;
+    }
+    const composerItem = activeLegacyDecision?.spec.items.find(
+      (item) => (item.id === 'request-changes' || item.id === 'note-with-feedback') && item.composer,
+    );
+    if (composerItem) {
+      setCompactDecisionComposer(composerItem.id);
+      return;
+    }
+    submitPrimaryDecision();
+  }, [
+    activeCommentDraft,
+    activeDraftPlanKey,
+    activeLegacyDecision,
+    asisView,
+    callbackShareUrlReady,
+    feedbackAnnotationCount,
+    goalSetupAction.isSubmitting,
+    handleCallbackFeedback,
+    handleSendWithComment,
+    hasFeedbackToSend,
+    isExiting,
+    isSubmitting,
+    selectedTreeNode,
+    submitPrimaryDecision,
+    useCallbackMode,
+  ]);
+
+  const capsuleApproveLabel = planner.isUnifiedMode
+    ? activePlanStatus === 'approved'
+      ? 'Aprobado'
+      : `Approve v${activeViewingVersion}`
+    : goalSetupMode
+      ? goalSetupAction.submitLabel || 'Enviar'
+      : archive.archiveMode
+        ? 'Listo'
+        : useCallbackMode
+          ? 'Aprobar'
+          : activeLegacyDecision?.spec.primary.label || 'Aprobar';
+
+  const capsuleApproveTitle = planner.isUnifiedMode
+    ? planner.selectedPlanDetail?.plan.activeGateId
+      ? 'Aprobar esta versión del plan'
+      : 'Sin compuerta activa'
+    : goalSetupMode
+      ? 'Enviar respuestas'
+      : archive.archiveMode
+        ? 'Cerrar archivo'
+        : useCallbackMode
+          ? 'Aprobar y enviar al bot'
+          : activeLegacyDecision?.spec.primary.title || 'Aprobar';
+
+  const capsuleApproveDisabled = planner.isUnifiedMode
+    ? !selectedDetailMatches || !planner.selectedPlanDetail?.plan.activeGateId || isUnifiedSubmitting ||
+      Boolean(activeUnifiedConflict)
+    : isSubmitting ||
+      isExiting ||
+      goalSetupAction.isSubmitting ||
+      isLiveFeedbackWait ||
+      (goalSetupMode && !goalSetupAction.canSubmit) ||
+      (useCallbackMode && !callbackShareUrlReady) ||
+      Boolean(
+        !goalSetupMode &&
+          !archive.archiveMode &&
+          !useCallbackMode &&
+          activeLegacyDecision?.spec.primary.muted,
+      );
+
+  const capsuleFeedbackDisabled = planner.isUnifiedMode
+    ? !selectedDetailMatches || !planner.selectedPlanDetail?.plan.activeGateId || isUnifiedSubmitting ||
+      Boolean(activeUnifiedConflict)
+    : isSubmitting ||
+      isExiting ||
+      goalSetupAction.isSubmitting ||
+      isLiveFeedbackWait ||
+      archive.archiveMode ||
+      goalSetupMode ||
+      (useCallbackMode && !callbackShareUrlReady);
+
+  const capsuleApprovalOptions = useMemo<AsisV2ApprovalOption[] | undefined>(() => {
+    if (planner.isUnifiedMode) return undefined;
+    if (useCallbackMode) {
+      return [
+        {
+          id: 'callback-feedback',
+          label: 'Enviar feedback',
+          disabled: !callbackShareUrlReady || isSubmitting,
+          onSelect: handleCallbackFeedback,
+        },
+      ];
+    }
+    if (goalSetupMode || archive.archiveMode || !activeLegacyDecision) {
+      return undefined;
+    }
+    const items: AsisV2ApprovalOption[] = activeLegacyDecision.spec.items.map((item) => ({
+      id: item.id,
+      label: item.label,
+      description: item.subtitle,
+      disabled: Boolean(item.muted) || isSubmitting || isExiting,
+      onSelect: () => {
+        if (item.composer) {
+          setCompactDecisionComposer(item.id);
+          return;
+        }
+        if (item.confirm) {
+          setCompactDecisionConfirm(item.id);
+          return;
+        }
+        activeLegacyDecision.handlers[item.id]();
+      },
+    }));
+    if (annotateMode) {
+      items.push({
+        id: 'annotate-exit',
+        label: 'Cerrar sesión',
+        description: annotateCloseTitle,
+        disabled: isSubmitting || isExiting,
+        onSelect: handleHeaderAnnotateExit,
+      });
+    }
+    items.push({
+      id: 'copy-document',
+      label: 'Copiar documento',
+      onSelect: () => {
+        void handleCopyDocument();
+      },
+    });
+    return items.length > 0 ? items : undefined;
+  }, [
+    activeLegacyDecision,
+    annotateCloseTitle,
+    annotateMode,
+    archive.archiveMode,
+    callbackShareUrlReady,
+    goalSetupMode,
+    handleCallbackFeedback,
+    handleCopyDocument,
+    handleHeaderAnnotateExit,
+    isExiting,
+    isSubmitting,
+    planner.isUnifiedMode,
+    useCallbackMode,
+  ]);
+
+  const plannerPortLabel = useMemo(() => {
+    if (typeof window === 'undefined' || !window.location.port) return undefined;
+    return `:${window.location.port}`;
+  }, []);
+
+  const effectiveViewerContentKey =
+    planner.isUnifiedMode && planner.selectedPlanDetail
+      ? `unified:${planner.selectedPlanDetail.plan.id}:v${planner.selectedPlanDetail.currentRound.version}:${editGeneration}`
+      : viewerContentKey;
 
   const showCompactPlanCompletion =
     isCompactTouchLayout &&
@@ -7972,7 +8749,7 @@ const App: React.FC = () => {
   // The plan diff's card fills the same way, so toggling Diff does not make the
   // paper jump from full height to half.
   const gridDiffPaperFillsView = gridEnabled && !isHtmlSurface;
-  if (isLoading && !isSharedSession) {
+  if (isLoading && !isSharedSession && !isUnifiedPlannerRoute) {
     return (
       <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro" manageFavicon>
         <AsisThemeModeSync />
@@ -7990,13 +8767,13 @@ const App: React.FC = () => {
         data-print-region="root"
         data-pn-browser-canvas={browserCanvas}
         data-pn-compact-touch-layout={usesDocumentScroll ? 'true' : undefined}
-        data-pn-document-scroll={usesDocumentScroll && asisView !== 'tree' ? 'true' : undefined}
-        className={`pn-app-viewport flex flex-col ${usesDocumentScroll && asisView !== 'tree' ? 'overflow-visible' : 'overflow-hidden'} ${browserCanvas === 'card' ? 'bg-card' : 'bg-background'}`}
+        data-pn-document-scroll={usesDocumentScroll && asisView === 'plan' ? 'true' : undefined}
+        className={`pn-app-viewport flex flex-col ${usesDocumentScroll && asisView === 'plan' ? 'overflow-visible' : 'overflow-hidden'} ${browserCanvas === 'card' ? 'bg-card' : 'bg-background'}`}
       >
         <AsisIconSprite />
         <RefHoverCards rootRef={refCardRootRef} onlyWithData />
 
-        {/* Controlled Settings dialog opened from AsisReviewCard → Opciones → Ajustes */}
+        {/* Controlled legacy Settings dialog reachable via AsisSettingsModal -> Abrir configuración avanzada */}
         <div className="hidden">
           <Settings
             taterMode={taterMode}
@@ -8124,503 +8901,677 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Main Asis Shell: Rail (56px) + Center Canvas + Compact Floating Review Card (or docked above Timeline) */}
+        {/* Bloque 2 Unified Shell: Floating Rounded Sidebar + 3-Zone Header + Center-Top Draggable Capsule + 4 Native Views */}
         <div
           data-print-region="content"
-          className={`asis-shell${!isReviewCardOpen ? ' is-review-closed' : ''}${isReviewDockedLeft ? ' is-review-docked' : ''}${asisView === 'tree' ? ' is-review-topbar' : ''}${wideModeType !== null ? ' is-wide-mode' : ''}${asisView === 'tree' ? ' is-tree-view' : ''} ${isResizing ? 'select-none' : ''}`}
+          data-asis-shell-version="v2"
+          data-asis-unified-mode={String(planner.isUnifiedMode)}
+          className={`asis-v2-stage${wideModeType !== null ? ' is-wide-mode' : ''} ${isResizing ? 'select-none' : ''}`}
         >
           {/* Tater sprites — inside content wrapper so z-0 stacking context applies */}
           {taterMode && <TaterSpriteRunning />}
 
-          {/* Column 1: Persistent 56px Rail + Collapsible 248px Workspace Panel */}
+          {/* Left Floating Rounded Sidebar */}
           {wideModeType === null && (
-            <AsisWorkspaceSidebar
+            <AsisFloatingSidebar
               activeView={asisView}
-              onSwitchView={setAsisView}
-              panelOpen={workspacePanelOpen}
-              onPanelOpenChange={handleWorkspacePanelOpenChange}
-              activeCard={workspaceActiveCard}
-              onActiveCardChange={setWorkspaceActiveCard}
-              isReviewOpen={isReviewCardOpen}
-              onReopenReview={() => handleReviewCardOpenChange(true)}
-              repoDisplay={titleRepo?.display ?? null}
-              documentName={headerDocumentName?.name ?? compactDocumentTitle}
-              bundleFiles={bundleFiles}
-              bundleIndex={bundleIndex}
-              onSelectBundleFile={openBundleFileAt}
-              treeNodeCount={activeContextTreeAnchors.length}
-              blocks={blocks}
-              annotations={annotations}
-              activeSection={activeSection}
-              onTocNavigate={handleTocNavigate}
-              isHtmlSurface={isHtmlSurface}
-              versionInfo={activeDiffVersionInfo}
-              versions={planDiff.versions}
-              selectedBaseVersion={planDiff.diffBaseVersion}
-              onSelectBaseVersion={handleSelectBaseVersion}
-              isPlanDiffActive={isPlanDiffActive}
-              hasPreviousVersion={planDiff.hasPreviousVersion}
-              onActivatePlanDiff={handleNavigatorDiffActivate}
-              isLoadingVersions={planDiff.isLoadingVersions}
-              isSelectingVersion={planDiff.isSelectingVersion}
-              fetchingVersion={planDiff.fetchingVersion}
-              onFetchVersions={planDiff.fetchVersions}
-              displayedMarkdown={displayedMarkdown}
-              allAnnotations={allAnnotations}
-              onSkillCatalogLoaded={handleSkillCatalogLoaded}
-              linkedDocFilepath={linkedDocHook.filepath}
-              onLinkedDocBack={linkedDocHook.isActive && bundleIndex < 0 ? handleLinkedDocBack : undefined}
-              backLabel={backLabel}
-              showFilesTab={showFilesTab && !archive.archiveMode}
-              fileBrowser={navigatorFileBrowser}
-              onFilesSelectFile={handleNavigatorFileSelect}
-              onFilesFetchAll={() => fileBrowser.fetchAll(fileBrowserDirs)}
-              onFilesRetryVaultDir={(vaultPath) => fileBrowser.addVaultDir(vaultPath)}
-              fileAnnotationCounts={fileAnnotationCounts}
-              highlightedFiles={highlightedFiles}
-              fileEditStatuses={editableDocuments.fileEditStatuses}
-              showArchiveTab={isApiMode && !annotateMode && !goalSetupMode}
-              archiveMode={archive.archiveMode}
-              archivePlans={archive.plans}
-              selectedArchiveFile={archive.selectedFile}
-              onArchiveSelect={handleNavigatorArchiveSelect}
-              onFetchArchive={archive.fetchPlans}
-              isLoadingArchive={archive.isLoading}
-              showMessagesTab={annotateSource === 'message' && recentMessages.length > 1}
-              messages={recentMessages}
-              selectedMessageId={selectedMessageId}
-              onSelectMessage={handleNavigatorMessageSelect}
-              messageAnnotationCounts={activeMessageAnnotationCounts}
+              onSelectView={setAsisView}
+              plans={sidebarPlans}
+              activePlanId={activeSidebarPlanId}
+              onSelectPlan={handleSelectSidebarPlan}
+              onOpenSettings={() => {
+                setSettingsModalInitialTab('general');
+                setIsSettingsModalOpen(true);
+              }}
+              activeSkillCount={referencedSkills.length}
+              branchCount={activePlanBranches.length}
+              isUnifiedMode={planner.isUnifiedMode}
+              isConnectedSse={planner.isConnectedSse}
+              portLabel={plannerPortLabel}
+              collapsed={isSidebarCollapsed}
+              onCollapsedChange={setIsSidebarCollapsed}
+              onTogglePin={planner.isUnifiedMode ? handleTogglePlanPin : undefined}
+              onToggleSettle={planner.isUnifiedMode ? handleTogglePlanSettle : undefined}
+              onOpenLegacyOptions={!planner.isUnifiedMode ? handleOpenSettings : undefined}
+              legacyItems={legacySidebarItems}
+              legacySectionLabel={legacySidebarSectionLabel}
             />
           )}
 
-          {/* Column 2: Center Stage (Context Tree OR Plan/HTML Document Area + optional full AnnotationPanel) */}
-          <div className={`asis-center-stage${usesDocumentScroll && asisView !== 'tree' ? ' is-doc-scroll' : ''}${asisView === 'tree' ? ' is-tree-view' : ''}`}>
-          {asisView === 'tree' ? (
-            <AsisContextTreeView
-              repoDisplay={titleRepo?.display || headerDocumentName?.name || compactDocumentTitle || 'asis'}
-              repoInfo={repoInfo}
-              projectRoot={projectRoot}
-              chronicleTree={chronicleTree}
-              fallbackTree={fallbackChronicleTree}
-              selectedNodeId={selectedTreeNodeId}
-              noteCountsByNodeId={treeNoteCountsByNodeId}
-              reviewSlot={renderAsisReviewCard('topbar')}
-              onSelectNode={setSelectedTreeNodeId}
-              onOpenNodeInPlan={handleOpenNodeInPlan}
-              onOpenNodeFeedback={handleOpenNodeFeedback}
-            />
-          ) : (
-          /* Document Area */
-          <OverlayScrollArea
-            element="main"
-            className={resolveDocumentAreaClassName({
-              isHtmlSurface,
-              gridEnabled,
-              hasCollapsedSidebarTabs: false,
-            })}
-            data-print-region="document"
-            overflowX={usesDocumentScroll ? 'visible' : 'hidden'}
-            overflowY={usesDocumentScroll ? 'visible' : 'auto'}
-            onViewportReady={handleDocumentViewportReady}
-          >
-            <ConfirmDialog
-              isOpen={!!draftBanner}
-              onClose={handleDismissDraft}
-              onConfirm={handleRestoreDraft}
-              title="Draft Recovered"
-              message={draftBanner ? draftBannerMessage(draftBanner) : ''}
-              confirmText="Restore"
-              cancelText="Dismiss"
-              showCancel
-            />
-            <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanTimeline ? 'asis-plan-area-with-timeline min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
-              {isLiveFeedbackWait && (
-                <div
-                  className="asis-live-wait-banner"
-                  data-asis-live-wait="true"
-                  data-print-hide=""
-                  role="status"
-                  aria-live="polite"
-                >
-                  <span className="asis-live-wait-dot" aria-hidden="true" />
-                  <span className="asis-live-wait-text">
-                    Feedback enviado · esperando la siguiente ronda…
-                  </span>
-                  <button
-                    type="button"
-                    className="asis-live-wait-btn"
-                    onClick={handleReloadNextRound}
-                  >
-                    Recargar ahora
-                  </button>
-                </div>
-              )}
-              {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
-              {goalSetupBundle && (
-                <div className="w-full flex justify-center">
-                  <GoalSetupSurface
-                    ref={goalSetupSurfaceRef}
-                    bundle={goalSetupBundle}
-                    maxWidth={planMaxWidth}
-                    onActionStateChange={setGoalSetupAction}
-                    onSubmitted={() => setSubmitted('approved')}
-                  />
-                </div>
-              )}
-
-              {planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
-                <div className={`w-full flex justify-center${gridDiffPaperFillsView ? ' flex-1 print:flex-none' : ''}`} data-grid-paper-column={gridDiffPaperFillsView ? '' : undefined} style={{ display: isPlanDiffActive ? undefined : 'none' }}>
-                  <PlanDiffViewer
-                    diffBlocks={planDiff.diffBlocks}
-                    diffStats={planDiff.diffStats}
-                    diffMode={planDiffMode}
-                    onDiffModeChange={setPlanDiffMode}
-                    onPlanDiffToggle={() => setIsPlanDiffActive(false)}
-                    repoInfo={repoInfo}
-                    baseVersionLabel={planDiff.diffBaseVersion != null ? `v${planDiff.diffBaseVersion}` : undefined}
-                    baseVersion={planDiff.diffBaseVersion ?? undefined}
-                    maxWidth={planMaxWidth}
-                    annotations={diffAnnotations}
-                    onAddAnnotation={handleAddAnnotation}
-                    onSelectAnnotation={handleSelectAnnotation}
-                    selectedAnnotationId={selectedAnnotationId}
-                    mode={effectiveEditorMode}
-                    fillHeight={gridDiffPaperFillsView}
-                    codeDocument={planDiffCodeDocument}
-                  />
-                </div>
-              )}
-              {/* Folder annotation empty state — shown before user picks a file */}
-              {annotateSource === 'folder' && !markdown && !linkedDocHook.isActive && !goalSetupMode && (
-                <FolderAnnotationEmptyState
-                  compactTouchLayout={isCompactTouchLayout}
-                  onChooseFile={() => openSidebarTab('files')}
-                />
-              )}
-              {/* Normal Plan View — always mounted, hidden during diff mode */}
-              <div className={`w-full relative ${isHtmlSurface ? 'flex-1 flex flex-col' : `${isCompactTouchLayout && isEditingMarkdown ? 'flex flex-col items-center' : 'flex justify-center'}${isEditingMarkdown ? ' flex-1 min-h-0' : ''}${gridPaperFillsView ? ' flex-1 print:flex-none' : ''}`}`} data-grid-paper-column={gridPaperFillsView ? '' : undefined} style={{ display: goalSetupMode || (isPlanDiffActive && planDiff.diffBlocks) || (annotateSource === 'folder' && !markdown && !linkedDocHook.isActive) ? 'none' : undefined }}>
-                {!isCompactTouchLayout && isEditingMarkdown && canEditMarkdown && !isPlanDiffActive && !archive.archiveMode && !isHtmlSurface && (
-                  <div
-                    data-print-hide
-                    className="absolute -top-5 left-0 right-0 mx-auto w-full flex justify-end pointer-events-none"
-                    style={annotateReaderMaxWidth === null ? undefined : { maxWidth: annotateReaderMaxWidth ?? 832 }}
-                  >
-                    <div className={`pointer-events-auto flex items-center gap-1.5 text-[11px] tracking-wide ${taterMode ? 'mr-[60px]' : 'mr-[4px]'}`}>
-                      {activeSourceSave && (
-                        <>
-                          <Tooltip
-                            side="top"
-                            align="end"
-                            content={`Save changes to ${activeSourceSave.basename}`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => { void handleSaveEditedSourceFile(); }}
-                              disabled={activeSaveStatus === 'saving'}
-                              className={`flex items-center gap-1 cursor-pointer rounded-sm transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:opacity-80 disabled:cursor-not-allowed disabled:opacity-50 ${
-                                saveFailed
-                                  ? 'text-destructive'
-                                  : emphasizeSave
-                                    ? 'text-primary'
-                                    : 'text-muted-foreground/50 hover:text-muted-foreground'
-                              }`}
-                            >
-                              <span className="grid justify-items-start">
-                                <span aria-hidden className="invisible col-start-1 row-start-1">Saving</span>
-                                <span className="col-start-1 row-start-1">
-                                  {activeSaveStatus === 'saving'
-                                    ? 'Saving'
-                                    : hasUnsavedDiskChanges
-                                      ? 'Save'
-                                      : 'Saved'}
-                                </span>
-                              </span>
-                              <span
-                                aria-hidden
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150 ${
-                                  saveFailed ? 'bg-destructive' : emphasizeSave ? 'bg-primary' : 'bg-transparent'
-                                }`}
-                              />
-                            </button>
-                          </Tooltip>
-                          <span aria-hidden className="text-muted-foreground/30 select-none">|</span>
-                        </>
-                      )}
-                      <Tooltip
-                        side="top"
-                        align="end"
-                        content={
-                          cancelMode
-                            ? 'Discard your edits and stop editing'
-                            : 'Commit your edits and return to annotating'
+          {/* Main Workspace Column */}
+          <div ref={asisMainBoundsRef} className="asis-v2-main">
+            {/* 3-Zone Plan Header + Draggable Decision Capsule */}
+            <AsisPlanHeaderBar
+              headerRef={asisHeaderBarRef}
+              title={activePlanTitle}
+              projectName={activeProjectName}
+              version={activePlanVersion}
+              viewingVersion={activeViewingVersion}
+              status={activePlanStatus}
+              statusLabel={activeStatusLabel}
+              hasConflict={Boolean(activeUnifiedConflict)}
+              branches={activePlanBranches}
+              canRename={planner.isUnifiedMode && Boolean(activeUnifiedPlan)}
+              onRenameTitle={planner.isUnifiedMode ? handleRenameActivePlan : undefined}
+              onToggleSettle={
+                planner.isUnifiedMode && activeUnifiedPlan
+                  ? () => handleTogglePlanSettle(activeUnifiedPlan.id, activeUnifiedPlan.status !== 'settled')
+                  : undefined
+              }
+              isSettled={activePlanStatus === 'settled'}
+              callbackReturnLink={callbackReturnLink}
+              onOpenGitView={() => setAsisView('git')}
+              capsuleSlot={
+                <AsisDecisionCapsule
+                  boundsRef={asisMainBoundsRef}
+                  headerRef={asisHeaderBarRef}
+                  planLabel={activePlanTitle}
+                  version={activeViewingVersion}
+                  status={activePlanStatus}
+                  conflict={activeUnifiedConflict}
+                  onAdoptLatestConflict={
+                    planner.isUnifiedMode
+                      ? () => {
+                          void handleAdoptLatestConflict();
                         }
+                      : undefined
+                  }
+                  canShowDiff={
+                    planDiff.hasPreviousVersion ||
+                    (!planner.isUnifiedMode && !liveApp && !!htmlDiffHtml)
+                  }
+                  isDiffActive={isPlanDiffActive}
+                  onToggleDiff={() => {
+                    if (asisView !== 'plan') setAsisView('plan');
+                    if (isPlanDiffActive) setIsPlanDiffActive(false);
+                    else handleActivatePlanDiff();
+                  }}
+                  canEditMarkdown={!planner.isUnifiedMode && canEditMarkdown}
+                  isEditingMarkdown={isEditingMarkdown}
+                  onToggleEdit={() => {
+                    if (asisView !== 'plan') setAsisView('plan');
+                    handleEditExitClick();
+                  }}
+                  activeSkillCount={referencedSkills.length}
+                  isSkillsActive={asisView === 'skills'}
+                  onOpenSkills={() =>
+                    setAsisView((prev) => (prev === 'skills' ? 'plan' : 'skills'))
+                  }
+                  annotationCount={feedbackAnnotationCount}
+                  annotations={allAnnotations}
+                  onSelectAnnotation={(id) => {
+                    setAsisView('plan');
+                    handleSelectAnnotation(id);
+                  }}
+                  onAddQuickComment={(text) => {
+                    handleAddQuickComment(text, asisView === 'tree' ? selectedTreeNode : null);
+                  }}
+                  onSendWithComment={(text) => {
+                    if (planner.isUnifiedMode) {
+                      return handleUnifiedSendFeedback(text);
+                    }
+                    setCommentDraftsByPlanId((prev) => ({ ...prev, [activeDraftPlanKey]: '' }));
+                    handleSendWithComment(text, asisView === 'tree' ? selectedTreeNode : null);
+                  }}
+                  onFeedback={() => {
+                    if (planner.isUnifiedMode) {
+                      void handleUnifiedSendFeedback();
+                      return;
+                    }
+                    handleLegacyFeedback();
+                  }}
+                  feedbackLabel="Feedback"
+                  feedbackDisabled={capsuleFeedbackDisabled}
+                  onApprove={() => {
+                    if (planner.isUnifiedMode) {
+                      void handleUnifiedApprove();
+                      return;
+                    }
+                    handleLegacyApprove();
+                  }}
+                  approveLabel={capsuleApproveLabel}
+                  approveTitle={capsuleApproveTitle}
+                  approveDisabled={capsuleApproveDisabled}
+                  approvalOptions={capsuleApprovalOptions}
+                  isSubmitting={
+                    planner.isUnifiedMode
+                      ? isUnifiedSubmitting
+                      : isSubmitting || isExiting || goalSetupAction.isSubmitting
+                  }
+                  commentDraft={activeCommentDraft}
+                  onCommentDraftChange={handleCommentDraftChange}
+                />
+              }
+            />
+
+            {/* Subtle inline status toast for unified decisions & conflict adoption */}
+            {asisToast && (
+              <div
+                className={`asis-v2-inline-toast is-${asisToast.kind}`}
+                role="status"
+                aria-live="polite"
+                data-asis-inline-toast={asisToast.kind}
+              >
+                <AsisV2Icon
+                  id={
+                    asisToast.kind === 'ok'
+                      ? 'iconoir-check-circle'
+                      : asisToast.kind === 'warn' || asisToast.kind === 'err'
+                        ? 'iconoir-warning-triangle'
+                        : 'iconoir-bell'
+                  }
+                  size={13}
+                />
+                <span>{asisToast.message}</span>
+                <button
+                  type="button"
+                  className="asis-v2-icon-btn"
+                  aria-label="Cerrar aviso"
+                  onClick={() => setAsisToast(null)}
+                >
+                  <AsisV2Icon id="iconoir-xmark" size={11} />
+                </button>
+              </div>
+            )}
+
+            {/* Active View Canvas: Plan | Árbol de Contexto | Skills del Plan | Git · Push & Merge */}
+            <div className={`asis-v2-canvas${usesDocumentScroll && asisView === 'plan' ? ' is-doc-scroll' : ''}${asisView === 'tree' ? ' is-tree-view' : ''}`}>
+              {asisView === 'tree' ? (
+                <AsisContextTreeView
+                  repoDisplay={activeProjectName || titleRepo?.display || headerDocumentName?.name || compactDocumentTitle || 'asis'}
+                  repoInfo={effectiveRepoInfo}
+                  projectRoot={effectiveProjectRoot}
+                  chronicleTree={chronicleTree}
+                  fallbackTree={fallbackChronicleTree}
+                  selectedNodeId={selectedTreeNodeId}
+                  noteCountsByNodeId={treeNoteCountsByNodeId}
+                  onSelectNode={setSelectedTreeNodeId}
+                  onOpenNodeInPlan={handleOpenNodeInPlan}
+                  onOpenNodeFeedback={handleOpenNodeFeedback}
+                />
+              ) : asisView === 'skills' ? (
+                <AsisSkillsView
+                  planTitle={activePlanTitle}
+                  markdown={displayedMarkdown}
+                  annotations={allAnnotations}
+                  isUnifiedMode={planner.isUnifiedMode}
+                  initialCatalog={skillCatalogLoaded ? skillCatalog : undefined}
+                  onCatalogLoaded={handleSkillCatalogUpdate}
+                />
+              ) : asisView === 'git' ? (
+                <AsisGitPanelView
+                  planTitle={activePlanTitle}
+                  projectName={activeProjectName}
+                  branches={activePlanBranches}
+                  settings={asisV2Settings}
+                  onOpenSettings={() => {
+                    setSettingsModalInitialTab('git');
+                    setIsSettingsModalOpen(true);
+                  }}
+                />
+              ) : (
+                /* Document Area */
+                <OverlayScrollArea
+                  element="main"
+                  className={resolveDocumentAreaClassName({
+                    isHtmlSurface,
+                    gridEnabled,
+                    hasCollapsedSidebarTabs: false,
+                  })}
+                  data-print-region="document"
+                  overflowX={usesDocumentScroll ? 'visible' : 'hidden'}
+                  overflowY={usesDocumentScroll ? 'visible' : 'auto'}
+                  onViewportReady={handleDocumentViewportReady}
+                >
+                  <ConfirmDialog
+                    isOpen={!!draftBanner}
+                    onClose={handleDismissDraft}
+                    onConfirm={handleRestoreDraft}
+                    title="Draft Recovered"
+                    message={draftBanner ? draftBannerMessage(draftBanner) : ''}
+                    confirmText="Restore"
+                    cancelText="Dismiss"
+                    showCancel
+                  />
+                  <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanTimeline ? 'asis-plan-area-with-timeline min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
+                    {isLiveFeedbackWait && (
+                      <div
+                        className="asis-live-wait-banner"
+                        data-asis-live-wait="true"
+                        data-print-hide=""
+                        role="status"
+                        aria-live="polite"
                       >
+                        <span className="asis-live-wait-dot" aria-hidden="true" />
+                        <span className="asis-live-wait-text">
+                          Feedback enviado · esperando la siguiente ronda…
+                        </span>
                         <button
                           type="button"
-                          onClick={handleEditExitClick}
-                          aria-pressed={isEditingMarkdown}
-                          className={`cursor-pointer rounded-sm transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:opacity-80 ${
-                            cancelMode
-                              ? (confirmCancelEdits
-                                  ? 'text-destructive'
-                                  : 'text-muted-foreground/70 hover:text-foreground')
-                              : 'text-primary'
-                          }`}
+                          className="asis-live-wait-btn"
+                          onClick={handleReloadNextRound}
                         >
-                          {cancelMode
-                            ? (confirmCancelEdits ? 'Discard?' : 'Cancel')
-                            : 'Done'}
+                          Recargar ahora
                         </button>
-                      </Tooltip>
-                    </div>
-                  </div>
-                )}
-                {isCompactTouchLayout && isEditingMarkdown && !isHtmlSurface && (
-                  <CompactEditControls
-                    documentTitle={compactDocumentTitle}
-                    sourceBacked={!!activeSourceSave}
-                    saveStatus={activeSaveStatus}
-                    cancelMode={cancelMode}
-                    confirmDiscard={confirmCancelEdits}
-                    onSave={() => { void handleSaveEditedSourceFile(); }}
-                    onExit={handleEditExitClick}
-                  />
-                )}
-                {renderAs === 'html' ? (
-                  <HtmlViewer
-                    key={`${liveApp ? 'live-app' : linkedDocHook.isActive ? `doc:${linkedDocHook.filepath}` : 'plan'}${isPlanDiffActive && htmlDiffHtml ? ':diff' : ''}:reload-${htmlRefresh.reloadGeneration}`}
-                    ref={viewerRef}
-                    rawHtml={isPlanDiffActive && htmlDiffHtml ? htmlDiffHtml : rawHtml}
-                    src={liveApp?.appUrl}
-                    liveSession={liveApp ? { origin: liveApp.origin, token: liveApp.token } : undefined}
-                    currentPageUrl={liveApp ? livePageUrl : undefined}
-                    onPageChange={liveApp ? setLivePageUrl : undefined}
-                    annotations={viewerAnnotations}
-                    onAddAnnotation={handleAddAnnotation}
-                    onSelectAnnotation={handleSelectAnnotation}
-                    selectedAnnotationId={selectedAnnotationId}
-                    mode={effectiveEditorMode}
-                    // HTML/live surfaces are always pinpoint: armed = click
-                    // pins an element AND drag selects text (both live at
-                    // once); Interact (Esc) keeps clicks native while drag
-                    // commenting stays available. No input-method switch.
-                    inputMethod="pinpoint"
-                    annotateModeActive={htmlAnnotateArmed}
-                    onAnnotateModeExit={documentReadOnly ? undefined : handleHtmlAnnotateExit}
-                    onAnnotateModeToggle={documentReadOnly ? undefined : handleHtmlAnnotateToggle}
-                    // Mod+Shift+X from inside the iframe. Offered on read-only
-                    // documents too: the eye is not a document mutation.
-                    onToolsToggle={handleHtmlToolsToggle}
-                    vimModeEnabled={liveApp ? false : vimModeEnabled && htmlAnnotateArmed}
-                    vimHudEnabled={!liveApp && vimModeEnabled && htmlAnnotateArmed && vimHudEnabled}
-                    vimHudKeyPanelEnabled={vimHudKeyPanelEnabled}
-                    onVimHudKeyPanelChange={handleVimHudKeyPanelChange}
-                    globalAttachments={globalAttachments}
-                    onAddGlobalAttachment={handleAddGlobalAttachment}
-                    onRemoveGlobalAttachment={handleRemoveGlobalAttachment}
-                    maxWidth={isHtmlSurface ? null : annotateReaderMaxWidth}
-                    fullViewport={isHtmlSurface}
-                    // Applied on every layout: desktop has the header eye
-                    // toggle, and the compact touch shell has the Options
-                    // menu "Show tools" action (compactDocumentActions), so
-                    // a restored toolsHidden:true always has a way back.
-                    hideControls={isHtmlSurface && htmlToolsHidden}
-                    diffAvailable={!liveApp && !!htmlDiffHtml}
-                    diffActive={!liveApp && isPlanDiffActive && !!htmlDiffHtml}
-                    onToggleDiff={() => setIsPlanDiffActive((v) => !v)}
-                    onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
-                    onOpenLink={liveApp ? undefined : handleHtmlLinkClick}
-                    initialFragment={
-                      htmlLinkFragment && htmlLinkFragment.path === activeHtmlPath
-                        ? htmlLinkFragment.hash
-                        : undefined
-                    }
-                    onUnanchoredChange={htmlRefresh.reportAnnotationRestore}
-                    readOnly={documentReadOnly}
-                  />
-                ) : isEditingMarkdown ? (
-                  <MarkdownEditor
-                    markdown={displayedMarkdown}
-                    documentId={`edit:${activeEditableDocument?.key ?? 'root'}:${editGeneration}`}
-                    editorHandleRef={markdownEditorHandleRef}
-                    onMarkdownChange={handleEditorChange}
-                    maxWidth={annotateReaderMaxWidth}
-                    gridEnabled={gridEnabled}
-                  />
-                ) : (
-                  <div className={showPlanTimeline ? 'asis-plan-with-timeline' : 'w-full flex justify-center'}>
-                    {showPlanTimeline && (
-                      <div className="asis-plan-left-stack" data-print-hide>
-                        {isReviewDockedLeft && renderAsisReviewCard('docked-left')}
-                        <AsisPlanTimeline
-                          blocks={blocks}
-                          annotations={allAnnotations}
-                          activeSection={activeSection}
-                          onNavigate={handleTocNavigate}
-                          onOpenTree={() => setAsisView('tree')}
+                      </div>
+                    )}
+
+                    {/* Optional Active Skill Chips above document */}
+                    {asisV2Settings.showSkillChipsInPlan &&
+                      referencedSkills.length > 0 &&
+                      !isHtmlSurface &&
+                      !goalSetupMode && (
+                        <div
+                          className="asis-v2-plan-skill-chips"
+                          data-asis-plan-skill-chips="true"
+                          data-print-hide=""
+                        >
+                          <span className="asis-v2-plan-skill-chips-label">
+                            <AsisV2Icon id="iconoir-spark" size={12} />
+                            <span>Skills activas:</span>
+                          </span>
+                          {referencedSkills.map((skill) => (
+                            <button
+                              key={`${skill.root}:${skill.name}`}
+                              type="button"
+                              className="asis-v2-skill-chip"
+                              data-asis-plan-skill-chip={skill.name}
+                              onClick={() => setAsisView('skills')}
+                            >
+                              <AsisV2Icon id="iconoir-spark" size={11} />
+                              <span className="asis-v2-mono">{skill.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                    {goalSetupBundle && (
+                      <div className="w-full flex justify-center">
+                        <GoalSetupSurface
+                          ref={goalSetupSurfaceRef}
+                          bundle={goalSetupBundle}
+                          maxWidth={planMaxWidth}
+                          onActionStateChange={setGoalSetupAction}
+                          onSubmitted={() => setSubmitted('approved')}
                         />
                       </div>
                     )}
-                    <Viewer
-                    key={viewerContentKey}
-                    ref={viewerRef}
-                    // The light version of the Inbox's one viewer: the lightbox steps through the document's images (approval "inbox-image-viewer").
-                    imageLightboxStepping
-                    // Comments on part of an image (#2100, approval "image-region-comments").
-                    imageRegionComments
-                    // Plan review and annotate show a question's Stakes / Shows / Why / Reversible lines as
-                    // plain text (approval "inbox-decision-mode"); picture choices still draw as tiles.
-                    questionContractLines={false}
-                    onDeleteAnnotation={handleDeleteAnnotation}
-                    onEditAnnotation={handleEditAnnotation}
-                    onRestoreReport={handleRestoreReport}
-                    blocks={blocks}
-                    markdown={displayedMarkdown}
-                    frontmatter={frontmatter}
-                    annotations={viewerAnnotations}
-                    onAddAnnotation={handleAddAnnotation}
-                    onSelectAnnotation={handleSelectAnnotation}
-                    selectedAnnotationId={selectedAnnotationId}
-                    mode={effectiveEditorMode}
-                    inputMethod={effectiveInputMethod}
-                    vimModeEnabled={vimModeEnabled}
-                    vimHudEnabled={vimModeEnabled && vimHudEnabled}
-                    vimHudKeyPanelEnabled={vimHudKeyPanelEnabled}
-                    onVimHudKeyPanelChange={handleVimHudKeyPanelChange}
-                    taterMode={taterMode}
-                    gridEnabled={gridEnabled}
-                    fillHeight={gridPaperFillsView}
-                    globalAttachments={globalAttachments}
-                    onAddGlobalAttachment={handleAddGlobalAttachment}
-                    onRemoveGlobalAttachment={handleRemoveGlobalAttachment}
-                    repoInfo={repoInfo}
-                    stickyActions={uiPrefs.stickyActionsEnabled && !usesDocumentScroll}
-                    planDiffStats={planDiff.diffStats}
-                    isPlanDiffActive={isPlanDiffActive}
-                    onPlanDiffToggle={() => setIsPlanDiffActive(!isPlanDiffActive)}
-                    hasPreviousVersion={planDiff.hasPreviousVersion}
-                    planDiffBaselineLabel={annotateMode ? 'since last review' : undefined}
-                    planDiffBaselineTooltip={annotateMode ? 'Changes since you last reviewed this file' : undefined}
-                    showDemoBadge={!isApiMode && !isLoadingShared && !isSharedSession}
-                    maxWidth={annotateReaderMaxWidth}
-                    onOpenLinkedDoc={handleOpenLinkedDoc}
-                    onOpenCodeFile={codeFilePopout.open}
-                    linkedDocInfo={
-                      linkedDocHook.isActive
-                        ? {
-                            filepath: linkedDocHook.filepath!,
-                            // A bundle file has no Close: the switcher moves between the files.
-                            onBack: bundleIndex >= 0 ? undefined : handleLinkedDocBack,
-                            label: annotateSource === 'folder'
-                              ? undefined
-                              : fileBrowser.dirs.find(d => d.path === fileBrowser.activeDirPath)?.isVault
-                                ? 'Vault File'
-                                : fileBrowser.activeFile ? 'File' : undefined,
-                            backLabel,
-                            variant: annotateSource === 'folder' ? 'folder-file' : 'breadcrumb',
-                          }
-                        : null
-                    }
-                    imageBaseDir={linkedDocHook.isActive ? activeDocBaseDir : imageBaseDir}
-                    codePathBaseDir={activeDocBaseDir}
-                    copyLabel={annotateSource === 'message' ? 'Copy message' : annotateSource === 'file' || annotateSource === 'folder' ? 'Copy file' : undefined}
-                    archiveInfo={archive.currentInfo}
-                    sourceInfo={sourceInfo}
-                    openInAppPath={annotateMode ? (linkedDocHook.isActive ? (linkedDocHook.filepath ?? null) : sourceFilePath) : null}
-                    messagePickerInfo={
-                      annotateSource === 'message' && recentMessages.length > 1
-                        ? {
-                            // selectedMessageId is always one of recentMessages (set on init,
-                            // only changed via handleSelectMessage), so findIndex is >= 0.
-                            current: recentMessages.findIndex((m) => m.messageId === selectedMessageId) + 1,
-                            total: recentMessages.length,
-                            onOpen: () => openSidebarTab('messages'),
-                          }
-                        : undefined
-                    }
-                    onToggleCheckbox={checkbox.toggle}
-                    checkboxOverrides={checkbox.overrides}
-                    onAnswerQuestion={handleAnswerQuestion}
-                    actionsLabelMode={actionsLabelMode}
-                    onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
-                    readOnly={documentReadOnly}
-                    hideDocumentActions
-                    roundSnapshots={
-                      !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && roundSnapshots.length >= 2
-                        ? roundSnapshots
-                        : undefined
-                    }
-                  />
-                  </div>
-                )}
-              </div>
-              {showCompactPlanCompletion && (
-                <CompactPlanCompletion
-                  feedbackSummary={compactFeedbackSummary}
-                  maxWidth={planMaxWidth}
-                  onOpenReview={() => openCompactPlanSurface('review')}
-                />
-              )}
-            </div>
-          </OverlayScrollArea>
-          )}
 
-          {/* Full AnnotationPanel / AI Drawer (on-demand from Review Card) */}
-          <div className="contents group/sidebar">
-          {/* Resize Handle */}
-          {isRightPanelVisible && wideModeType === null && !goalSetupMode && (rightSidebarTab === 'annotations' || canUseAskAI) && <ResizeHandle {...panelResize.handleProps} className="hidden md:block z-[55]" side="right" hideHoverTrack tooltip={RESIZE_HANDLE_TOOLTIP} onCollapse={() => setIsPanelOpen(false)} />}
+                    {/* Always-Pinned Timeline outside PlanDiffViewer / MarkdownEditor / Viewer */}
+                    <div className={showPlanTimeline ? 'asis-v2-doc-layout asis-plan-with-timeline' : 'w-full flex flex-col items-center flex-1'}>
+                      {showPlanTimeline && (
+                        <div className="asis-plan-left-stack" data-print-hide>
+                          <AsisPlanTimeline
+                            blocks={blocks}
+                            annotations={allAnnotations}
+                            activeSection={activeSection}
+                            onNavigate={handleTocNavigate}
+                            onOpenTree={() => setAsisView('tree')}
+                            modeLabel={
+                              isPlanDiffActive
+                                ? 'Cambios'
+                                : isEditingMarkdown
+                                  ? 'Edición'
+                                  : 'Lectura'
+                            }
+                          />
+                        </div>
+                      )}
 
-          {/* Annotation Panel */}
-          {renderAnnotationPanel(
-            'panel',
-            isRightPanelVisible && rightSidebarTab === 'annotations' && wideModeType === null && !goalSetupMode,
-          )}
-          {isRightPanelVisible && rightSidebarTab === 'ai' && wideModeType === null && !goalSetupMode && canUseAskAI && (
-            <aside
-              data-annotation-panel="true"
-              className={`border-l border-border/50 bg-card flex flex-col flex-shrink-0 ${
-                isMobile ? 'fixed top-12 bottom-0 right-0 z-[60] w-full max-w-sm shadow-2xl bg-card' : ''
-              }`}
-              style={isMobile ? undefined : { width: `var(--rpanel-w, ${panelResize.width ?? 288}px)` }}
-            >
-              <div className="border-b border-border/50">
-                <div className="flex h-10 items-center justify-between px-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <SparklesIcon className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-                    <h2 className="text-xs font-medium text-foreground">
-                      AI
-                    </h2>
-                    {visibleAIMessages.length > 0 && (
-                      <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[10px] font-medium tabular-nums text-primary">
-                        {visibleAIMessages.length}
-                      </span>
+                      <div className={showPlanTimeline ? 'asis-v2-doc-body' : 'w-full flex-1 flex flex-col items-center'}>
+                        {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
+                        {planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
+                          <div className={`w-full flex justify-center${gridDiffPaperFillsView ? ' flex-1 print:flex-none' : ''}`} data-grid-paper-column={gridDiffPaperFillsView ? '' : undefined} style={{ display: isPlanDiffActive ? undefined : 'none' }}>
+                            <PlanDiffViewer
+                              diffBlocks={planDiff.diffBlocks}
+                              diffStats={planDiff.diffStats}
+                              diffMode={planDiffMode}
+                              onDiffModeChange={setPlanDiffMode}
+                              onPlanDiffToggle={() => setIsPlanDiffActive(false)}
+                              repoInfo={effectiveRepoInfo}
+                              baseVersionLabel={planDiff.diffBaseVersion != null ? `v${planDiff.diffBaseVersion}` : undefined}
+                              baseVersion={planDiff.diffBaseVersion ?? undefined}
+                              maxWidth={planMaxWidth}
+                              annotations={diffAnnotations}
+                              onAddAnnotation={handleAddAnnotation}
+                              onSelectAnnotation={handleSelectAnnotation}
+                              selectedAnnotationId={selectedAnnotationId}
+                              mode={effectiveEditorMode}
+                              fillHeight={gridDiffPaperFillsView}
+                              codeDocument={planDiffCodeDocument}
+                            />
+                          </div>
+                        )}
+
+                        {/* Folder annotation empty state — shown before user picks a file */}
+                        {annotateSource === 'folder' && !markdown && !linkedDocHook.isActive && !goalSetupMode && (
+                          <FolderAnnotationEmptyState
+                            compactTouchLayout={isCompactTouchLayout}
+                            onChooseFile={() => openSidebarTab('files')}
+                          />
+                        )}
+
+                        {/* Normal Plan View — always mounted, hidden during diff mode */}
+                        <div className={`w-full relative ${isHtmlSurface ? 'flex-1 flex flex-col' : `${isCompactTouchLayout && isEditingMarkdown ? 'flex flex-col items-center' : 'flex justify-center'}${isEditingMarkdown ? ' flex-1 min-h-0' : ''}${gridPaperFillsView ? ' flex-1 print:flex-none' : ''}`}`} data-grid-paper-column={gridPaperFillsView ? '' : undefined} style={{ display: goalSetupMode || (isPlanDiffActive && planDiff.diffBlocks) || (annotateSource === 'folder' && !markdown && !linkedDocHook.isActive) ? 'none' : undefined }}>
+                          {!isCompactTouchLayout && isEditingMarkdown && canEditMarkdown && !isPlanDiffActive && !archive.archiveMode && !isHtmlSurface && (
+                            <div
+                              data-print-hide
+                              className="absolute -top-5 left-0 right-0 mx-auto w-full flex justify-end pointer-events-none"
+                              style={annotateReaderMaxWidth === null ? undefined : { maxWidth: annotateReaderMaxWidth ?? 832 }}
+                            >
+                              <div className={`pointer-events-auto flex items-center gap-1.5 text-[11px] tracking-wide ${taterMode ? 'mr-[60px]' : 'mr-[4px]'}`}>
+                                {activeSourceSave && (
+                                  <>
+                                    <Tooltip
+                                      side="top"
+                                      align="end"
+                                      content={`Save changes to ${activeSourceSave.basename}`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => { void handleSaveEditedSourceFile(); }}
+                                        disabled={activeSaveStatus === 'saving'}
+                                        className={`flex items-center gap-1 cursor-pointer rounded-sm transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:opacity-80 disabled:cursor-not-allowed disabled:opacity-50 ${
+                                          saveFailed
+                                            ? 'text-destructive'
+                                            : emphasizeSave
+                                              ? 'text-primary'
+                                              : 'text-muted-foreground/50 hover:text-muted-foreground'
+                                        }`}
+                                      >
+                                        <span className="grid justify-items-start">
+                                          <span aria-hidden className="invisible col-start-1 row-start-1">Saving</span>
+                                          <span className="col-start-1 row-start-1">
+                                            {activeSaveStatus === 'saving'
+                                              ? 'Saving'
+                                              : hasUnsavedDiskChanges
+                                                ? 'Save'
+                                                : 'Saved'}
+                                          </span>
+                                        </span>
+                                        <span
+                                          aria-hidden
+                                          className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-150 ${
+                                            saveFailed ? 'bg-destructive' : emphasizeSave ? 'bg-primary' : 'bg-transparent'
+                                          }`}
+                                        />
+                                      </button>
+                                    </Tooltip>
+                                    <span aria-hidden className="text-muted-foreground/30 select-none">|</span>
+                                  </>
+                                )}
+                                <Tooltip
+                                  side="top"
+                                  align="end"
+                                  content={
+                                    cancelMode
+                                      ? 'Discard your edits and stop editing'
+                                      : 'Commit your edits and return to annotating'
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={handleEditExitClick}
+                                    aria-pressed={isEditingMarkdown}
+                                    className={`cursor-pointer rounded-sm transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:opacity-80 ${
+                                      cancelMode
+                                        ? (confirmCancelEdits
+                                            ? 'text-destructive'
+                                            : 'text-muted-foreground/70 hover:text-foreground')
+                                        : 'text-primary'
+                                    }`}
+                                  >
+                                    {cancelMode
+                                      ? (confirmCancelEdits ? 'Discard?' : 'Cancel')
+                                      : 'Done'}
+                                  </button>
+                                </Tooltip>
+                              </div>
+                            </div>
+                          )}
+                          {isCompactTouchLayout && isEditingMarkdown && !isHtmlSurface && (
+                            <CompactEditControls
+                              documentTitle={compactDocumentTitle}
+                              sourceBacked={!!activeSourceSave}
+                              saveStatus={activeSaveStatus}
+                              cancelMode={cancelMode}
+                              confirmDiscard={confirmCancelEdits}
+                              onSave={() => { void handleSaveEditedSourceFile(); }}
+                              onExit={handleEditExitClick}
+                            />
+                          )}
+                          {renderAs === 'html' ? (
+                            <HtmlViewer
+                              key={`${liveApp ? 'live-app' : linkedDocHook.isActive ? `doc:${linkedDocHook.filepath}` : 'plan'}${isPlanDiffActive && htmlDiffHtml ? ':diff' : ''}:reload-${htmlRefresh.reloadGeneration}`}
+                              ref={viewerRef}
+                              rawHtml={isPlanDiffActive && htmlDiffHtml ? htmlDiffHtml : rawHtml}
+                              src={liveApp?.appUrl}
+                              liveSession={liveApp ? { origin: liveApp.origin, token: liveApp.token } : undefined}
+                              currentPageUrl={liveApp ? livePageUrl : undefined}
+                              onPageChange={liveApp ? setLivePageUrl : undefined}
+                              annotations={viewerAnnotations}
+                              onAddAnnotation={handleAddAnnotation}
+                              onSelectAnnotation={handleSelectAnnotation}
+                              selectedAnnotationId={selectedAnnotationId}
+                              mode={effectiveEditorMode}
+                              inputMethod="pinpoint"
+                              annotateModeActive={htmlAnnotateArmed}
+                              onAnnotateModeExit={documentReadOnly ? undefined : handleHtmlAnnotateExit}
+                              onAnnotateModeToggle={documentReadOnly ? undefined : handleHtmlAnnotateToggle}
+                              onToolsToggle={handleHtmlToolsToggle}
+                              vimModeEnabled={liveApp ? false : vimModeEnabled && htmlAnnotateArmed}
+                              vimHudEnabled={!liveApp && vimModeEnabled && htmlAnnotateArmed && vimHudEnabled}
+                              vimHudKeyPanelEnabled={vimHudKeyPanelEnabled}
+                              onVimHudKeyPanelChange={handleVimHudKeyPanelChange}
+                              globalAttachments={globalAttachments}
+                              onAddGlobalAttachment={handleAddGlobalAttachment}
+                              onRemoveGlobalAttachment={handleRemoveGlobalAttachment}
+                              maxWidth={isHtmlSurface ? null : annotateReaderMaxWidth}
+                              fullViewport={isHtmlSurface}
+                              hideControls={isHtmlSurface && htmlToolsHidden}
+                              diffAvailable={!liveApp && !!htmlDiffHtml}
+                              diffActive={!liveApp && isPlanDiffActive && !!htmlDiffHtml}
+                              onToggleDiff={() => setIsPlanDiffActive((v) => !v)}
+                              onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
+                              onOpenLink={liveApp ? undefined : handleHtmlLinkClick}
+                              initialFragment={
+                                htmlLinkFragment && htmlLinkFragment.path === activeHtmlPath
+                                  ? htmlLinkFragment.hash
+                                  : undefined
+                              }
+                              onUnanchoredChange={htmlRefresh.reportAnnotationRestore}
+                              readOnly={documentReadOnly}
+                            />
+                          ) : isEditingMarkdown ? (
+                            <MarkdownEditor
+                              markdown={displayedMarkdown}
+                              documentId={`edit:${activeEditableDocument?.key ?? 'root'}:${editGeneration}`}
+                              editorHandleRef={markdownEditorHandleRef}
+                              onMarkdownChange={handleEditorChange}
+                              maxWidth={annotateReaderMaxWidth}
+                              gridEnabled={gridEnabled}
+                            />
+                          ) : (
+                            <Viewer
+                              key={effectiveViewerContentKey}
+                              ref={viewerRef}
+                              imageLightboxStepping
+                              imageRegionComments
+                              questionContractLines={false}
+                              onDeleteAnnotation={handleDeleteAnnotation}
+                              onEditAnnotation={handleEditAnnotation}
+                              onRestoreReport={handleRestoreReport}
+                              blocks={blocks}
+                              markdown={displayedMarkdown}
+                              frontmatter={frontmatter}
+                              annotations={viewerAnnotations}
+                              onAddAnnotation={handleAddAnnotation}
+                              onSelectAnnotation={handleSelectAnnotation}
+                              selectedAnnotationId={selectedAnnotationId}
+                              mode={effectiveEditorMode}
+                              inputMethod={effectiveInputMethod}
+                              vimModeEnabled={vimModeEnabled}
+                              vimHudEnabled={vimModeEnabled && vimHudEnabled}
+                              vimHudKeyPanelEnabled={vimHudKeyPanelEnabled}
+                              onVimHudKeyPanelChange={handleVimHudKeyPanelChange}
+                              taterMode={taterMode}
+                              gridEnabled={gridEnabled}
+                              fillHeight={gridPaperFillsView}
+                              globalAttachments={globalAttachments}
+                              onAddGlobalAttachment={handleAddGlobalAttachment}
+                              onRemoveGlobalAttachment={handleRemoveGlobalAttachment}
+                              repoInfo={effectiveRepoInfo}
+                              stickyActions={uiPrefs.stickyActionsEnabled && !usesDocumentScroll}
+                              planDiffStats={planDiff.diffStats}
+                              isPlanDiffActive={isPlanDiffActive}
+                              onPlanDiffToggle={() => setIsPlanDiffActive(!isPlanDiffActive)}
+                              hasPreviousVersion={planDiff.hasPreviousVersion}
+                              planDiffBaselineLabel={annotateMode ? 'since last review' : undefined}
+                              planDiffBaselineTooltip={annotateMode ? 'Changes since you last reviewed this file' : undefined}
+                              showDemoBadge={!isApiMode && !planner.isUnifiedMode && !isLoadingShared && !isSharedSession}
+                              maxWidth={annotateReaderMaxWidth}
+                              onOpenLinkedDoc={handleOpenLinkedDoc}
+                              onOpenCodeFile={codeFilePopout.open}
+                              linkedDocInfo={
+                                linkedDocHook.isActive
+                                  ? {
+                                      filepath: linkedDocHook.filepath!,
+                                      onBack: bundleIndex >= 0 ? undefined : handleLinkedDocBack,
+                                      label: annotateSource === 'folder'
+                                        ? undefined
+                                        : fileBrowser.dirs.find(d => d.path === fileBrowser.activeDirPath)?.isVault
+                                          ? 'Vault File'
+                                          : fileBrowser.activeFile ? 'File' : undefined,
+                                      backLabel,
+                                      variant: annotateSource === 'folder' ? 'folder-file' : 'breadcrumb',
+                                    }
+                                  : null
+                              }
+                              imageBaseDir={linkedDocHook.isActive ? activeDocBaseDir : imageBaseDir}
+                              codePathBaseDir={activeDocBaseDir}
+                              copyLabel={annotateSource === 'message' ? 'Copy message' : annotateSource === 'file' || annotateSource === 'folder' ? 'Copy file' : undefined}
+                              archiveInfo={archive.currentInfo}
+                              sourceInfo={sourceInfo}
+                              openInAppPath={annotateMode ? (linkedDocHook.isActive ? (linkedDocHook.filepath ?? null) : sourceFilePath) : null}
+                              messagePickerInfo={
+                                annotateSource === 'message' && recentMessages.length > 1
+                                  ? {
+                                      current: recentMessages.findIndex((m) => m.messageId === selectedMessageId) + 1,
+                                      total: recentMessages.length,
+                                      onOpen: () => openSidebarTab('messages'),
+                                    }
+                                  : undefined
+                              }
+                              onToggleCheckbox={checkbox.toggle}
+                              checkboxOverrides={checkbox.overrides}
+                              onAnswerQuestion={handleAnswerQuestion}
+                              actionsLabelMode={actionsLabelMode}
+                              onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
+                              readOnly={documentReadOnly}
+                              hideDocumentActions
+                              roundSnapshots={
+                                !planner.isUnifiedMode && !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && roundSnapshots.length >= 2
+                                  ? roundSnapshots
+                                  : undefined
+                              }
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    {showCompactPlanCompletion && (
+                      <CompactPlanCompletion
+                        feedbackSummary={compactFeedbackSummary}
+                        maxWidth={planMaxWidth}
+                        onOpenReview={() => openCompactPlanSurface('review')}
+                      />
                     )}
                   </div>
-                  {isMobile && (
-                    <button
-                      onClick={() => setIsPanelOpen(false)}
-                      className="relative rounded-md p-1.5 text-muted-foreground transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground md:hidden"
-                      title="Close panel"
-                      aria-label="Close AI panel"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-              </div>
-              {renderDocumentAIChat()}
-            </aside>
-          )}
-          </div>
-          </div>
+                </OverlayScrollArea>
+              )}
 
-          {/* Column 3: Compact Floating Review Card (fallback when not docked above Timeline or integrated in Tree topbar) */}
-          {!isReviewDockedLeft && asisView !== 'tree' && renderAsisReviewCard('lane')}
+              {/* Full AnnotationPanel / AI Drawer (on-demand) */}
+              <div className="contents group/sidebar">
+                {isRightPanelVisible && wideModeType === null && !goalSetupMode && (rightSidebarTab === 'annotations' || canUseAskAI) && <ResizeHandle {...panelResize.handleProps} className="hidden md:block z-[55]" side="right" hideHoverTrack tooltip={RESIZE_HANDLE_TOOLTIP} onCollapse={() => setIsPanelOpen(false)} />}
+
+                {renderAnnotationPanel(
+                  'panel',
+                  isRightPanelVisible && rightSidebarTab === 'annotations' && wideModeType === null && !goalSetupMode,
+                )}
+                {isRightPanelVisible && rightSidebarTab === 'ai' && wideModeType === null && !goalSetupMode && canUseAskAI && (
+                  <aside
+                    data-annotation-panel="true"
+                    className={`border-l border-border/50 bg-card flex flex-col flex-shrink-0 ${
+                      isMobile ? 'fixed top-12 bottom-0 right-0 z-[60] w-full max-w-sm shadow-2xl bg-card' : ''
+                    }`}
+                    style={isMobile ? undefined : { width: `var(--rpanel-w, ${panelResize.width ?? 288}px)` }}
+                  >
+                    <div className="border-b border-border/50">
+                      <div className="flex h-10 items-center justify-between px-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <SparklesIcon className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+                          <h2 className="text-xs font-medium text-foreground">
+                            AI
+                          </h2>
+                          {visibleAIMessages.length > 0 && (
+                            <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[10px] font-medium tabular-nums text-primary">
+                              {visibleAIMessages.length}
+                            </span>
+                          )}
+                        </div>
+                        {isMobile && (
+                          <button
+                            onClick={() => setIsPanelOpen(false)}
+                            className="relative rounded-md p-1.5 text-muted-foreground transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground md:hidden"
+                            title="Close panel"
+                            aria-label="Close AI panel"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {renderDocumentAIChat()}
+                  </aside>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
         </ScrollViewportProvider>
+
+        {/* Bloque 2 Gate Notifications (non-blocking bottom-right toast stack) */}
+        <AsisGateNotificationToast
+          notifications={planner.isUnifiedMode ? planner.incomingNotifications : []}
+          enabled={planner.isUnifiedMode && asisV2Settings.inAppGateNotifications}
+          onOpenPlan={handleOpenNotificationPlan}
+          onDismiss={planner.dismissNotification}
+        />
+
+        {/* Bloque 2 Native Settings Modal */}
+        <AsisSettingsModal
+          open={isSettingsModalOpen}
+          onClose={() => setIsSettingsModalOpen(false)}
+          settings={asisV2Settings}
+          onUpdateSettings={handleUpdateAsisV2Settings}
+          initialTab={settingsModalInitialTab}
+          isUnifiedMode={planner.isUnifiedMode}
+          isConnectedSse={planner.isConnectedSse}
+          activeProjectName={activeProjectName}
+          activePlanId={planner.isUnifiedMode ? planner.selectedPlanId : null}
+          activeSkillCount={referencedSkills.length}
+          totalSkillCount={skillCatalog.length}
+          onRefreshPlanner={
+            planner.isUnifiedMode
+              ? () => {
+                  void planner.refresh();
+                }
+              : undefined
+          }
+          onOpenLegacySettings={handleOpenSettings}
+        />
 
         {/* Code File Popout */}
         {codeFilePopout.popoutProps && (

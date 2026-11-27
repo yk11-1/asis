@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { Annotation, Block } from '@plannotator/ui/types';
 import { getAnnotationCountBySection, tocHeadings } from '@plannotator/ui/utils/annotationHelpers';
+import { AsisIcon } from './AsisIconSprite';
 
 export interface AsisPlanTimelineProps {
   blocks: Block[];
@@ -8,6 +9,7 @@ export interface AsisPlanTimelineProps {
   activeSection: string | null;
   onNavigate: (blockId: string) => void;
   onOpenTree: () => void;
+  modeLabel?: 'Lectura' | 'Cambios' | 'Edición';
 }
 
 interface TimelineStation {
@@ -34,6 +36,7 @@ export const AsisPlanTimeline: React.FC<AsisPlanTimelineProps> = ({
   activeSection,
   onNavigate,
   onOpenTree,
+  modeLabel,
 }) => {
   const headings = useMemo(() => tocHeadings(blocks, 3), [blocks]);
   const annotationCounts = useMemo(
@@ -234,8 +237,16 @@ export const AsisPlanTimeline: React.FC<AsisPlanTimelineProps> = ({
         id="back-to-tree"
         onClick={onOpenTree}
       >
-        ← Ver Árbol de Contexto
+        <AsisIcon id="iconoir-pine-tree" className="asis-v2-icon asis-v2-icon-12" />
+        <span>Ver Árbol de Contexto</span>
       </button>
+
+      {modeLabel && (
+        <div className="vm-mode-badge" data-asis-timeline-mode={modeLabel}>
+          <span className="asis-v2-dot is-ok" aria-hidden="true" />
+          <span>{`Fija · ${modeLabel}`}</span>
+        </div>
+      )}
     </aside>
   );
 };

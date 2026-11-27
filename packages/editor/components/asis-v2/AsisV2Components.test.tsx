@@ -1,0 +1,1012 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import React, { act, useRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { ThemeProvider, useTheme } from '@plannotator/ui/components/ThemeProvider';
+import type { Block } from '@plannotator/ui/types';
+import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
+import { AsisPlanTimeline } from '../AsisPlanTimeline';
+import {
+  ASIS_V2_SETTINGS_STORAGE_KEY,
+  AsisDecisionCapsule,
+  AsisFloatingSidebar,
+  AsisGateNotificationToast,
+  AsisGitPanelView,
+  AsisPlanHeaderBar,
+  AsisSettingsModal,
+  AsisSkillsView,
+  DEFAULT_ASIS_V2_SETTINGS,
+  loadAsisV2Settings,
+  useAsisDesktopGateNotifications,
+  type AsisV2BranchItem,
+  type AsisV2GateNotification,
+  type AsisV2PlanSummary,
+  type AsisV2SettingsState,
+} from './index';
+
+const hasDom = typeof document !== 'undefined';
+
+const EMOJI_RE = /[\p{Extended_Pictographic}]/u;
+const FORBIDDEN_CHROME_GLYPHS_RE = /[◧⎇⋮↩✕✓▾▸→←●]/u;
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function mount(node: React.ReactNode): Promise<HTMLElement> {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root?.render(node);
+  });
+  await settle();
+  return host;
+}
+
+function collectChromeText(container: HTMLElement): string {
+  const clone = container.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('[data-asis-user-title="true"]').forEach((el) => el.remove());
+  return clone.textContent ?? '';
+}
+
+function dispatchPointer(
+  target: EventTarget,
+  type: string,
+  init: { clientX?: number; clientY?: number; button?: number; pointerId?: number },
+): void {
+  const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+  const event = new EventCtor(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    button: init.button ?? 0,
+  });
+  Object.defineProperty(event, 'pointerId', {
+    value: init.pointerId ?? 1,
+    configurable: true,
+  });
+  target.dispatchEvent(event);
+}
+
+async function setInputValue(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+): Promise<void> {
+  const proto =
+    input instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+const SAMPLE_BRANCHES: AsisV2BranchItem[] = [
+  {
+    name: 'feat/migracion-vercel',
+    base: 'main',
+    agent: 'Codex Sol 6.2',
+    status: 'waiting',
+    sha: '721ccf0',
+    worktreePath: '/tmp/wt/vercel',
+  },
+  {
+    name: 'feat/vercel-dns',
+    base: 'feat/migracion-vercel',
+    agent: 'Codex Sol 6.2',
+    status: 'tests ok',
+  },
+  {
+    name: 'feat/vercel-env',
+    base: 'feat/migracion-vercel',
+    agent: 'Codex Sol 6.2',
+    status: 'running',
+  },
+];
+
+const SAMPLE_PLANS: AsisV2PlanSummary[] = [
+  {
+    id: 'plan-1',
+    title: '🐙 Bloque 1 Backend',
+    projectId: 'proj-asis',
+    projectName: 'asis',
+    version: 3,
+    viewingVersion: 3,
+    status: 'waiting',
+    pinned: true,
+    branches: SAMPLE_BRANCHES,
+    skillNames: ['orquestador-esceptico', 'agentes-rompedores'],
+  },
+  {
+    id: 'plan-2',
+    title: 'Migración DNS',
+    projectId: 'proj-beta',
+    projectName: 'acme-app',
+    version: 2,
+    viewingVersion: 1,
+    status: 'waiting',
+    hasConflict: true,
+    branches: [{ name: 'feat/dns', base: 'main', status: 'waiting' }],
+    skillNames: ['demo-brand-media'],
+  },
+  {
+    id: 'plan-settled',
+    title: 'Plan archivado',
+    projectId: 'proj-asis',
+    projectName: 'asis',
+    version: 1,
+    viewingVersion: 1,
+    status: 'settled',
+    branches: [{ name: 'main', base: null, status: 'settled' }],
+  },
+];
+
+const SAMPLE_SKILLS: SkillCatalogEntry[] = [
+  {
+    name: 'orquestador-esceptico',
+    root: 'claude',
+    description: 'Cuestiona supuestos antes de editar.',
+    humanOnly: false,
+    dir: '/skills/orquestador-esceptico',
+  },
+  {
+    name: 'agentes-rompedores',
+    root: 'plannotator',
+    description: 'Ejecuta breakers reales en sandbox.',
+    humanOnly: true,
+    dir: '/skills/agentes-rompedores',
+  },
+  {
+    name: 'catalogo-extra',
+    root: 'codex',
+    description: 'Skill no referenciada en el plan actual.',
+    humanOnly: false,
+    dir: '/skills/catalogo-extra',
+  },
+];
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  if (host) {
+    host.remove();
+    host = null;
+  }
+});
+
+describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
+  test('zero Unicode emojis or forbidden glyphs in UI chrome across all 6 components while preserving user plan title emoji', async () => {
+    const container = await mount(
+      <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro">
+        <div>
+          <AsisFloatingSidebar
+            activeView="plan"
+            onSelectView={() => {}}
+            plans={SAMPLE_PLANS}
+            activePlanId="plan-1"
+            onSelectPlan={() => {}}
+            onOpenSettings={() => {}}
+            activeSkillCount={2}
+            branchCount={3}
+            isUnifiedMode
+            isConnectedSse
+            onTogglePin={() => {}}
+            onToggleSettle={() => {}}
+          />
+          <AsisPlanHeaderBar
+            title="🐙 Bloque 1 Backend"
+            projectName="asis"
+            version={3}
+            viewingVersion={3}
+            status="waiting"
+            branches={SAMPLE_BRANCHES}
+            canRename
+            onRenameTitle={() => {}}
+            onToggleSettle={() => {}}
+            onOpenGitView={() => {}}
+            capsuleSlot={
+              <AsisDecisionCapsule
+                version={3}
+                canShowDiff
+                canEditMarkdown
+                onToggleEdit={() => {}}
+                activeSkillCount={2}
+                annotationCount={1}
+                onToggleDiff={() => {}}
+                onOpenSkills={() => {}}
+                onFeedback={() => {}}
+                onApprove={() => {}}
+              />
+            }
+          />
+          <AsisSkillsView
+            planTitle="🐙 Bloque 1 Backend"
+            markdown="Usamos /orquestador-esceptico en este plan."
+            initialCatalog={SAMPLE_SKILLS}
+          />
+          <AsisGitPanelView
+            planTitle="🐙 Bloque 1 Backend"
+            projectName="asis"
+            branches={SAMPLE_BRANCHES}
+            settings={DEFAULT_ASIS_V2_SETTINGS}
+            onOpenSettings={() => {}}
+          />
+          <AsisSettingsModal
+            open
+            onClose={() => {}}
+            settings={DEFAULT_ASIS_V2_SETTINGS}
+            onUpdateSettings={() => {}}
+            isUnifiedMode
+            isConnectedSse
+            activeProjectName="asis"
+            activePlanId="plan-1"
+          />
+          <AsisGateNotificationToast
+            enabled
+            notifications={[
+              {
+                id: 'gate-chrome-1',
+                planId: 'plan-1',
+                projectName: 'asis',
+                planTitle: '🐙 Bloque 1 Backend',
+                version: 3,
+              },
+            ]}
+            onOpenPlan={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </ThemeProvider>,
+    );
+
+    // User-provided plan title with emoji renders verbatim intact
+    const userTitles = [...container.querySelectorAll('[data-asis-user-title="true"]')].map(
+      (el) => el.textContent,
+    );
+    expect(userTitles.some((text) => text === '🐙 Bloque 1 Backend')).toBe(true);
+
+    // Chrome text (excluding user titles) contains ZERO Unicode emojis & ZERO forbidden symbol glyphs
+    const chromeText = collectChromeText(container);
+    expect(EMOJI_RE.test(chromeText)).toBe(false);
+    expect(FORBIDDEN_CHROME_GLYPHS_RE.test(chromeText)).toBe(false);
+
+    // All icons use Iconoir SVG <use href="#iconoir-...">
+    const uses = [...container.querySelectorAll('svg use')];
+    expect(uses.length).toBeGreaterThan(10);
+    for (const useEl of uses) {
+      expect(useEl.getAttribute('href')?.startsWith('#iconoir-')).toBe(true);
+    }
+  });
+
+  test('AsisFloatingSidebar: collapse/expand, live search, "/" shortcut, Settled fold, plan switch, Settings & SSE pill', async () => {
+    const selectedPlans: string[] = [];
+    const selectedViews: string[] = [];
+    let settingsOpened = 0;
+
+    const container = await mount(
+      <AsisFloatingSidebar
+        activeView="plan"
+        onSelectView={(v) => selectedViews.push(v)}
+        plans={SAMPLE_PLANS}
+        activePlanId="plan-1"
+        onSelectPlan={(id) => selectedPlans.push(id)}
+        onOpenSettings={() => {
+          settingsOpened += 1;
+        }}
+        activeSkillCount={2}
+        branchCount={3}
+        isUnifiedMode
+        isConnectedSse
+      />,
+    );
+
+    const sidebar = container.querySelector('[data-asis-v2-sidebar="true"]')!;
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+    expect(container.querySelector('[data-asis-sse-status="connected"]')?.textContent).toContain('SSE');
+
+    // Collapse via toggle button
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-asis-sidebar-toggle="true"]')!;
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+
+    // Global '/' expands sidebar and focuses search input
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }));
+    });
+    await settle();
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(document.activeElement).toBe(searchInput);
+
+    // Live search filters active plans (by project/skill/title)
+    await setInputValue(searchInput, 'demo-brand-media');
+    expect(container.querySelectorAll('[data-asis-active-plans="true"] [data-asis-plan-row]')).toHaveLength(1);
+    expect(container.querySelector('[data-asis-plan-row="plan-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-asis-plan-row="plan-1"]')).toBeNull();
+
+    // Clear search and verify plan switch
+    await setInputValue(searchInput, '');
+    const plan2Btn = container.querySelector<HTMLButtonElement>('[data-asis-plan-row="plan-2"] button')!;
+    await act(async () => {
+      plan2Btn.click();
+    });
+    expect(selectedPlans).toEqual(['plan-2']);
+
+    // Settled fold toggle reveals settled plans
+    expect(container.querySelector('[data-asis-settled-list="true"]')).toBeNull();
+    const settledToggle = container.querySelector<HTMLButtonElement>('[data-asis-settled-toggle="true"]')!;
+    await act(async () => {
+      settledToggle.click();
+    });
+    expect(container.querySelector('[data-asis-settled-list="true"] [data-asis-plan-row="plan-settled"]')).not.toBeNull();
+
+    // Settings button & Quick Git button
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-open-settings="true"]')!.click();
+      container.querySelector<HTMLButtonElement>('[data-asis-quick-git="true"]')!.click();
+    });
+    expect(settingsOpened).toBe(1);
+    expect(selectedViews).toEqual(['git']);
+  });
+
+  test('AsisPlanHeaderBar: 3 zones, multi-branch (+2) pill, popover open/Escape/Abrir Git, and inline rename', async () => {
+    const renamed: string[] = [];
+    let openedGit = 0;
+
+    const container = await mount(
+      <AsisPlanHeaderBar
+        title="Migración Vercel"
+        projectName="acme-app"
+        version={2}
+        viewingVersion={2}
+        status="waiting"
+        branches={SAMPLE_BRANCHES}
+        canRename
+        onRenameTitle={(next) => renamed.push(next)}
+        onOpenGitView={() => {
+          openedGit += 1;
+        }}
+        capsuleSlot={<div data-test-capsule-slot="true" />}
+      />,
+    );
+
+    // Must NOT use <header> element to preserve legacy header query contracts
+    expect(container.querySelector('header')).toBeNull();
+    expect(container.querySelector('[data-asis-v2-header="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-test-capsule-slot="true"]')).not.toBeNull();
+
+    // Branch pill displays multi-branch (+2) label and version
+    const branchBtn = container.querySelector<HTMLButtonElement>('[data-asis-branch-pill="true"]')!;
+    expect(branchBtn.textContent).toContain('feat/migracion-vercel (+2) · v2');
+    expect(branchBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // Open branch popover
+    await act(async () => {
+      branchBtn.click();
+    });
+    expect(branchBtn.getAttribute('aria-expanded')).toBe('true');
+    const popover = container.querySelector('[data-asis-branch-popover="true"]')!;
+    expect(popover).not.toBeNull();
+    expect(popover.textContent).toContain('feat/vercel-dns');
+    expect(popover.textContent).toContain('feat/vercel-env');
+
+    // Escape closes popover and restores focus to branch button
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[data-asis-branch-popover="true"]')).toBeNull();
+    expect(document.activeElement).toBe(branchBtn);
+
+    // Open again and click "Abrir Git · Push & Merge"
+    await act(async () => {
+      branchBtn.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-open-git-from-popover="true"]')!.click();
+    });
+    expect(openedGit).toBe(1);
+    expect(container.querySelector('[data-asis-branch-popover="true"]')).toBeNull();
+
+    // Inline rename: edit -> Enter saves
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Renombrar plan"]')!;
+    await act(async () => {
+      editBtn.click();
+    });
+    const renameInput = container.querySelector<HTMLInputElement>('input[aria-label="Editar título del plan"]')!;
+    expect(renameInput).not.toBeNull();
+    await setInputValue(renameInput, 'Migración Vercel v2');
+    await act(async () => {
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(renamed).toEqual(['Migración Vercel v2']);
+  });
+
+  test('AsisDecisionCapsule: 4px drag threshold, detach + undo re-anchor, comment drawer submit, and 409 conflict guard', async () => {
+    const quickComments: string[] = [];
+    let approveCalls = 0;
+    let adoptCalls = 0;
+
+    const CapsuleHarness: React.FC<{ conflict?: { expectedVersion: number; currentVersion: number } | null }> = ({
+      conflict = null,
+    }) => {
+      const stageRef = useRef<HTMLDivElement>(null);
+      const headerRef = useRef<HTMLDivElement>(null);
+      return (
+        <div ref={stageRef} style={{ width: '900px', height: '600px', position: 'relative' }}>
+          <div ref={headerRef}>
+            <AsisDecisionCapsule
+              boundsRef={stageRef}
+              headerRef={headerRef}
+              planLabel="asis / Bloque 2 v1"
+              version={1}
+              conflict={conflict}
+              onAdoptLatestConflict={() => {
+                adoptCalls += 1;
+              }}
+              canShowDiff
+              onToggleDiff={() => {}}
+              onOpenSkills={() => {}}
+              onAddQuickComment={(text) => quickComments.push(text)}
+              onFeedback={() => {}}
+              onApprove={() => {
+                approveCalls += 1;
+              }}
+            />
+          </div>
+        </div>
+      );
+    };
+
+    const container = await mount(<CapsuleHarness />);
+    const wrap = container.querySelector<HTMLElement>('[data-asis-capsule-wrap="true"]')!;
+    const dragHandle = container.querySelector<HTMLButtonElement>('[data-asis-capsule-drag="true"]')!;
+    const stage = wrap.parentElement!.parentElement!;
+    stage.getBoundingClientRect = () => new DOMRect(0, 0, 900, 600);
+    wrap.getBoundingClientRect = () =>
+      new DOMRect(Number.parseFloat(wrap.style.left) || 0, Number.parseFloat(wrap.style.top) || 0, 350, 40);
+    const commentToggle = container.querySelector<HTMLButtonElement>('[data-asis-capsule-comment="true"]')!;
+    const drawer = container.querySelector('[data-asis-comment-drawer="true"]')!;
+
+    // Below 4px threshold: stays docked
+    await act(async () => {
+      dispatchPointer(dragHandle, 'pointerdown', { clientX: 100, clientY: 20, button: 0, pointerId: 7 });
+      dispatchPointer(dragHandle, 'pointermove', { clientX: 102, clientY: 21, button: 0, pointerId: 7 });
+    });
+    expect(wrap.getAttribute('data-detached')).toBe('false');
+    expect(container.querySelector('[data-asis-capsule-dock="true"]')).toBeNull();
+
+    // Past 4px threshold: detaches and reveals re-anchor undo button
+    await act(async () => {
+      dispatchPointer(dragHandle, 'pointermove', { clientX: 140, clientY: 570, button: 0, pointerId: 7 });
+      dispatchPointer(dragHandle, 'pointerup', { clientX: 140, clientY: 570, button: 0, pointerId: 7 });
+    });
+    expect(wrap.getAttribute('data-detached')).toBe('true');
+    const dockBtn = container.querySelector<HTMLButtonElement>('[data-asis-capsule-dock="true"]')!;
+    expect(dockBtn).not.toBeNull();
+    expect(dockBtn.getAttribute('aria-label')).toBe('Volver a anclar la cápsula');
+
+    await act(async () => {
+      commentToggle.click();
+    });
+    expect(drawer.classList.contains('is-open')).toBe(true);
+    expect(drawer.classList.contains('opens-up')).toBe(true);
+
+    // Click undo re-anchors capsule back to docked center-top
+    await act(async () => {
+      dockBtn.click();
+    });
+    expect(wrap.getAttribute('data-detached')).toBe('false');
+    expect(container.querySelector('[data-asis-capsule-dock="true"]')).toBeNull();
+    expect(drawer.classList.contains('opens-up')).toBe(false);
+
+    // General Comment drawer attaches the draft.
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Escribir comentario general"]')!;
+    await setInputValue(textarea, 'Validar contraste en Papel Puro');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-drawer-attach="true"]')!.click();
+    });
+    expect(quickComments).toEqual(['Validar contraste en Papel Puro']);
+    expect(drawer.classList.contains('is-open')).toBe(false);
+
+    // Re-render in 409 Conflict state: blind Approve is blocked and Cargar v2 calls onAdoptLatestConflict
+    await act(async () => {
+      root?.render(<CapsuleHarness conflict={{ expectedVersion: 1, currentVersion: 2 }} />);
+    });
+    await settle();
+
+    expect(container.querySelector('[data-asis-capsule="true"]')?.getAttribute('data-conflict')).toBe('true');
+    expect(container.querySelector('[data-asis-capsule-approve="true"]')).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')?.disabled).toBe(true);
+    const adoptBtn = container.querySelector<HTMLButtonElement>('[data-asis-conflict-adopt="true"]')!;
+    expect(adoptBtn).not.toBeNull();
+    expect(adoptBtn.textContent).toContain('Cargar v2');
+
+    await act(async () => {
+      adoptBtn.click();
+    });
+    expect(adoptCalls).toBe(1);
+    expect(approveCalls).toBe(0);
+  });
+
+  test('AsisSkillsView & AsisGitPanelView: active skills detection + honest Bloque 1.5 disabled Git controls', async () => {
+    const container = await mount(
+      <div>
+        <AsisSkillsView
+          planTitle="Bloque 2 UI"
+          markdown="Aplicamos /orquestador-esceptico y $agentes-rompedores."
+          initialCatalog={SAMPLE_SKILLS}
+        />
+        <AsisGitPanelView
+          planTitle="Bloque 2 UI"
+          projectName="asis"
+          branches={SAMPLE_BRANCHES}
+          settings={{ conventionalCommits: true, requireNeonReviewBeforePush: true }}
+        />
+      </div>,
+    );
+
+    // Active skills grid detects only the 2 referenced skills
+    const activeCards = container.querySelectorAll('[data-asis-active-skills-grid="true"] [data-asis-skill-card]');
+    expect(activeCards).toHaveLength(2);
+    expect(container.querySelector('[data-asis-installed-skills-list="true"]')).toBeNull();
+
+    // Expanding installed catalog reveals the remaining unreferenced skill
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-installed-skills-toggle="true"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-asis-installed-skills-list="true"] [data-asis-skill-card="catalogo-extra"]'),
+    ).not.toBeNull();
+
+    // Git view renders branch tree and explicitly disabled Bloque 1.5 controls (zero fake push)
+    const gitView = container.querySelector('[data-asis-git-view="true"]')!;
+    expect(gitView.textContent).toContain('feat/migracion-vercel');
+    expect(gitView.textContent).toContain('feat/vercel-dns');
+    const groupBtn = gitView.querySelector<HTMLButtonElement>('[data-asis-git-group-btn="true"]')!;
+    const pushBtn = gitView.querySelector<HTMLButtonElement>('[data-asis-git-push-btn="true"]')!;
+    expect(groupBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+  });
+
+  test('AsisSettingsModal: 5 tabs, Apariencia switches real ThemeProvider mode (light -> dark), and Escape closes modal', async () => {
+    let closed = 0;
+    const settingsPatchLog: Array<Partial<AsisV2SettingsState>> = [];
+    let observedMode = '';
+
+    const ModeObserver: React.FC = () => {
+      const { mode } = useTheme();
+      observedMode = mode;
+      return null;
+    };
+
+    const container = await mount(
+      <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro">
+        <ModeObserver />
+        <AsisSettingsModal
+          open
+          onClose={() => {
+            closed += 1;
+          }}
+          settings={DEFAULT_ASIS_V2_SETTINGS}
+          onUpdateSettings={(patch) => settingsPatchLog.push(patch)}
+          isUnifiedMode
+          isConnectedSse
+          activeProjectName="asis"
+          activePlanId="plan-1"
+        />
+      </ThemeProvider>,
+    );
+
+    // Renders all 5 tabs
+    const tabs = container.querySelectorAll('[data-asis-settings-tab]');
+    expect(tabs).toHaveLength(5);
+
+    // Toggle a setting in General
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-setting-toggle="blockBlind409"]')!.click();
+    });
+    expect(settingsPatchLog).toEqual([{ blockBlind409: false }]);
+
+    // Switch to Apariencia tab and toggle ThemeProvider light -> dark
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-settings-tab="appearance"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-mode-option="light"]')!.click();
+    });
+    expect(observedMode).toBe('light');
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-mode-option="dark"]')!.click();
+    });
+    expect(observedMode).toBe('dark');
+    expect(document.documentElement.classList.contains('light')).toBe(false);
+
+    // Escape closes modal
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(closed).toBe(1);
+  });
+
+  test('AsisPlanTimeline: uses Iconoir icon instead of arrow glyph and renders optional modeLabel badge', async () => {
+    const blocks: Block[] = [
+      { id: 'b1', type: 'heading', level: 1, content: 'Arquitectura', order: 0, startLine: 1 },
+      { id: 'b2', type: 'heading', level: 2, content: 'Pruebas', order: 1, startLine: 5 },
+    ];
+
+    const container = await mount(
+      <AsisPlanTimeline
+        blocks={blocks}
+        annotations={[]}
+        activeSection="b1"
+        onNavigate={() => {}}
+        onOpenTree={() => {}}
+        modeLabel="Cambios"
+      />,
+    );
+
+    const backBtn = container.querySelector('#back-to-tree')!;
+    expect(backBtn.textContent).not.toContain('←');
+    expect(backBtn.querySelector('svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
+
+    const modeBadge = container.querySelector('[data-asis-timeline-mode="Cambios"]')!;
+    expect(modeBadge).not.toBeNull();
+    expect(modeBadge.textContent).toContain('Fija · Cambios');
+    expect(FORBIDDEN_CHROME_GLYPHS_RE.test(container.textContent ?? '')).toBe(false);
+  });
+
+  test('AsisGateNotificationToast: renders title/subtitle/actions, preserves user emoji with zero chrome emojis, fires callbacks, and hides when disabled', async () => {
+    const opened: string[] = [];
+    const dismissed: string[] = [];
+    const notifications: AsisV2GateNotification[] = [
+      {
+        id: 'notif-1',
+        planId: 'plan-42',
+        projectName: 'asis',
+        planTitle: '🐙 Bloque 2 UI',
+        version: 4,
+      },
+    ];
+
+    const container = await mount(
+      <AsisGateNotificationToast
+        notifications={notifications}
+        enabled
+        onOpenPlan={(id) => opened.push(id)}
+        onDismiss={(id) => dismissed.push(id)}
+      />,
+    );
+
+    const region = container.querySelector('[data-asis-v2-gate-toasts="true"]')!;
+    expect(region).not.toBeNull();
+    expect(region.getAttribute('role')).toBe('region');
+    expect(region.getAttribute('aria-label')).toBe('Notificaciones de planes');
+
+    const titleEl = container.querySelector('.asis-v2-gate-toast-title')!;
+    expect(titleEl.textContent).toBe('asis · 🐙 Bloque 2 UI (v4)');
+    expect(container.querySelector('.asis-v2-gate-toast-sub')?.textContent).toBe(
+      'esperando feedback',
+    );
+
+    // User emoji preserved in planTitle; zero emojis or forbidden glyphs in UI chrome
+    expect(container.querySelector('[data-asis-user-title="true"]')?.textContent).toBe(
+      '🐙 Bloque 2 UI',
+    );
+    const chromeText = collectChromeText(container);
+    expect(EMOJI_RE.test(chromeText)).toBe(false);
+    expect(FORBIDDEN_CHROME_GLYPHS_RE.test(chromeText)).toBe(false);
+
+    // Iconoir icons wired for bell, arrow-right, and xmark
+    const hrefs = [...container.querySelectorAll('svg use')].map((el) =>
+      el.getAttribute('href'),
+    );
+    expect(hrefs).toContain('#iconoir-bell');
+    expect(hrefs).toContain('#iconoir-arrow-right');
+    expect(hrefs).toContain('#iconoir-xmark');
+
+    // Clicking "Ir al plan" invokes onOpenPlan(id)
+    const openBtn = container.querySelector<HTMLButtonElement>(
+      '[data-asis-gate-toast-open="notif-1"]',
+    )!;
+    expect(openBtn.textContent).toContain('Ir al plan');
+    await act(async () => {
+      openBtn.click();
+    });
+    expect(opened).toEqual(['notif-1']);
+
+    // Clicking dismiss invokes onDismiss(id)
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Descartar notificación"]',
+    )!;
+    await act(async () => {
+      dismissBtn.click();
+    });
+    expect(dismissed).toEqual(['notif-1']);
+
+    // Hides completely when enabled={false}
+    await act(async () => {
+      root?.render(
+        <AsisGateNotificationToast
+          notifications={notifications}
+          enabled={false}
+          onOpenPlan={() => {}}
+          onDismiss={() => {}}
+        />,
+      );
+    });
+    await settle();
+    expect(container.querySelector('[data-asis-v2-gate-toasts="true"]')).toBeNull();
+  });
+
+  test('loadAsisV2Settings: defaults inAppGateNotifications=true and desktopPushNotifications=false for legacy storage payloads', () => {
+    const previousRaw = window.localStorage.getItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+    try {
+      window.localStorage.setItem(
+        ASIS_V2_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          autoGroupWorktrees: false,
+          blockBlind409: true,
+        }),
+      );
+      const loaded = loadAsisV2Settings();
+      expect(loaded.autoGroupWorktrees).toBe(false);
+      expect(loaded.blockBlind409).toBe(true);
+      expect(loaded.inAppGateNotifications).toBe(true);
+      expect(loaded.desktopPushNotifications).toBe(false);
+    } finally {
+      if (previousRaw === null) {
+        window.localStorage.removeItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(ASIS_V2_SETTINGS_STORAGE_KEY, previousRaw);
+      }
+    }
+  });
+
+  test('AsisSettingsModal General tab: exposes notification toggles and invokes Notification.requestPermission() on desktop push toggle', async () => {
+    const originalNotificationDesc = Object.getOwnPropertyDescriptor(window, 'Notification');
+    let permissionCalls = 0;
+    let nextPermission: NotificationPermission = 'granted';
+
+    class MockNotification {
+      static permission: NotificationPermission = 'default';
+      static async requestPermission(): Promise<NotificationPermission> {
+        permissionCalls += 1;
+        MockNotification.permission = nextPermission;
+        return nextPermission;
+      }
+    }
+
+    Object.defineProperty(window, 'Notification', {
+      value: MockNotification,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const patches: Array<Partial<AsisV2SettingsState>> = [];
+      const container = await mount(
+        <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro">
+          <AsisSettingsModal
+            open
+            onClose={() => {}}
+            settings={DEFAULT_ASIS_V2_SETTINGS}
+            onUpdateSettings={(patch) => patches.push(patch)}
+          />
+        </ThemeProvider>,
+      );
+
+      const inAppToggle = container.querySelector<HTMLButtonElement>(
+        '[data-asis-setting-toggle="inAppGateNotifications"]',
+      )!;
+      const desktopToggle = container.querySelector<HTMLButtonElement>(
+        '[data-asis-setting-toggle="desktopPushNotifications"]',
+      )!;
+      expect(inAppToggle).not.toBeNull();
+      expect(desktopToggle).not.toBeNull();
+      expect(inAppToggle.getAttribute('aria-checked')).toBe('true');
+      expect(desktopToggle.getAttribute('aria-checked')).toBe('false');
+
+      // Toggle in-app gate notifications OFF
+      await act(async () => {
+        inAppToggle.click();
+      });
+      expect(patches[0]).toEqual({ inAppGateNotifications: false });
+
+      // Toggle desktop push ON when permission is granted
+      await act(async () => {
+        desktopToggle.click();
+      });
+      await settle();
+      expect(permissionCalls).toBe(1);
+      expect(patches[1]).toEqual({ desktopPushNotifications: true });
+      expect(container.querySelector('[data-asis-desktop-push-status]')).toBeNull();
+
+      // Toggle desktop push ON when permission is denied -> shows inline warning note & keeps false
+      MockNotification.permission = 'default';
+      nextPermission = 'denied';
+      await act(async () => {
+        desktopToggle.click();
+      });
+      await settle();
+      expect(permissionCalls).toBe(2);
+      expect(patches[2]).toEqual({ desktopPushNotifications: false });
+      const statusNote = container.querySelector('[data-asis-desktop-push-status="denied"]')!;
+      expect(statusNote).not.toBeNull();
+      expect(statusNote.querySelector('svg use')?.getAttribute('href')).toBe(
+        '#iconoir-warning-triangle',
+      );
+      expect(EMOJI_RE.test(statusNote.textContent ?? '')).toBe(false);
+    } finally {
+      if (originalNotificationDesc) {
+        Object.defineProperty(window, 'Notification', originalNotificationDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).Notification;
+      }
+    }
+  });
+
+  test('useAsisDesktopGateNotifications: fires only when enabled && document.hidden && granted, deduplicates, and onclick focuses + opens plan', async () => {
+    const originalNotificationDesc = Object.getOwnPropertyDescriptor(window, 'Notification');
+    const originalHiddenDesc = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const originalFocusDesc = Object.getOwnPropertyDescriptor(window, 'focus');
+
+    let isHidden = true;
+    let focusCalls = 0;
+    const opened: string[] = [];
+    const created: Array<{
+      title: string;
+      options?: NotificationOptions;
+      onclick: (() => void) | null;
+      closed: boolean;
+    }> = [];
+
+    class MockDesktopNotification {
+      static permission: NotificationPermission = 'granted';
+      title: string;
+      options?: NotificationOptions;
+      onclick: (() => void) | null = null;
+      closed = false;
+
+      constructor(title: string, options?: NotificationOptions) {
+        this.title = title;
+        this.options = options;
+        created.push(this);
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    Object.defineProperty(window, 'Notification', {
+      value: MockDesktopNotification,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(document, 'hidden', {
+      get: () => isHidden,
+      configurable: true,
+    });
+    Object.defineProperty(window, 'focus', {
+      value: () => {
+        focusCalls += 1;
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const sampleNotif: AsisV2GateNotification = {
+      id: 'gate-1',
+      planId: 'plan-99',
+      projectName: 'acme-app',
+      planTitle: 'Migración R2',
+      version: 3,
+    };
+
+    const HookHarness: React.FC<{
+      notifications: AsisV2GateNotification[];
+      enabled: boolean;
+    }> = ({ notifications, enabled }) => {
+      useAsisDesktopGateNotifications({
+        notifications,
+        enabled,
+        onOpenPlan: (id) => opened.push(id),
+      });
+      return null;
+    };
+
+    try {
+      // Disabled -> does not fire
+      await mount(<HookHarness notifications={[sampleNotif]} enabled={false} />);
+      expect(created).toHaveLength(0);
+
+      // Visible tab (document.hidden === false) -> does not fire
+      isHidden = false;
+      await act(async () => {
+        root?.render(<HookHarness notifications={[sampleNotif]} enabled />);
+      });
+      await settle();
+      expect(created).toHaveLength(0);
+
+      // Hidden tab but permission !== 'granted' -> does not fire
+      isHidden = true;
+      MockDesktopNotification.permission = 'default';
+      await act(async () => {
+        root?.render(<HookHarness notifications={[{ ...sampleNotif }]} enabled />);
+      });
+      await settle();
+      expect(created).toHaveLength(0);
+
+      // enabled && document.hidden && permission === 'granted' -> fires once
+      MockDesktopNotification.permission = 'granted';
+      await act(async () => {
+        root?.render(<HookHarness notifications={[{ ...sampleNotif }]} enabled />);
+      });
+      await settle();
+      expect(created).toHaveLength(1);
+      expect(created[0].title).toBe('acme-app · Migración R2 (v3)');
+      expect(created[0].options).toEqual({
+        body: 'Esperando feedback en Asis',
+        tag: 'asis-gate-gate-1',
+      });
+
+      // Repeated renders with same notification ID are deduplicated
+      await act(async () => {
+        root?.render(<HookHarness notifications={[{ ...sampleNotif }]} enabled />);
+      });
+      await settle();
+      expect(created).toHaveLength(1);
+
+      // Triggering onclick focuses window, calls onOpenPlan(id), and closes notification
+      created[0].onclick?.();
+      expect(focusCalls).toBe(1);
+      expect(opened).toEqual(['gate-1']);
+      expect(created[0].closed).toBe(true);
+
+      // Dismissing notification prunes its ID so a future re-arrival can fire cleanly
+      await act(async () => {
+        root?.render(<HookHarness notifications={[]} enabled />);
+      });
+      await settle();
+      await act(async () => {
+        root?.render(<HookHarness notifications={[{ ...sampleNotif }]} enabled />);
+      });
+      await settle();
+      expect(created).toHaveLength(2);
+    } finally {
+      if (originalNotificationDesc) {
+        Object.defineProperty(window, 'Notification', originalNotificationDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).Notification;
+      }
+      if (originalHiddenDesc) {
+        Object.defineProperty(document, 'hidden', originalHiddenDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).hidden;
+      }
+      if (originalFocusDesc) {
+        Object.defineProperty(window, 'focus', originalFocusDesc);
+      } else {
+        delete (window as unknown as Record<string, unknown>).focus;
+      }
+    }
+  });
+});

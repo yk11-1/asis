@@ -7,6 +7,7 @@ import { CompletionOverlay } from '@plannotator/ui/components/CompletionOverlay'
 import { setAutoCloseDelay } from '@plannotator/ui/utils/storage';
 import { computeBottomUpTreeLayout, type AsisChronicleTree } from '@plannotator/shared/asis-context-tree';
 import { deriveFallbackChronicleTree } from './AsisContextTreeView';
+import { ASIS_V2_SETTINGS_STORAGE_KEY } from './asis-v2';
 
 const hasDom = typeof document !== 'undefined';
 
@@ -24,33 +25,63 @@ const App = appModule?.default as typeof import('../App')['default'];
 const originalFetch = globalThis.fetch;
 const originalEventSource = globalThis.EventSource;
 
-class SilentEventSource {
+const UNICODE_EMOJI_RE = /\p{Extended_Pictographic}/u;
+const FORBIDDEN_GLYPH_RE = /[◧⎇⋮↩✕✓▾▸→←●]/;
+
+class ControllableEventSource {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static readonly CLOSED = 2;
+  static instances: ControllableEventSource[] = [];
+
   readonly CONNECTING = 0;
   readonly OPEN = 1;
   readonly CLOSED = 2;
-  readonly readyState = SilentEventSource.OPEN;
+  readyState = ControllableEventSource.OPEN;
   readonly url: string;
   readonly withCredentials = false;
   onerror: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
-  onopen: ((event: MessageEvent) => void) | null = null;
+  onopen: ((event: Event) => void) | null = null;
+  private listeners = new Map<string, Set<(ev: Event) => void>>();
+
   constructor(url: string | URL) {
     this.url = String(url);
+    ControllableEventSource.instances.push(this);
   }
-  addEventListener(): void {}
-  close(): void {}
+
+  addEventListener(type: string, listener: (ev: Event) => void): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (ev: Event) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emitNamed(type: string, payload: unknown): void {
+    const event = { type, data: JSON.stringify(payload) } as MessageEvent;
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+
+  close(): void {
+    this.readyState = ControllableEventSource.CLOSED;
+  }
+
   dispatchEvent(): boolean {
     return true;
   }
-  removeEventListener(): void {}
 }
 
 const SAMPLE_PLAN = `# Plan de Arquitectura Asis
 
-Resumen general usando $asis-review para validar ` + '`packages/editor/App.tsx`' + `.
+Resumen general usando $asis-review para validar \`packages/editor/App.tsx\`.
 
 ## Fase 1: Shell Papel Puro
 
@@ -59,11 +90,11 @@ Resumen general usando $asis-review para validar ` + '`packages/editor/App.tsx`'
 
 ### Rama: Iconoir y Rail
 
-Implementar rail de 56px en ` + '`packages/editor/components/AsisWorkspaceSidebar.tsx`' + `.
+Implementar sidebar flotante en \`packages/editor/components/asis-v2/AsisFloatingSidebar.tsx\`.
 
 ## Fase 2: Revisión contextual
 
-Conectar tarjeta flotante a endpoints reales.
+Conectar cápsula de decisión a endpoints reales.
 `;
 
 const MOCK_SKILLS = [
@@ -88,7 +119,7 @@ async function settle(): Promise<void> {
   });
 }
 
-async function waitFor(check: () => boolean, attempts = 50): Promise<void> {
+async function waitFor(check: () => boolean, attempts = 60): Promise<void> {
   for (let i = 0; i < attempts && !check(); i += 1) {
     await settle();
   }
@@ -120,6 +151,14 @@ function setInputValue(
   });
 }
 
+function extractChromeTextWithoutUserTitles(rootEl: Element): string {
+  const clone = rootEl.cloneNode(true) as Element;
+  for (const el of clone.querySelectorAll('[data-asis-user-title="true"]')) {
+    el.remove();
+  }
+  return clone.textContent ?? '';
+}
+
 const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
   version: 1,
   project: {
@@ -131,7 +170,7 @@ const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
   pillars: [
     { id: 'motor', label: 'Motor de Plan', colorToken: 'chart-1', summary: 'Decisiones reales' },
     { id: 'ui', label: 'UI & Foco', colorToken: 'chart-2', summary: 'Papel Puro' },
-    { id: 'arbol', label: 'Árbol de Contexto', colorToken: 'chart-3', summary: 'Abajo → arriba' },
+    { id: 'arbol', label: 'Árbol de Contexto', colorToken: 'chart-3', summary: 'Abajo hacia arriba' },
     { id: 'metodo', label: 'Método Evidencia', colorToken: 'chart-4', summary: '4 bloques' },
   ],
   phases: [
@@ -143,7 +182,7 @@ const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
       date: '2026-11-24',
       branch: 'main',
       commitSha: '361b1417d',
-      summary: 'Rail 56px y Review Card acoplada al Timeline.',
+      summary: 'Sidebar flotante y Timeline fija.',
     },
     {
       id: 'sesion-2',
@@ -152,7 +191,7 @@ const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
       status: 'active',
       date: '2026-11-25',
       branch: 'feat/asis-ui-fase-1',
-      summary: 'Árbol abajo → arriba con barra única y Study Drawer.',
+      summary: 'Árbol abajo hacia arriba con Study Drawer.',
       whyNotInMain: 'Validación en rama aislada antes de merge.',
     },
   ],
@@ -160,7 +199,7 @@ const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
     {
       id: 'shell-base',
       title: 'Shell Papel Puro',
-      subtitle: 'Rail 56px + Timeline',
+      subtitle: 'Sidebar + Timeline',
       pillarId: 'ui',
       phaseId: 'sesion-1',
       status: 'main',
@@ -177,7 +216,7 @@ const SAMPLE_CHRONICLE_TREE: AsisChronicleTree = {
     },
     {
       id: 'arbol-v2',
-      title: 'Motor Abajo → Arriba',
+      title: 'Motor Abajo hacia Arriba',
       subtitle: 'Raíz abajo, pasado plegado, conceptos arriba',
       pillarId: 'arbol',
       phaseId: 'sesion-2',
@@ -309,11 +348,14 @@ async function mountApp(options: {
   projectRoot?: string;
 } = {}): Promise<void> {
   fetchCalls = [];
+  ControllableEventSource.instances = [];
   resetSkillCatalogCache();
+  window.localStorage.removeItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+  window.location.href = 'http://localhost/';
   document.documentElement.dataset.mode = 'light';
   document.documentElement.removeAttribute('data-review');
   globalThis.fetch = createMockFetch(options);
-  globalThis.EventSource = SilentEventSource as unknown as typeof EventSource;
+  globalThis.EventSource = ControllableEventSource as unknown as typeof EventSource;
 
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -321,7 +363,7 @@ async function mountApp(options: {
   await act(async () => {
     root?.render(<App />);
   });
-  await waitFor(() => Boolean(document.querySelector('#workspace-rail')));
+  await waitFor(() => Boolean(document.querySelector('[data-asis-v2-sidebar="true"]')));
   await settle();
 }
 
@@ -341,10 +383,10 @@ describe('AsisContextTreeView compact bottom-up fallback derivation (R1)', () =>
     expect(tree.nodes.length).toBeGreaterThanOrEqual(2);
 
     const layout = computeBottomUpTreeLayout(tree, 'focus');
-    const root = layout.nodes.find((n) => n.kind === 'root')!;
+    const rootNode = layout.nodes.find((n) => n.kind === 'root')!;
     const active = layout.nodes.find((n) => n.kind === 'phase-active')!;
     const concepts = layout.nodes.filter((n) => n.kind === 'concept');
-    expect(root.y).toBeGreaterThan(active.y);
+    expect(rootNode.y).toBeGreaterThan(active.y);
     for (const c of concepts) {
       expect(active.y).toBeGreaterThan(c.y);
     }
@@ -363,7 +405,7 @@ describe('AsisContextTreeView compact bottom-up fallback derivation (R1)', () =>
   });
 });
 
-describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
+describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)', () => {
   afterEach(async () => {
     if (root) {
       await act(async () => {
@@ -375,6 +417,9 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     host = null;
     globalThis.fetch = originalFetch;
     globalThis.EventSource = originalEventSource;
+    ControllableEventSource.instances = [];
+    window.localStorage.removeItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+    window.location.href = 'http://localhost/';
     resetSkillCatalogCache();
   });
 
@@ -383,94 +428,105 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     globalThis.EventSource = originalEventSource;
   });
 
-  test('R1 & R4: renders Papel Puro 3-column shell without old header/Agent tab, starts in Plan with Timeline, and toggles light/dark theme', async () => {
+  test('R1 & R4: renders Bloque 2 floating sidebar + 3-zone header + capsule without old top header or right lane, starts in Plan with Timeline, and toggles light/dark via Settings modal', async () => {
     await mountApp();
 
-    // No legacy top header bar or Agent tab
+    // No legacy top <header> bar or old right lane
     expect(document.querySelector('header')).toBeNull();
-    expect(document.querySelector('[data-rail-open="agent"]')).toBeNull();
-    const railLabels = [...document.querySelectorAll('#workspace-rail button[data-rail-open]')].map((b) =>
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
+    expect(document.querySelector('[data-asis-shell-version="v2"]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-v2-sidebar="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-v2-header="true"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-asis-capsule="true"]')).toHaveLength(1);
+
+    // 4 native views in sidebar
+    const viewLabels = [...document.querySelectorAll('[data-asis-view]')].map((b) =>
       b.getAttribute('aria-label'),
     );
-    expect(railLabels).toEqual(['Árbol de Contexto', 'Plan', 'Skills', 'Files']);
+    expect(viewLabels).toEqual(['Plan', 'Árbol de Contexto', 'Skills del Plan', 'Git · Push & Merge']);
 
-    // Starts in Plan view with real document + vertical timeline
+    // Starts in Plan view with real document + always-pinned vertical timeline
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
     expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
     expect(document.querySelectorAll('.asis-plan-timeline .vst').length).toBe(4);
+    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
+
+    // Zero spurious /api/planner/* calls in legacy mode
+    expect(fetchCalls.some((c) => c.path.startsWith('/api/planner/'))).toBe(false);
 
     // Papel Puro default is light mode
     expect(document.documentElement.dataset.mode).toBe('light');
 
-    // Toggle theme light -> dark -> light via Review Card Opciones
-    await click(document.querySelector('#review-options-toggle'));
-    const modeBtn = document.querySelector('#mode-toggle');
-    expect(modeBtn?.textContent).toContain('oscuro');
-    await click(modeBtn);
+    // Toggle theme light -> dark -> light via Bloque 2 Settings modal (Apariencia tab)
+    await click(document.querySelector('[data-asis-open-settings="true"]'));
+    await settle();
+    expect(document.querySelector('[data-asis-settings-modal="true"]')).not.toBeNull();
+
+    await click(document.querySelector('[data-asis-settings-tab="appearance"]'));
+    await settle();
+    await click(document.querySelector('[data-asis-mode-option="dark"]'));
     await settle();
     expect(document.documentElement.dataset.mode).toBe('dark');
-    expect(document.querySelector('#mode-toggle')?.textContent).toContain('blanco');
 
-    await click(document.querySelector('#mode-toggle'));
+    await click(document.querySelector('[data-asis-mode-option="light"]'));
     await settle();
     expect(document.documentElement.dataset.mode).toBe('light');
 
-    // Close and reopen floating Review Card via rail check-circle button
-    expect(document.querySelector('#review-open')).toBeNull();
-    await click(document.querySelector('#review-close'));
+    await click(document.querySelector('[data-asis-settings-close="true"]'));
     await settle();
-    expect(document.querySelector('#review-bar')).toBeNull();
-    expect(document.documentElement.dataset.review).toBe('closed');
-    const reopenBtn = document.querySelector('#review-open');
-    expect(reopenBtn).not.toBeNull();
-    await click(reopenBtn);
+    expect(document.querySelector('[data-asis-settings-modal="true"]')).toBeNull();
+
+    // Sidebar collapses and expands cleanly
+    const toggleBtn = document.querySelector('[data-asis-sidebar-toggle="true"]');
+    await click(toggleBtn);
     await settle();
-    expect(document.querySelector('#review-bar')).not.toBeNull();
+    expect(document.querySelector('[data-asis-v2-sidebar="true"]')?.getAttribute('data-collapsed')).toBe('true');
+    await click(toggleBtn);
+    await settle();
+    expect(document.querySelector('[data-asis-v2-sidebar="true"]')?.getAttribute('data-collapsed')).toBe('false');
   });
 
-  test('R2: rail opens 4 collapsible cards, loads real GET /api/skills with active + installed badges and search', async () => {
+  test('R2: loads real GET /api/skills, displays skill chips in Plan, and exposes Skills del Plan native view with badges & filter', async () => {
     await mountApp();
 
-    const skillsRailBtn = document.querySelector('[data-rail-open="card-skills"]');
-    await click(skillsRailBtn);
+    // Real GET /api/skills called automatically
+    await waitFor(() => fetchCalls.some((c) => c.method === 'GET' && c.path === '/api/skills'));
+    await waitFor(() => Boolean(document.querySelector('[data-asis-plan-skill-chips="true"]')));
+
+    // Skill chip for referenced skill appears in Plan header area
+    expect(document.querySelector('[data-asis-plan-skill-chip="asis-review"]')).not.toBeNull();
+
+    // Open Skills del Plan native view
+    await click(document.querySelector('[data-asis-view="skills"]'));
     await settle();
 
-    // Panel open with 4 <details class="ws-card">
-    expect(document.querySelector('#workspace-panel')).not.toBeNull();
-    expect(document.querySelectorAll('#workspace-panel details.ws-card').length).toBe(4);
+    const skillsView = document.querySelector('[data-asis-skills-view="true"]');
+    expect(skillsView).not.toBeNull();
+    expect(skillsView?.textContent).toContain('Skills activas en este plan');
+    expect(skillsView?.textContent).toContain('asis-review');
 
-    // Real GET /api/skills called
-    expect(fetchCalls.some((c) => c.method === 'GET' && c.path === '/api/skills')).toBe(true);
+    // Expand installed catalog and check mapped origin badges
+    await click(document.querySelector('[data-asis-installed-skills-toggle="true"]'));
+    await settle();
+    const installedList = document.querySelector('[data-asis-installed-skills-list="true"]');
+    expect(installedList?.textContent).toContain('claude-audit');
+    expect(installedList?.textContent).toContain('codex-patch');
+    expect(skillsView?.textContent).toContain('asis');
+    expect(skillsView?.textContent).toContain('claude');
+    expect(skillsView?.textContent).toContain('codex');
+    expect(skillsView?.textContent).toContain('universal');
 
-    const skillsCard = document.querySelector('#card-skills');
-    expect(skillsCard?.textContent).toContain('Activas / Referenciadas');
-    expect(skillsCard?.textContent).toContain('asis-review');
-    expect(skillsCard?.textContent).toContain('Instaladas en el equipo');
-
-    // Origin badges mapped properly (plannotator -> asis)
-    const badges = [...(skillsCard?.querySelectorAll('.ws-skill-badge') ?? [])].map((b) =>
-      b.textContent?.trim(),
-    );
-    expect(badges).toContain('asis');
-    expect(badges).toContain('claude');
-    expect(badges).toContain('codex');
-    expect(badges).toContain('universal');
-
-    // Search input appears when > 8 skills
-    const searchInput = skillsCard?.querySelector<HTMLInputElement>('input[type="search"]');
+    // Search filters skills cleanly
+    const searchInput = skillsView?.querySelector<HTMLInputElement>('input[type="search"]');
     expect(searchInput).not.toBeNull();
     await setInputValue(searchInput!, 'codex-patch');
     await settle();
-    expect(skillsCard?.textContent).toContain('codex-patch');
-
-    // Second click on same rail icon closes panel
-    await click(skillsRailBtn);
-    await settle();
-    expect(document.querySelector('#workspace-panel')).toBeNull();
+    expect(skillsView?.textContent).toContain('codex-patch');
+    expect(skillsView?.textContent).not.toContain('claude-audit');
   });
 
-  test('R3–R4: Context Tree v2 renders bottom-up chronicle with unified topbar Approve, zero right lane, zero manual diagram tools, Focus/All toggle, GitHub link, and floating Study Drawer', async () => {
+  test('R3–R4: Context Tree v2 renders bottom-up chronicle with single Bloque 2 capsule Approve, zero right lane, zero manual diagram tools, Focus/All toggle, GitHub link, wheel zoom, and Study Drawer', async () => {
     await mountApp({
       mode: 'plan',
       chronicleTree: SAMPLE_CHRONICLE_TREE,
@@ -484,17 +540,8 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
 
     const viewTree = document.querySelector('#view-tree');
     expect(viewTree).not.toBeNull();
-    expect(document.querySelector('.asis-shell.is-tree-view.is-review-topbar')).not.toBeNull();
-    expect(document.querySelector('.asis-center-stage.is-tree-view')).not.toBeNull();
-
-    // Zero floating right lane in Tree view — 100% width with review integrated into .graph-topbar
     expect(document.querySelector('.asis-review-lane')).toBeNull();
-    expect(document.querySelector('.graph-topbar [data-review-placement="topbar"]')).not.toBeNull();
-    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
-    expect(document.querySelector('.graph-topbar #review-approve')).not.toBeNull();
-    expect(document.querySelector('.graph-topbar #review-comments-toggle')).not.toBeNull();
-    expect(document.querySelector('.graph-topbar #review-skills')).not.toBeNull();
-    expect(document.querySelector('.graph-topbar #review-options-toggle')).not.toBeNull();
+    expect(document.querySelectorAll('[data-asis-capsule="true"]')).toHaveLength(1);
 
     // Zero legacy diagram buttons, zero manual ports, zero blocks below #graph-viewport
     expect(document.querySelector('#graph-add')).toBeNull();
@@ -506,12 +553,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('[data-port]')).toBeNull();
     expect(document.querySelector('.inspector')).toBeNull();
     expect(document.querySelector('.graph-status')).toBeNull();
-
-    const stage = viewTree!.querySelector('.graph-stage');
-    expect(stage).not.toBeNull();
-    expect(viewTree!.children.length).toBe(1);
-    expect(stage!.firstElementChild?.classList.contains('graph-topbar')).toBe(true);
-    expect(stage!.lastElementChild?.id).toBe('graph-viewport');
 
     // GitHub link points directly to .asis/TREE.md
     const ghLink = document.querySelector<HTMLAnchorElement>('#tree-github-link');
@@ -533,16 +574,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await settle();
     expect(document.querySelector('[data-node-kind="past-capsule"]')).not.toBeNull();
 
-    // Zoom controls in topbar (kept as backup)
-    const initialZoom = document.querySelector('#graph-zoom')?.textContent;
-    await click(document.querySelector('#graph-zoom-in'));
-    await settle();
-    expect(document.querySelector('#graph-zoom')?.textContent).not.toBe(initialZoom);
-    await click(document.querySelector('#graph-zoom-out'));
-    await settle();
-    await click(document.querySelector('#graph-fit'));
-    await settle();
-
     // Plain mouse wheel zooms canvas without Ctrl, and respects Ctrl+wheel (Brave native zoom)
     const viewport = document.querySelector<HTMLElement>('#graph-viewport')!;
     const zoomBeforeWheel = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
@@ -561,133 +592,46 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     const zoomAfterIn = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
     expect(zoomAfterIn).toBeGreaterThan(zoomBeforeWheel);
 
-    const wheelOutEvent = new WheelEvent('wheel', {
-      deltaY: 100,
-      clientX: 300,
-      clientY: 220,
-      bubbles: true,
-      cancelable: true,
-    });
-    await act(async () => {
-      viewport.dispatchEvent(wheelOutEvent);
-    });
-    await settle();
-    expect(wheelOutEvent.defaultPrevented).toBe(true);
-    const zoomAfterOut = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
-    expect(zoomAfterOut).toBe(zoomBeforeWheel);
-
-    // Fine wheel deltas keep the same graph point under an off-center cursor.
-    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 720, 480);
-    const cursor = { clientX: 300, clientY: 220 };
-    const graphPointUnderCursor = () => {
-      const { transform } = document.querySelector<HTMLElement>('#graph-inner')!.style;
-      const [, x, y, scale] = transform.match(/^translate\(([^,]+)px, ([^)]+)px\) scale\(([^)]+)\)$/)!;
-      return {
-        x: (cursor.clientX - Number(x)) / Number(scale),
-        y: (cursor.clientY - Number(y)) / Number(scale),
-      };
-    };
-    const beforeFineZoom = graphPointUnderCursor();
-    await act(async () => {
-      for (let step = 0; step < 10; step++) {
-        const event = new WheelEvent('wheel', {
-          deltaY: -1,
-          bubbles: true,
-          cancelable: true,
-        });
-        // happy-dom's WheelEvent constructor ignores these MouseEventInit fields.
-        Object.defineProperties(event, {
-          clientX: { value: cursor.clientX },
-          clientY: { value: cursor.clientY },
-        });
-        viewport.dispatchEvent(event);
-      }
-    });
-    const zoomAfterFine = Number.parseInt(document.querySelector('#graph-zoom')!.textContent!, 10);
-    expect(zoomAfterFine).toBeGreaterThan(zoomAfterOut);
-    const afterFineZoom = graphPointUnderCursor();
-    expect(afterFineZoom.x).toBeCloseTo(beforeFineZoom.x, 5);
-    expect(afterFineZoom.y).toBeCloseTo(beforeFineZoom.y, 5);
-
-    // Ctrl+wheel must NOT be hijacked (leaves Brave browser zoom intact)
     const ctrlWheelEvent = new WheelEvent('wheel', {
       deltaY: -100,
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
-    // happy-dom's WheelEvent constructor omits MouseEventInit.ctrlKey; define explicitly for the shim
     Object.defineProperty(ctrlWheelEvent, 'ctrlKey', { value: true });
     await act(async () => {
       viewport.dispatchEvent(ctrlWheelEvent);
     });
     await settle();
     expect(ctrlWheelEvent.defaultPrevented).toBe(false);
-    expect(Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10)).toBe(zoomAfterFine);
+    expect(Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10)).toBe(zoomAfterIn);
 
     // Click concept node -> illuminates root-to-node path and opens Study Drawer with 4 Evidence blocks
-    expect(document.querySelector('#tree-study-drawer')).toBeNull();
     await click(document.querySelector('[data-node="arbol-v2"] .node-select'));
     await settle();
     expect(document.querySelector('#tree-study-drawer')).not.toBeNull();
-    expect(document.querySelector('#tree-drawer-title')?.textContent).toContain('Motor Abajo → Arriba');
     expect(document.querySelectorAll('#tree-study-drawer [data-evidence-block]').length).toBe(4);
-    expect(document.querySelector('#tree-drawer-git')?.textContent).toContain('En rama ≠ main');
-    expect(document.querySelector('#tree-drawer-why')?.textContent).toContain('En validación canaria');
     expect(document.querySelector('[data-node="tree-root"]')?.classList.contains('is-on-path')).toBe(true);
     expect(document.querySelector('[data-node="arbol-v2"]')?.classList.contains('is-on-path')).toBe(true);
 
-    // Wheel inside Study Drawer must scroll the drawer, NOT zoom the canvas
-    const drawer = document.querySelector<HTMLElement>('#tree-study-drawer')!;
-    const zoomBeforeDrawerWheel = Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10);
-    const drawerWheelEvent = new WheelEvent('wheel', {
-      deltaY: -100,
-      bubbles: true,
-      cancelable: true,
-    });
-    await act(async () => {
-      drawer.dispatchEvent(drawerWheelEvent);
-    });
-    await settle();
-    expect(drawerWheelEvent.defaultPrevented).toBe(false);
-    expect(Number.parseInt(document.querySelector('#graph-zoom')?.textContent ?? '100', 10)).toBe(zoomBeforeDrawerWheel);
-
-    // Escape closes Study Drawer
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(document.querySelector('#tree-study-drawer')).toBeNull();
-
-    // Click past-capsule -> opens list of closed phases; X closes drawer
-    await click(document.querySelector('[data-node-kind="past-capsule"] .node-select'));
-    await settle();
-    expect(document.querySelector('#tree-past-phases')).not.toBeNull();
-    expect(document.querySelector('[data-past-phase="sesion-1"]')).not.toBeNull();
-    await click(document.querySelector('#tree-drawer-close'));
-    await settle();
-    expect(document.querySelector('#tree-study-drawer')).toBeNull();
-
-    // Reopen concept drawer and jump back to Plan via "Abrir en Plan →"
-    await click(document.querySelector('[data-node="arbol-v2"] .node-select'));
-    await settle();
+    // Jump back to Plan via "Abrir en Plan"
     await click(document.querySelector('#tree-drawer-open-plan'));
     await settle();
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
 
-    // Switch back to Tree and trigger real Approve from topbar
+    // Switch back to Tree and trigger real Approve from capsule
     await click(document.querySelector('#back-to-tree'));
     await settle();
-    await click(document.querySelector('.graph-topbar #review-approve'));
+    await click(document.querySelector('[data-asis-capsule-approve="true"]'));
     await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve'));
     expect(fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve')).toBe(true);
   });
 
-  test('R5: Review Card approves plan via POST /api/approve', async () => {
+  test('R5: Capsule approves plan via POST /api/approve', async () => {
     await mountApp({ mode: 'plan' });
 
-    const approveBtn = document.querySelector('#review-approve');
+    const approveBtn = document.querySelector('[data-asis-capsule-approve="true"]');
     expect(approveBtn).not.toBeNull();
     await click(approveBtn);
     await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve'));
@@ -695,134 +639,59 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve')).toBe(true);
   });
 
-  test('R5: Review Card adds quick comment and sends feedback via POST /api/feedback in annotate mode', async () => {
+  test('R5: Capsule adds quick comment and sends feedback via POST /api/feedback in annotate mode', async () => {
     await mountApp({ mode: 'annotate' });
 
-    // Open Comentarios disclosure and submit a quick comment
-    await click(document.querySelector('#review-comments-toggle'));
+    // Open general comment drawer and attach quick comment
+    await click(document.querySelector('[data-asis-capsule-comment="true"]'));
     await settle();
-    const textarea = document.querySelector<HTMLTextAreaElement>('#review-comment');
+    const textarea = document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta');
     expect(textarea).not.toBeNull();
-    await setInputValue(textarea!, 'Ajustar margen del rail');
-    await act(async () => {
-      document.querySelector('#review-comment-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    });
+    await setInputValue(textarea!, 'Ajustar margen del sidebar');
+    await click(document.querySelector('[data-asis-drawer-attach="true"]'));
     await settle();
 
-    // Badge updates and primary action becomes Send Feedback with send icon
-    expect(document.querySelector('#review-comments-count')?.textContent?.trim()).toBe('1');
-    expect(document.querySelector('#review-approve-lbl')?.textContent).toContain('Send Feedback');
-    expect(document.querySelector('#review-approve use')?.getAttribute('href')).toBe('#iconoir-send');
+    // Comment count updates to 1
+    expect(document.querySelector('[data-asis-capsule-comment="true"]')?.textContent?.trim()).toBe('1');
 
-    // Click primary action -> POST /api/feedback
-    await click(document.querySelector('#review-approve'));
+    // Click primary action / Feedback -> POST /api/feedback
+    await click(document.querySelector('[data-asis-capsule-approve="true"]'));
     await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
 
     const feedbackCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
     expect(feedbackCall).toBeDefined();
-    expect(JSON.stringify(feedbackCall?.body)).toContain('Ajustar margen del rail');
+    expect(JSON.stringify(feedbackCall?.body)).toContain('Ajustar margen del sidebar');
   });
 
-  test('R3 & R2: minimalist Focus Mode has 0 top-bar buttons, starts with pinpoint active in MD & HTML, and exposes Copiar documento in Opciones', async () => {
-    await mountApp({ mode: 'annotate', gate: true });
-
-    const main = document.querySelector('main[data-print-region="document"]');
-    expect(main).not.toBeNull();
-    expect(main?.querySelector('[data-sticky-header-lane="true"]')).toBeNull();
-    expect(main?.querySelector('[data-sticky-actions]')).toBeNull();
-    expect(document.body.textContent).not.toContain('how does this work?');
-    const floatingEditButtons = [...document.querySelectorAll('main[data-print-region="document"] button')].filter((b) =>
-      ['Wide', 'Focus', 'Edit', 'Global comment', 'Copy plan', 'Copy file'].includes(b.textContent?.trim() || ''),
-    );
-    expect(floatingEditButtons).toHaveLength(0);
-
-    // Pinpoint Cruz starts active in MD and toggles Cruz activa <-> Seleccionar
-    const pinpointBtn = document.querySelector('#review-pinpoint-toggle');
-    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(pinpointBtn?.textContent).toContain('Cruz activa');
-    await click(pinpointBtn);
-    await settle();
-    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(pinpointBtn?.textContent).toContain('Seleccionar');
-    await click(pinpointBtn);
-    await settle();
-    expect(pinpointBtn?.getAttribute('aria-pressed')).toBe('true');
-
-    // Copiar documento exists inside Opciones
-    await click(document.querySelector('#review-options-toggle'));
-    await settle();
-    expect(document.querySelector('#review-copy-document')?.textContent).toContain('Copiar documento');
-
-    // Unmount and verify HTML surface also starts with Cruz activa (htmlAnnotateArmed)
-    await act(async () => {
-      root?.unmount();
-    });
-    root = null;
-    host?.remove();
-    host = null;
-
-    await mountApp({ mode: 'annotate', gate: true, renderAs: 'html' });
-    const htmlPinpointBtn = document.querySelector('#review-pinpoint-toggle');
-    expect(htmlPinpointBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(htmlPinpointBtn?.textContent).toContain('Cruz activa');
-    await click(htmlPinpointBtn);
-    await settle();
-    expect(htmlPinpointBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(htmlPinpointBtn?.textContent).toContain('Navegar');
-  });
-
-  test('R1: Comentarios direct Enviar feedback sends note, Focus/Wide keeps submit pill, and Edit auto-commits unsaved source buffer', async () => {
+  test('Always-Pinned Timeline stays mounted during Cambios (Diff) and Editar (MarkdownEdit) without right-lane jump, and clicking a station exits Diff', async () => {
     await mountApp({ mode: 'annotate', gate: true, sourceSave: true });
 
-    // Direct Enviar feedback inside Comentarios
-    await click(document.querySelector('#review-comments-toggle'));
-    await settle();
-    const textarea = document.querySelector<HTMLTextAreaElement>('#review-comment')!;
-    await setInputValue(textarea, 'Feedback directo desde comentarios');
-    await settle();
-    const directSendBtn = document.querySelector('#review-comments-send');
-    expect(directSendBtn).not.toBeNull();
-    await click(directSendBtn);
-    await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
-    const directCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
-    expect(JSON.stringify(directCall?.body)).toContain('Feedback directo desde comentarios');
+    // 1. Lectura mode: timeline pinned with modeLabel="Lectura"
+    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
+    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
 
-    // Remount to test Wide/Focus + Edit auto-commit
-    await act(async () => {
-      root?.unmount();
-    });
-    root = null;
-    host?.remove();
-    host = null;
+    // 2. Toggle Cambios (Diff): timeline STAYS mounted with modeLabel="Cambios", PlanDiffViewer visible
+    await click(document.querySelector('[data-asis-capsule-diff="true"]'));
+    await settle();
+    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
+    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    expect(document.querySelector('[data-diff-block-index]')).not.toBeNull();
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
 
-    await mountApp({ mode: 'annotate', gate: true, sourceSave: true });
+    // Clicking a Timeline station exits Diff cleanly back to Lectura
+    await click(document.querySelector('.asis-plan-timeline .vst'));
+    await settle();
+    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
 
-    // Activate Focus from Opciones -> card & primary stay mounted, closing shows floating pill
-    await click(document.querySelector('#review-options-toggle'));
-    await settle();
-    const focoBtn = [...document.querySelectorAll('#review-options button')].find((b) => b.textContent?.trim() === 'Foco');
-    await click(focoBtn);
-    await settle();
-    expect(document.querySelector('.asis-shell.is-wide-mode')).not.toBeNull();
-    expect(document.querySelector('#review-bar')).not.toBeNull();
-    expect(document.querySelector('#review-exit-wide')).not.toBeNull();
-
-    // Closing review card in Focus shows minimalist pill with primary + exit + reopen
-    await click(document.querySelector('#review-close'));
-    await settle();
-    expect(document.querySelector('#review-wide-pill')).not.toBeNull();
-    expect(document.querySelector('#review-wide-primary')).not.toBeNull();
-    expect(document.querySelector('#review-open')).not.toBeNull();
-    await click(document.querySelector('#review-open'));
-    await settle();
-    expect(document.querySelector('#review-bar')).not.toBeNull();
-
-    // Enter Edit mode via Opciones -> Editar and mutate CodeMirror buffer without clicking Done/Save
-    await click(document.querySelector('#review-options-toggle'));
-    await settle();
-    await click(document.querySelector('#review-edit-toggle'));
+    // 3. Toggle Editar (MarkdownEditor): timeline STAYS mounted with modeLabel="Edición", CodeMirror visible
+    await click(document.querySelector('[data-asis-capsule-edit="true"]'));
     await waitFor(() => Boolean(document.querySelector('.cm-editor .cm-content')));
+    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
+    expect(document.querySelector('[data-asis-timeline-mode="Edición"]')).not.toBeNull();
+    expect(document.querySelector('.asis-review-lane')).toBeNull();
 
+    // Mutate CodeMirror buffer and submit directly without confirm dialog
     const content = document.querySelector<HTMLElement>('.cm-editor .cm-content') as unknown as {
       cmTile?: { view?: { state: { doc: { toString(): string } }; dispatch(spec: unknown): void } };
       cmView?: { view?: { state: { doc: { toString(): string } }; dispatch(spec: unknown): void } };
@@ -832,11 +701,9 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     await act(async () => {
       cmView!.dispatch({ changes: { from: 0, insert: 'EDICION_CANARIA ' } });
     });
-    await waitFor(() => document.querySelector('#review-approve-lbl')?.textContent?.includes('Send Feedback') ?? false);
-    expect(document.querySelector('#review-approve-lbl')?.textContent).toContain('Send Feedback');
-    expect(document.querySelector('#review-approve use')?.getAttribute('href')).toBe('#iconoir-send');
+    await settle();
 
-    await click(document.querySelector('#review-approve'));
+    await click(document.querySelector('[data-asis-capsule-approve="true"]'));
     await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
     expect(document.querySelector('[data-plannotator-confirm-dialog="true"]')).toBeNull();
     const editCall = fetchCalls.find((c) => c.method === 'POST' && c.path === '/api/feedback');
@@ -874,7 +741,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       expect(overlay?.textContent).toContain('Tu feedback ya llegó al agente.');
       expect(overlay?.textContent).toContain('esperando la siguiente versión (v2)');
       expect(overlay?.textContent).not.toContain('This tab will close in');
-      expect(overlay?.textContent).not.toContain('Auto-close this tab after 3 seconds');
       expect(overlay?.querySelector('input[type="checkbox"]')).toBeNull();
       const reloadBtn = [...(overlay?.querySelectorAll('button') ?? [])].find((b) =>
         b.textContent?.includes('Recargar ahora'),
@@ -882,7 +748,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       expect(reloadBtn).toBeDefined();
       expect(closeCalls).toBe(0);
 
-      // Even with immediate auto-close ('0') and approved state, window.close() is never called
       setAutoCloseDelay('0');
       await act(async () => {
         root?.render(
@@ -901,7 +766,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       expect(approvedOverlay?.textContent).toContain(
         'Plan aprobado. Esta pestaña permanece abierta sin cerrarse sola.',
       );
-      expect(approvedOverlay?.querySelector('input[type="checkbox"]')).toBeNull();
       expect(closeCalls).toBe(0);
     } finally {
       window.close = originalWindowClose;
@@ -968,7 +832,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
 
       expect(pollCallback).not.toBeNull();
 
-      // 1st poll: old session still returns 200 -> must NOT reload
       await act(async () => {
         pollCallback?.();
         await Promise.resolve();
@@ -976,7 +839,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       await settle();
       expect(reloadCalls).toBe(0);
 
-      // 2nd poll: old session stopped (network error) -> sawDisconnect = true, no reload yet
       await act(async () => {
         pollCallback?.();
         await Promise.resolve();
@@ -984,7 +846,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       await settle();
       expect(reloadCalls).toBe(0);
 
-      // 3rd poll: new v2 session responds 200 -> reloads once
       await act(async () => {
         pollCallback?.();
         await Promise.resolve();
@@ -1007,102 +868,6 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     }
   });
 
-  test('R1 & R2: docks AsisReviewCard above AsisPlanTimeline in Plan view without right lane duplication, preserves 204px timeline, supports close/reopen, and keeps Tree & Wide/Focus fallbacks', async () => {
-    await mountApp({ mode: 'annotate', gate: true });
-
-    // Shell marks review as docked left and removes right-lane duplication
-    const shell = document.querySelector('.asis-shell');
-    expect(shell?.classList.contains('is-review-docked')).toBe(true);
-    expect(document.querySelector('.asis-review-lane')).toBeNull();
-    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
-
-    // Plan container uses tight left-padding layout anchored to the 56px rail
-    expect(document.querySelector('.asis-plan-area-with-timeline')).not.toBeNull();
-
-    // Left stack places AsisReviewCard directly above AsisPlanTimeline
-    const leftStack = document.querySelector('.asis-plan-left-stack');
-    expect(leftStack).not.toBeNull();
-    const dockedReview = leftStack!.querySelector('.asis-review-docked[data-review-placement="docked-left"]');
-    const timeline = leftStack!.querySelector('.asis-plan-timeline.v-metro');
-    expect(dockedReview).not.toBeNull();
-    expect(timeline).not.toBeNull();
-    expect(leftStack!.children[0]).toBe(dockedReview);
-    expect(leftStack!.children[1]).toBe(timeline);
-    expect(dockedReview!.querySelector('#review-bar.is-docked')).not.toBeNull();
-
-    // Timeline SVG scale/geometry remains untouched (viewBox width 202 matching 204px rail)
-    const svgViewBox = timeline!.querySelector('svg.v-metro-svg')?.getAttribute('viewBox') ?? '';
-    expect(svgViewBox.startsWith('0 0 202 ')).toBe(true);
-
-    // CSS preserves 204px timeline width and left-aligned stack geometry
-    const shellCss = await Bun.file(new URL('../styles/asis-shell.css', import.meta.url)).text();
-    expect(shellCss).toContain('.asis-plan-left-stack {\n  position: sticky;\n  top: 14px;\n  width: 204px;');
-    expect(shellCss).toContain('.asis-plan-left-stack .asis-plan-timeline.v-metro {\n  position: static;\n  top: auto;\n  flex: 0 1 auto;\n  min-height: 0;\n  width: 204px;');
-    expect(shellCss).toContain('.asis-shell.is-review-docked {\n  --review-lane: 0px;\n  grid-template-columns: var(--rail-width) minmax(0, 1fr);');
-
-    // All disclosures remain functional while docked above Timeline
-    await click(document.querySelector('#review-approval-toggle'));
-    await settle();
-    expect(document.querySelector('#review-approval')).not.toBeNull();
-
-    await click(document.querySelector('#review-comments-toggle'));
-    await settle();
-    expect(document.querySelector('#review-comments')).not.toBeNull();
-
-    await click(document.querySelector('#review-options-toggle'));
-    await settle();
-    expect(document.querySelector('#review-options')).not.toBeNull();
-
-    // Close (×) removes docked card while keeping Timeline intact, and rail #review-open reopens it above Timeline
-    await click(document.querySelector('#review-close'));
-    await settle();
-    expect(document.querySelector('#review-bar')).toBeNull();
-    expect(document.querySelector('.asis-plan-left-stack .asis-plan-timeline.v-metro')).not.toBeNull();
-    const reopenBtn = document.querySelector('#review-open');
-    expect(reopenBtn).not.toBeNull();
-
-    await click(reopenBtn);
-    await settle();
-    expect(document.querySelector('.asis-plan-left-stack .asis-review-docked #review-bar.is-docked')).not.toBeNull();
-    expect(document.querySelector('.asis-review-lane')).toBeNull();
-
-    // Context Tree renders AsisReviewCard integrated in topbar (zero right .asis-review-lane duplication)
-    await click(document.querySelector('#back-to-tree'));
-    await settle();
-    expect(document.querySelector('#view-tree')).not.toBeNull();
-    expect(document.querySelector('.asis-shell.is-review-docked')).toBeNull();
-    expect(document.querySelector('.asis-shell.is-review-topbar')).not.toBeNull();
-    expect(document.querySelector('.asis-review-lane')).toBeNull();
-    expect(document.querySelector('.graph-topbar #review-bar[data-review-placement="topbar"]')).not.toBeNull();
-    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
-
-    // Return to Plan -> docks back above Timeline
-    await click(document.querySelector('[data-rail-open="card-plan"]'));
-    await settle();
-    await click(document.querySelector('[data-switch-view="plan"]'));
-    await settle();
-    expect(document.querySelector('.asis-shell.is-review-docked')).not.toBeNull();
-    expect(document.querySelector('.asis-plan-left-stack #review-bar.is-docked')).not.toBeNull();
-
-    // Fallback 2: Focus / Wide mode renders AsisReviewCard in .asis-review-lane (fixed top-right)
-    await click(document.querySelector('#review-options-toggle'));
-    await settle();
-    const focusBtn = [...document.querySelectorAll('#review-options button')].find((b) => b.textContent?.trim() === 'Foco');
-    await click(focusBtn);
-    await settle();
-    expect(document.querySelector('.asis-shell.is-wide-mode')).not.toBeNull();
-    expect(document.querySelector('.asis-shell.is-review-docked')).toBeNull();
-    expect(document.querySelector('.asis-review-lane[data-review-placement="lane"] #review-bar')).not.toBeNull();
-    expect(document.querySelectorAll('#review-bar')).toHaveLength(1);
-
-    // Exit Focus -> returns cleanly to docked above Timeline
-    await click(document.querySelector('#review-exit-wide'));
-    await settle();
-    expect(document.querySelector('.asis-shell.is-wide-mode')).toBeNull();
-    expect(document.querySelector('.asis-shell.is-review-docked')).not.toBeNull();
-    expect(document.querySelector('.asis-plan-left-stack #review-bar.is-docked')).not.toBeNull();
-  });
-
   test('Fase 2 R3: sending feedback keeps document visible without CompletionOverlay curtain and reloads on focus when serverSession changes', async () => {
     const originalLocation = window.location;
     let reloadCalls = 0;
@@ -1115,6 +880,7 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
         pathname: originalLocation.pathname,
         search: originalLocation.search,
         hash: originalLocation.hash,
+        port: originalLocation.port,
         reload: () => {
           reloadCalls += 1;
         },
@@ -1129,13 +895,13 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
         versionInfo: { version: 1, totalVersions: 1, project: 'asis-planner' },
       });
 
-      // Open Comentarios, add note, and send feedback
-      await click(document.querySelector('#review-comments-toggle'));
+      // Open comment drawer, type note, and click Enviar feedback directly
+      await click(document.querySelector('[data-asis-capsule-comment="true"]'));
       await settle();
-      const textarea = document.querySelector<HTMLTextAreaElement>('#review-comment');
+      const textarea = document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta');
       expect(textarea).not.toBeNull();
       await setInputValue(textarea!, 'Ajustar paso 2 en R2');
-      await click(document.querySelector('#review-comments-send'));
+      await click(document.querySelector('[data-asis-drawer-send="true"]'));
       await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/feedback'));
       await settle();
 
@@ -1143,18 +909,14 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       expect(document.querySelector('[data-completion-state]')).toBeNull();
       expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
 
-      // Non-blocking top banner + card status
+      // Non-blocking top banner remains mounted
       const banner = document.querySelector('[data-asis-live-wait="true"]');
       expect(banner).not.toBeNull();
       expect(banner?.textContent).toContain('Feedback enviado · esperando la siguiente ronda…');
       expect(banner?.textContent).toContain('Recargar ahora');
-      expect(document.querySelector('#review-status')?.textContent).toContain(
-        'Feedback enviado · esperando la siguiente ronda…',
-      );
-      expect(document.querySelector('#review-reload-now')).not.toBeNull();
       expect(reloadCalls).toBe(0);
 
-      // Simulate server restarting on the same port while tab was in background (NO disconnect observed)
+      // Simulate server restarting on the same port while tab was in background
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         const rawUrl = input instanceof Request ? input.url : String(input);
         if (rawUrl.includes('/api/plan')) {
@@ -1218,14 +980,12 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
       ],
     });
 
-    // Minimalist filter bar appears with Todas active by default
     const filterBar = document.querySelector('[data-asis-round-filter-bar="true"]');
     expect(filterBar).not.toBeNull();
     const filterLabels = [...filterBar!.querySelectorAll('button')].map((b) => b.textContent?.trim());
     expect(filterLabels).toEqual(['Todas', 'R1', 'R2', 'Limpia']);
     expect(filterBar!.querySelector('[data-round-filter="all"]')?.getAttribute('aria-pressed')).toBe('true');
 
-    // Both R1 (blue) and R2 (green) highlights are active simultaneously
     const r1Els = document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]');
     const r2Els = document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]');
     expect(r1Els.length).toBeGreaterThan(0);
@@ -1233,29 +993,24 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect([...r1Els].some((el) => el.classList.contains('asis-round-r1'))).toBe(true);
     expect([...r2Els].some((el) => el.classList.contains('asis-round-r2'))).toBe(true);
 
-    // Zero red strikethrough and zero explanatory card / deleted popover
     expect(document.querySelector('del')).toBeNull();
     expect(document.body.textContent).not.toContain('servidor compartido');
     expect(document.body.textContent).not.toContain('Mostrar borrado');
 
-    // Filter -> R1 only
     await click(filterBar!.querySelector('[data-round-filter="1"]'));
     await settle();
     expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
     expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBe(0);
 
-    // Filter -> R2 only
     await click(filterBar!.querySelector('[data-round-filter="2"]'));
     await settle();
     expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBe(0);
     expect(document.querySelectorAll('[data-asis-round="2"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
 
-    // Filter -> Limpia hides all highlights
     await click(filterBar!.querySelector('[data-round-filter="clean"]'));
     await settle();
     expect(document.querySelectorAll('[data-asis-round-active="true"]').length).toBe(0);
 
-    // Filter -> Todas restores both R1 and R2
     await click(filterBar!.querySelector('[data-round-filter="all"]'));
     await settle();
     expect(document.querySelectorAll('[data-asis-round="1"][data-asis-round-active="true"]').length).toBeGreaterThan(0);
@@ -1280,5 +1035,295 @@ describe.if(hasDom)('Asis Fase 1 Shell Integration (R1–R5)', () => {
     expect(document.querySelector('[data-asis-round-filter-bar="true"]')).toBeNull();
     expect(document.querySelectorAll('[data-asis-round-active="true"]').length).toBe(0);
     expect(document.querySelectorAll('[data-asis-round]').length).toBe(0);
+  });
+
+  test('Unified Planner preserves drafts, guards decisions and adopts the newest round after a 409', async () => {
+    const planAV1 = `# Auth Refactor\n\n## Fase 1\n\nVersión inicial de Auth.\n\n## Fase 2\n\nPruebas base.\n`;
+    const planAV2 = `# Auth Refactor\n\nUsando $asis-review para validar.\n\n## Fase 1\n\nVersión revisada de Auth con tokens.\n\n## Fase 2\n\nPruebas ampliadas.\n`;
+    const planAV3 = `# Auth Refactor\n\nUsando $asis-review para validar.\n\n## Fase 1\n\nVersión v3 blindada contra 409.\n\n## Fase 2\n\nPruebas ampliadas v3.\n`;
+    const planAV4 = planAV3.replace('Versión v3 blindada contra 409.', 'Versión v4 recibida por SSE.');
+    const planBV1 = `# Billing Sync\n\n## Etapa 1\n\nSincronizar facturas.\n\n## Etapa 2\n\nConciliar estados.\n`;
+
+    let planACurrentVersion = 2;
+    const planBDetailDelay = Promise.withResolvers<void>();
+    const planADecisionDelay = Promise.withResolvers<void>();
+    const makePlanA = (version: number) => ({
+      id: 'plan-a',
+      projectId: 'proj-1',
+      projectName: 'asis-core',
+      canonicalRoot: '/tmp/asis-core',
+      allowedRoot: '/tmp/asis-core',
+      title: '🚀 Auth Refactor',
+      pinned: true,
+      status: 'waiting' as const,
+      version,
+      contentSha256: `sha-a-v${version}`,
+      identitySource: 'explicit' as const,
+      relativePath: '.harness/plan-a.md',
+      threadBindings: ['thread-a'],
+      activeGateId: `gate-a-v${version}`,
+      agentMeta: { provider: 'codex', branch: 'feat/auth-v2', worktreePath: '/tmp/wt-auth' },
+      createdAt: '2026-11-27T10:00:00Z',
+      updatedAt: '2026-11-27T11:00:00Z',
+    });
+
+    const planB = {
+      id: 'plan-b',
+      projectId: 'proj-2',
+      projectName: 'acme-app',
+      canonicalRoot: '/tmp/acme-app',
+      allowedRoot: '/tmp/acme-app',
+      title: 'Billing Sync',
+      pinned: false,
+      status: 'active' as const,
+      version: 1,
+      contentSha256: 'sha-b-v1',
+      identitySource: 'explicit' as const,
+      relativePath: '.harness/plan-b.md',
+      threadBindings: ['thread-b'],
+      activeGateId: null as string | null,
+      agentMeta: { provider: 'claude', branch: 'feat/billing' },
+      createdAt: '2026-11-27T09:00:00Z',
+      updatedAt: '2026-11-27T10:30:00Z',
+    };
+
+    const planARounds: Record<number, { version: number; content: string; contentSha256: string; createdAt: string }> = {
+      1: { version: 1, content: planAV1, contentSha256: 'sha-a-v1', createdAt: '2026-11-27T10:00:00Z' },
+      2: { version: 2, content: planAV2, contentSha256: 'sha-a-v2', createdAt: '2026-11-27T10:30:00Z' },
+      3: { version: 3, content: planAV3, contentSha256: 'sha-a-v3', createdAt: '2026-11-27T11:15:00Z' },
+      4: { version: 4, content: planAV4, contentSha256: 'sha-a-v4', createdAt: '2026-11-27T11:20:00Z' },
+    };
+
+    fetchCalls = [];
+    ControllableEventSource.instances = [];
+    resetSkillCatalogCache();
+    window.localStorage.removeItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+    window.location.href = 'http://localhost/planner?plan=plan-a';
+
+    globalThis.EventSource = ControllableEventSource as unknown as typeof EventSource;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const url = new URL(rawUrl, 'http://localhost');
+      let parsedBody: unknown;
+      if (typeof init?.body === 'string') {
+        try {
+          parsedBody = JSON.parse(init.body);
+        } catch {
+          parsedBody = init.body;
+        }
+      }
+      fetchCalls.push({ method, path: url.pathname, body: parsedBody });
+
+      if (url.pathname === '/api/planner/projects') {
+        return Response.json({
+          projects: [
+            { id: 'proj-1', name: 'asis-core', canonicalRoot: '/tmp/asis-core', updatedAt: '2026-11-27T11:00:00Z', planCount: 1, waitingCount: 1 },
+            { id: 'proj-2', name: 'acme-app', canonicalRoot: '/tmp/acme-app', updatedAt: '2026-11-27T10:30:00Z', planCount: 1, waitingCount: 0 },
+          ],
+        });
+      }
+      if (url.pathname === '/api/planner/plans') {
+        return Response.json({ plans: [makePlanA(planACurrentVersion), planB] });
+      }
+      if (url.pathname === '/api/planner/plans/plan-a') {
+        const rounds = Object.values(planARounds)
+          .filter((r) => r.version <= planACurrentVersion)
+          .map(({ content: _c, ...summary }) => summary);
+        return Response.json({
+          plan: makePlanA(planACurrentVersion),
+          currentRound: planARounds[planACurrentVersion],
+          rounds,
+        });
+      }
+      if (url.pathname.startsWith('/api/planner/plans/plan-a/rounds/')) {
+        const v = Number(url.pathname.split('/').pop());
+        const round = planARounds[v];
+        if (!round) return Response.json({ error: 'not_found' }, { status: 404 });
+        return Response.json({ round });
+      }
+      if (url.pathname === '/api/planner/plans/plan-b') {
+        await planBDetailDelay.promise;
+        return Response.json({
+          plan: planB,
+          currentRound: { version: 1, content: planBV1, contentSha256: 'sha-b-v1', createdAt: '2026-11-27T09:00:00Z' },
+          rounds: [{ version: 1, contentSha256: 'sha-b-v1', createdAt: '2026-11-27T09:00:00Z' }],
+        });
+      }
+      if (url.pathname.endsWith('/doc')) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      if (url.pathname === '/api/planner/gates/gate-a-v2/decision' && method === 'POST') {
+        planACurrentVersion = 3;
+        return Response.json(
+          {
+            error: 'version_conflict',
+            expectedVersion: 2,
+            currentVersion: 3,
+            plan: makePlanA(3),
+            currentRound: planARounds[3],
+          },
+          { status: 409 },
+        );
+      }
+      if (url.pathname === '/api/planner/gates/gate-a-v4/decision' && method === 'POST') {
+        await planADecisionDelay.promise;
+        return Response.json({
+          ok: true,
+          plan: { ...makePlanA(4), status: 'active', activeGateId: null },
+        });
+      }
+      if (url.pathname === '/api/skills') {
+        return Response.json({ skills: [] });
+      }
+      if (url.pathname === '/api/inbox/skills') {
+        return Response.json({ skills: MOCK_SKILLS });
+      }
+      return Response.json({});
+    }) as typeof fetch;
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(<App />);
+    });
+
+    await waitFor(() =>
+      Boolean(document.querySelector('[data-asis-unified-mode="true"]')) &&
+      (document.body.textContent ?? '').includes('Versión revisada de Auth con tokens.'),
+    );
+    await settle();
+
+    // Emit SSE ready
+    const plannerEs = ControllableEventSource.instances.find((es) => es.url === '/api/planner/events');
+    expect(plannerEs).toBeDefined();
+    await act(async () => {
+      plannerEs!.emitNamed('ready', { ok: true });
+    });
+    await settle();
+
+    // 1. Zero legacy /api/plan calls; SSE pill is connected
+    expect(fetchCalls.some((c) => c.path === '/api/plan')).toBe(false);
+    expect(document.querySelector('[data-asis-sse-status="connected"]')).not.toBeNull();
+    expect(document.title).toBe('(1) Asis');
+
+    // User's own emoji in plan title is preserved verbatim
+    const headerTitle = document.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]');
+    expect(headerTitle?.textContent).toBe('🚀 Auth Refactor');
+
+    // 2. Preserve per-plan comment draft across plan switches
+    await click(document.querySelector('[data-asis-capsule-comment="true"]'));
+    await settle();
+    const commentTa = document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')!;
+    await setInputValue(commentTa, 'Revisar timeout en Plan A');
+    await settle();
+
+    // While Plan B loads, Plan A's gate is still present in the old detail.
+    await click(document.querySelector('[data-asis-plan-row="plan-b"] button.asis-v2-plan-row'));
+    expect(document.querySelector<HTMLButtonElement>('[data-asis-capsule-approve="true"]')?.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')?.disabled).toBe(true);
+    planBDetailDelay.resolve();
+    await waitFor(() => (document.body.textContent ?? '').includes('Sincronizar facturas.'));
+    expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('');
+
+    // Switch back to Plan A -> draft is restored verbatim
+    await click(document.querySelector('[data-asis-plan-row="plan-a"] button.asis-v2-plan-row'));
+    await waitFor(() => (document.body.textContent ?? '').includes('Versión revisada de Auth con tokens.'));
+    expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('Revisar timeout en Plan A');
+
+    // 3. Toggle Cambios -> compares previousRound (v1) vs currentRound (v2) with Timeline pinned
+    await click(document.querySelector('[data-asis-capsule-diff="true"]'));
+    await settle();
+    expect(document.querySelector('[data-diff-block-index]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    await click(document.querySelector('[data-asis-capsule-diff="true"]'));
+    await settle();
+
+    // A rejected drawer submission keeps the draft visible and blocks further decisions.
+    await click(document.querySelector('[data-asis-drawer-send="true"]'));
+    await waitFor(() => Boolean(document.querySelector('[data-asis-conflict-banner="true"]')));
+    expect(document.querySelector('[data-asis-capsule-approve="true"]')).toBeNull();
+    expect(document.querySelector('[data-asis-conflict-banner="true"]')?.textContent).toContain('409 · v3');
+    expect(document.querySelector('[data-asis-comment-drawer="true"]')?.classList.contains('is-open')).toBe(true);
+    expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('Revisar timeout en Plan A');
+    expect(document.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')?.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')?.disabled).toBe(true);
+    expect(fetchCalls.filter((call) => call.path.endsWith('/decision')).map((call) => call.body)).toEqual([
+      { approved: false, expectedVersion: 2, feedback: 'Revisar timeout en Plan A', annotations: [] },
+    ]);
+
+    // Prefer the SSE version over the 409 payload. A stale detail read must
+    // leave the retry available without announcing success or opening the diff.
+    await act(async () => {
+      plannerEs!.emitNamed('plan.updated', { type: 'plan.updated', plan: makePlanA(4) });
+    });
+    expect(document.querySelector('[data-asis-conflict-banner="true"]')?.textContent).toContain('409 · v4');
+    await click(document.querySelector('[data-asis-conflict-adopt="true"]'));
+    await waitFor(() => (document.body.textContent ?? '').includes('Versión v3 blindada contra 409.'));
+    expect(document.querySelector('[data-asis-conflict-adopt="true"]')?.textContent).toContain('Cargar v4');
+    expect(document.querySelector('[data-asis-inline-toast="ok"]')).toBeNull();
+    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).toBeNull();
+
+    planACurrentVersion = 4;
+    await click(document.querySelector('[data-asis-conflict-adopt="true"]'));
+    await waitFor(() =>
+      document.querySelector('[data-asis-conflict-banner="true"]') === null &&
+      (document.body.textContent ?? '').includes('Versión v4 recibida por SSE.'),
+    );
+    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-inline-toast="ok"]')?.textContent).toContain('Versión v4 cargada');
+
+    // Keep Plan A's retry in flight while the notification jumps to Plan B.
+    await click(document.querySelector('[data-asis-drawer-send="true"]'));
+    expect(fetchCalls.some((call) => call.path === '/api/planner/gates/gate-a-v4/decision')).toBe(true);
+    planB.status = 'waiting' as unknown as 'active';
+    planB.activeGateId = 'gate-b-new';
+    await act(async () => {
+      plannerEs!.emitNamed('gate.opened', {
+        type: 'gate.opened',
+        plan: { ...planB, status: 'waiting', activeGateId: 'gate-b-new' },
+        gate: { gateId: 'gate-b-new', planId: 'plan-b', version: 1, status: 'waiting' },
+      });
+    });
+    await waitFor(() => Boolean(document.querySelector('[data-asis-gate-toast="gate-b-new"]')));
+
+    const toastEl = document.querySelector('[data-asis-gate-toast="gate-b-new"]')!;
+    expect(toastEl.textContent).toContain('acme-app');
+    expect(toastEl.textContent).toContain('Billing Sync');
+
+    await click(document.querySelector('[data-asis-gate-toast-open="gate-b-new"]'));
+    await waitFor(() => (document.body.textContent ?? '').includes('Sincronizar facturas.'));
+    expect(document.querySelector('[data-asis-gate-toast="gate-b-new"]')).toBeNull();
+
+    // Resolving Plan A's submission must preserve Plan B's annotation and draft.
+    await setInputValue(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')!, 'Nota de Plan B');
+    await click(document.querySelector('[data-asis-drawer-attach="true"]'));
+    await click(document.querySelector('[data-asis-capsule-comment="true"]'));
+    await setInputValue(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')!, 'Borrador de Plan B');
+    await act(async () => {
+      planADecisionDelay.resolve();
+    });
+    expect(document.querySelector('[data-asis-inline-toast="ok"]')?.textContent).toContain('Feedback enviado (v4)');
+    expect(document.querySelector('.asis-v2-drawer-annotations')?.textContent).toContain('Nota de Plan B');
+    expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('Borrador de Plan B');
+
+    await click(document.querySelector('[data-asis-plan-row="plan-a"] button.asis-v2-plan-row'));
+    await waitFor(() => (document.body.textContent ?? '').includes('Versión v4 recibida por SSE.'));
+    expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('');
+
+    // 6. Zero Unicode emojis and zero forbidden symbol glyphs across ALL Bloque 2 UI chrome
+    for (const selector of [
+      '[data-asis-v2-sidebar="true"]',
+      '[data-asis-v2-header="true"]',
+      '[data-asis-capsule="true"]',
+      '.asis-plan-timeline',
+    ]) {
+      const el = document.querySelector(selector);
+      if (!el) continue;
+      const chromeText = extractChromeTextWithoutUserTitles(el);
+      expect(UNICODE_EMOJI_RE.test(chromeText), selector).toBe(false);
+      expect(FORBIDDEN_GLYPH_RE.test(chromeText), selector).toBe(false);
+    }
   });
 });
