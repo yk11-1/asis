@@ -245,7 +245,7 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
           return Response.json({
             gateId: gate.gateId, planId: activePlan.id, projectId: activePlan.projectId,
             projectName: activePlan.projectName, version: activePlan.version, isNewVersion,
-            url: `http://localhost:${port}/?plan=${encodeURIComponent(activePlan.id)}`,
+            url: `http://localhost:${port}/planner?plan=${encodeURIComponent(activePlan.id)}`,
           }, { status: 201 });
         });
       }

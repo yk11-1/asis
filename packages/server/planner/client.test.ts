@@ -340,7 +340,7 @@ ${startup}`);
       });
       expect(decision.status).toBe(200);
       expect(await child.exited).toBe(0);
-      expect(await stderr).toContain(`  Plannotator session ready: http://localhost:${port}/?plan=${plan.id}`);
+      expect(await stderr).toContain(`  Plannotator session ready: http://localhost:${port}/planner?plan=${plan.id}`);
       expect(JSON.parse(await stdout)).toEqual({ decision: "approved", feedback: "Approved by HTTP test" });
       expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({ decision: "approved", feedback: "Approved by HTTP test" });
       expect((await fetch(`${base}/health`)).status).toBe(200);

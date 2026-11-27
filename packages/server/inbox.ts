@@ -575,6 +575,11 @@ export interface InboxServerOptions {
    * saying so.
    */
   htmlContent?: string;
+  /**
+   * The unified planner UI: the built editor app (`apps/hook/dist/index.html`),
+   * served at `/planner` and `/?plan=<id>` along with its packed `/assets/*` chunks.
+   */
+  plannerHtmlContent?: string;
   /** The live bridge's sources for live sites (`inbox-live.ts`), passed by the CLI as annotate's are, so the server never imports ui. Absent: sites are listed but do not open. */
   liveBridge?: InboxLiveBridgeSources;
   semDiff?: SemDiffSource;
@@ -1049,11 +1054,23 @@ const WINDOW_PAGE_HEADERS = {
   "Content-Security-Policy": WINDOW_CSP,
 } as const;
 
-/** One tag per page body, computed once (the page is ~22 MB; it changes only with the binary). */
-let windowPageTag: { page: string; etag: string } | null = null;
+/** One tag per page body, cached in a small LRU map so windowApp and plannerApp do not thrash each other. */
+const WINDOW_PAGE_ETAG_CAP = 8;
+const windowPageTags = new Map<string, string>();
 function windowPageEtag(page: string): string {
-  if (windowPageTag?.page !== page) windowPageTag = { page, etag: `W/"${Bun.hash(page).toString(36)}"` };
-  return windowPageTag.etag;
+  const cached = windowPageTags.get(page);
+  if (cached !== undefined) {
+    windowPageTags.delete(page);
+    windowPageTags.set(page, cached);
+    return cached;
+  }
+  const etag = `W/"${Bun.hash(page).toString(36)}"`;
+  if (windowPageTags.size >= WINDOW_PAGE_ETAG_CAP) {
+    const oldest = windowPageTags.keys().next().value;
+    if (oldest !== undefined) windowPageTags.delete(oldest);
+  }
+  windowPageTags.set(page, etag);
+  return etag;
 }
 
 function etagMatches(header: string | null, etag: string): boolean {
@@ -5799,6 +5816,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
    * diagram runtimes, the syntax grammars) on first use. An unpacked page (the not-built line) serves whole.
    */
   const windowApp = openPackedApp(options.htmlContent ?? NOT_BUILT_PAGE, { page: (html) => pageWithCustomThemes(html, dataDir) });
+  const plannerApp = options.plannerHtmlContent
+    ? openPackedApp(options.plannerHtmlContent, { page: (html) => pageWithCustomThemes(html, dataDir) })
+    : null;
   // The page as it goes out (the person's themes written in), and a number that changes with it: a compressed
   // body made for one page is ready only for that page.
   let windowPageNow = "";
@@ -5906,8 +5926,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       return refused ?? json({ error: "Bad request.", code: "bad_request" }, 400);
     }
     const path = url.pathname;
+    const isLocalPlannerCaller = via === "local" && !fromDeviceDoor.has(req) && !fromCfDoor.has(req);
     if (isPlannerPath(path)) {
-      if (via === "tailnet" || fromDeviceDoor.has(req) || fromCfDoor.has(req)) {
+      if (!isLocalPlannerCaller) {
         return Response.json({ error: "local_only" }, { status: 403 });
       }
       return plannerHook.handle(req, url);
@@ -8167,7 +8188,20 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         }
       }
 
+      if ((path === "/planner" || path === "/planner/") && (req.method === "GET" || req.method === "HEAD")) {
+        if (!isLocalPlannerCaller) return localOnly();
+        if (!plannerApp) {
+          return new Response(req.method === "HEAD" ? null : "Planner UI not built", {
+            status: 404,
+            headers: { ...WINDOW_PAGE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+          });
+        }
+        return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
+      }
       if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
+        if (plannerApp !== null && isLocalPlannerCaller && url.searchParams.has("plan")) {
+          return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
+        }
         // One origin: notification permission is per origin (inbox-canonical.ts).
         const canonical = inboxCanonicalRedirect(req, url, baseUrl, via);
         if (canonical) return canonical;
@@ -8182,7 +8216,13 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         return new Response(answer.body as BodyInit, { status: answer.status, headers: answer.headers });
       }
       // The window's scripts, by exact name from the pack (404 for any other), compressed on every listener as the page is.
-      if (path.startsWith(PACKED_ASSET_ROUTE_PREFIX)) return packedAppResponse(windowApp, req, path, compressWindowAsset(req, via, path));
+      if (path.startsWith(PACKED_ASSET_ROUTE_PREFIX)) {
+        const windowAsset = await packedAppResponse(windowApp, req, path, compressWindowAsset(req, via, path));
+        if (windowAsset.status === 404 && plannerApp !== null && isLocalPlannerCaller) {
+          return packedAppResponse(plannerApp, req, path, req.headers.has("x-forwarded-for"));
+        }
+        return windowAsset;
+      }
       if ((path === "/favicon.png" || path === "/favicon.ico") && req.method === "GET") return handleFavicon(path);
       // The person's own themes, for the window's first frame (packages/shared/theme-files.ts).
       // A literal (CUSTOM_THEMES_SCRIPT_PATH), so the API table check reads this route.
