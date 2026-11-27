@@ -32,7 +32,7 @@ function permissionDenied(error: unknown): boolean {
   return code === "EACCES" || code === "EPERM";
 }
 
-class PlanPathForbidden extends Error {}
+export class PlanPathForbidden extends Error {}
 
 function assertAllowed(path: string, root?: string, checkSecret = true): void {
   if ((root !== undefined && !isInsideFolder(path, root)) || (checkSecret && isSecretPlanPath(path))) {

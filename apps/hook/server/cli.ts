@@ -65,6 +65,30 @@ export function isUninstallConfirmationAccepted(
     : normalized === "y" || normalized === "yes";
 }
 
+export function parseUnifiedPlannerOptions(args: readonly string[]): {
+  unified: boolean;
+  planId?: string;
+  remainingArgs: string[];
+} {
+  let unified = false;
+  let planId: string | undefined;
+  const remainingArgs: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--unified") {
+      unified = true;
+    } else if (arg === "--plan" || arg.startsWith("--plan=")) {
+      if (planId !== undefined) throw new Error("--plan may only be specified once");
+      const value = arg === "--plan" ? args[++index] : arg.slice("--plan=".length);
+      if (!value?.trim() || value.startsWith("--")) throw new Error("Missing value for --plan");
+      planId = value;
+    } else {
+      remainingArgs.push(arg);
+    }
+  }
+  return { unified, planId, remainingArgs };
+}
+
 export function parseStrictAnnotateOptions(
   args: string[],
 ): ParsedStrictAnnotateOptions {

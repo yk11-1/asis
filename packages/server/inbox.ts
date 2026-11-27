@@ -19,7 +19,8 @@
  * door-only TLS listener on every interface, inbox-lan.ts). All of the phone
  * surface exists only when PLANNOTATOR_INBOX_PHONES (or config.json
  * `inboxPhones`) turns it on, until the iPhone app ships. Port: the
- * last one it had (from the registry) first, else random; never 19432.
+ * last one it had (from the registry), otherwise the unified planner default,
+ * unless explicitly overridden. Tests use a random port on a clean start.
  *
  * Security, on every request, in order:
  *  1. The Host allowlist (request-host-guard.ts), local rule: loopback names.
@@ -39,6 +40,9 @@
  * No CORS headers anywhere, so another site cannot read an answer.
  */
 
+import type { PlannerStoreLike } from "./planner/types";
+import { isPlannerPath } from "./planner/router";
+import { createUnifiedPlannerHook, resolveUnifiedPreferredPort } from "./planner/unified-hook";
 import { INBOX_LINKED_MARKS, INBOX_PROMPT_HOSTS, inboxMachineTags, inboxRowsBy, inboxTagColoursOf, isInboxCombineRun, type InboxRowsBy } from "@plannotator/core/inbox-types";
 import { inboxDiffOptionsOf, inboxDiffOptionsSaved, parseInboxDiffOptionsChange } from "./inbox-diff-options";
 import { listIntroAtStart, listIntroDue, listIntroLookPicked } from "./inbox-list-intro";
@@ -387,6 +391,7 @@ import type { PairingProbes } from "./inbox-pairing-checks";
 import { createInboxRelay, readRelayFile, relayUrl as defaultRelayUrl } from "./inbox-relay";
 import { createInboxCloudGate } from "./inbox-cloud-gate";
 import type { TailscaleRunner } from "@plannotator/shared/tailscale";
+import { INBOX_FORBIDDEN_PORT } from "./inbox-ports";
 import { createInboxTailscale, isDoorTailnetPort, type InboxTailscale, type InboxTailscaleTimers } from "./inbox-tailscale";
 import { createInboxCfAccess, type InboxCfAccess, type InboxCfAccessContext } from "./inbox-cf-access";
 import { CF_ACCESS_ROUTE, createCfAccessRoutes, type CfAccessRouteHooks } from "./inbox-cf-access-routes";
@@ -475,7 +480,7 @@ const LOOPBACK = "127.0.0.1";
 /** A palette id as packages/ui/themes names them (`plannotator`, `tokyo-night`). */
 const THEME_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** Remote mode's fixed port: the Inbox never takes it. */
-export const INBOX_FORBIDDEN_PORT = 19432;
+export { INBOX_FORBIDDEN_PORT } from "./inbox-ports";
 const SSE_HEARTBEAT_MS = 15_000;
 /** The cards read's list rows per initiative for its tagged threads: what the preview lists, plus the thread it is opened in (left out there). */
 const INITIATIVE_THREAD_ROWS = INBOX_INITIATIVE_PEEK_THREADS + 1;
@@ -518,6 +523,8 @@ function isPageOrigin(value: string): boolean {
 }
 
 export interface InboxServerOptions {
+  port?: number | null;
+  plannerStore?: PlannerStoreLike;
   /** Default: `getPlannotatorDataDir()`. */
   dataDir?: string;
   /** This computer's Rex (inbox-rex.ts). Default: where Rex's server listens on this system (inbox-rex-where.ts; under a sandboxed test, only the socket it names). */
@@ -1128,7 +1135,7 @@ function tokensEqual(a: string, b: string): boolean {
 /** The project root for a path an agent named (the rules: packages/server/inbox-project-root.ts). */
 export { resolveInboxProjectRoot } from "./inbox-project-root";
 
-function startOnLoopback(fetch: Parameters<typeof Bun.serve>[0]["fetch"], preferred: number | null): { server: ReturnType<typeof Bun.serve>; portChanged: boolean } {
+function startOnLoopback(fetch: Parameters<typeof Bun.serve>[0]["fetch"], preferred: number | null, markPortChangedOnFallback = true): { server: ReturnType<typeof Bun.serve>; portChanged: boolean } {
   const serve = (port: number) =>
     Bun.serve(withPlannotatorServerHeader({ hostname: LOOPBACK, port, idleTimeout: 0, maxRequestBodySize: INBOX_MAX_REQUEST_BYTES, fetch }) as Parameters<typeof Bun.serve>[0]);
   let portChanged = false;
@@ -1140,7 +1147,7 @@ function startOnLoopback(fetch: Parameters<typeof Bun.serve>[0]["fetch"], prefer
       return { server: serve(preferred), portChanged: false };
     } catch (error) {
       if (!isAddressInUseError(error)) throw error;
-      portChanged = true;
+      portChanged = markPortChangedOnFallback;
     }
   }
   for (;;) {
@@ -1319,6 +1326,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const home = inboxHome(dataDir);
   const follows = inboxSessionLineage(previous, home);
   let port = 0;
+  const plannerHook = createUnifiedPlannerHook({ dataDir, store: options.plannerStore, getPort: () => port, getToken: () => token });
   let baseUrl = "";
   let portChanged = false;
   const statusListeners = new Set<(restartAgents: InboxRestartAgents) => void>();
@@ -5888,19 +5896,26 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const handle = async (req: Request, via: RequestVia): Promise<Response> => {
     // The tailnet listener checked its own Host (the served MagicDNS name)
     // and the owner's Tailscale login before handing the request here.
-    if (via === "local") {
-      const refused = hostGuard.check(req);
-      if (refused) return refused;
-    }
     // An HTTP/1.0 request with no Host passes the guard (a non-browser client)
     // but leaves Bun a relative req.url; read it against this server.
     let url: URL;
     try {
       url = new URL(req.url, `http://127.0.0.1:${port}`);
     } catch {
-      return json({ error: "Bad request.", code: "bad_request" }, 400);
+      const refused = via === "local" ? hostGuard.check(req) : null;
+      return refused ?? json({ error: "Bad request.", code: "bad_request" }, 400);
     }
     const path = url.pathname;
+    if (isPlannerPath(path)) {
+      if (via === "tailnet" || fromDeviceDoor.has(req) || fromCfDoor.has(req)) {
+        return Response.json({ error: "local_only" }, { status: 403 });
+      }
+      return plannerHook.handle(req, url);
+    }
+    if (via === "local") {
+      const refused = hostGuard.check(req);
+      if (refused) return refused;
+    }
     const origin = req.headers.get("origin");
     // Only the window's own port may be framed by a listed app (inbox-framing.ts): the tailnet and the door answer as without the list.
     const framers = via === "local" && !fromDeviceDoor.has(req) ? frameAncestors : NO_FRAME_ANCESTORS;
@@ -8290,11 +8305,15 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     const forwardedFor = req.headers.get("x-forwarded-for");
     const hasExternalForwardedFor = forwardedFor !== null && !isLoopbackForwardedFor(forwardedFor);
 
-    if (hasTailscaleHeader || hasExternalForwardedFor) {
-      tailscale.noteServedRequest();
-      return Promise.resolve(localOnly());
+    if (hasTailscaleHeader || hasExternalForwardedFor || hasCfEdgeHeaders(req.headers)) {
+      if (hasTailscaleHeader || hasExternalForwardedFor) tailscale.noteServedRequest();
+      // The planner answers these same refusals in its own JSON contract.
+      try {
+        if (!isPlannerPath(new URL(req.url, "http://127.0.0.1").pathname)) return Promise.resolve(localOnly());
+      } catch {
+        return Promise.resolve(localOnly());
+      }
     }
-    if (hasCfEdgeHeaders(req.headers)) return Promise.resolve(localOnly());
     return served(req, "local");
   };
   // What the window's own port answers the browser: the same answers, JSON compressed (inbox-encoding.ts). The
@@ -8303,7 +8322,8 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const loopbackFetch = async (req: Request): Promise<Response> => encodeInboxResponse(req, await fetch(req));
 
   attachmentRoutes = createInboxAttachmentRoutes({ store, serverSession, readBody, streamIdleMs: options.streamIdleMs, scheduleImageCapture: imageCapture.schedule });
-  const started = startOnLoopback(loopbackFetch, previous?.port ?? null);
+  const { preferredPort, isPreviousPort } = resolveUnifiedPreferredPort({ explicitPort: options.port, previousPort: previous?.port });
+  const started = startOnLoopback(loopbackFetch, preferredPort, isPreviousPort);
   server = started.server;
   portChanged = started.portChanged;
   port = server.port as number;
@@ -8562,6 +8582,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     pullRisk.stop();
     pullRiskAuto?.stop();
     void mcp.close().catch(() => {});
+    plannerHook.stop();
     server.stop(true);
     // The tailnet mapping and the door listener, the Wi-Fi listener and its
     // Bonjour record, before a restart starts the new run.

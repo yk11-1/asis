@@ -1,0 +1,487 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startInboxServer, type InboxServer } from "../inbox";
+import type { PlannerStoreLike } from "./types.ts";
+import type { OpenedPlannerGate } from "./client";
+import { createGateHub } from "./gate-hub";
+import { createPlannerStore } from "./store.ts";
+import { createPlannerRouter } from "./router";
+import { createPlannerSseHub } from "./sse";
+import { DEFAULT_PLANNER_PORT, resolveUnifiedPreferredPort } from "./unified-hook";
+
+const roots: string[] = [];
+const servers: InboxServer[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function makeRoot() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "asis-planner-http-")));
+  roots.push(root);
+  return root;
+}
+
+async function fixture(root = makeRoot(), plannerStore?: PlannerStoreLike) {
+  const inbox = await startInboxServer({ dataDir: root, port: 0, binaryPath: null, phones: false, plannerStore });
+  servers.push(inbox);
+  const origin = `http://127.0.0.1:${inbox.port}`;
+  const request = (path: string, options?: RequestInit) => fetch(origin + "/api/planner" + path, options);
+  const token = { Authorization: `Bearer ${inbox.registry.token}` };
+  const post = (path: string, data: unknown, headers = {}) => request(path, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(data),
+  });
+  const open = async (planId: string, markdown = "# Original") => {
+    const response = await post("/gates", { explicitPlanId: planId, cwd: root, markdown }, token);
+    expect(response.status).toBe(201);
+    return await response.json() as OpenedPlannerGate;
+  };
+  const room = (gateId: string) => `/gates/${gateId}`;
+  const wait = (gateId: string, signal?: AbortSignal) => request(`${room(gateId)}/wait`, { headers: token, signal });
+  const decide = (gateId: string, payload: { approved: boolean; expectedVersion: number; feedback?: string; annotations?: unknown[] }) =>
+    post(`${room(gateId)}/decision`, payload);
+  const health = async () => await (await request("/health")).json() as { openGates: number; sseClients: number };
+  return { inbox, root, origin, request, post, open, wait, decide, token, health };
+}
+
+async function connectSse(request: Awaited<ReturnType<typeof fixture>>["request"]) {
+  const response = await request("/events", { signal: AbortSignal.timeout(2000) });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+  expect(response.headers.get("Cache-Control")).toBe("no-cache, no-transform");
+  expect(response.headers.get("X-Accel-Buffering")).toBe("no");
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  return {
+    reader,
+    async next(kind: string) {
+      while (!pending.includes("\n\n")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`SSE ended before ${kind}`);
+        pending += decoder.decode(value, { stream: true });
+      }
+      const end = pending.indexOf("\n\n");
+      const [event, data] = pending.slice(0, end).split("\n");
+      pending = pending.slice(end + 2);
+      expect(event).toBe(`event: ${kind}`);
+      return JSON.parse(data.slice("data: ".length)) as Record<string, unknown>;
+    },
+  };
+}
+
+function rawGet(port: number, host: string, path = "/api/planner/health", headers = ""): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1");
+    let raw = "";
+    socket.setTimeout(1000, () => socket.destroy(new Error("GET timed out")));
+    socket.setEncoding("utf8");
+    socket.on("data", (data) => { raw += data; });
+    socket.on("error", reject);
+    socket.on("end", () => resolve({ status: Number(raw.split(" ")[1]), body: raw.split("\r\n\r\n")[1] }));
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n${headers}\r\n`);
+  });
+}
+
+test("all planner reads and writes round-trip a real Markdown document with matching SHA-256", async () => {
+  const { inbox, root, request, open, wait, decide, health, origin } = await fixture();
+  const doc = join(root, "plan.md");
+  const markdown = await Bun.file(new URL("../../../README.md", import.meta.url)).text();
+  writeFileSync(doc, markdown);
+  const digest = (input: string) => createHash("sha256").update(input).digest("hex");
+  const sse = await connectSse(request);
+  expect(await sse.next("ready")).toMatchObject({ ok: true, plannerVersion: 1 });
+  expect(await (await request("/health")).json()).toMatchObject({
+    ok: true, mode: "unified", plannerVersion: 1, port: inbox.port, pid: process.pid, sseClients: 1, openGates: 0,
+  });
+  expect(await (await request("/projects")).json()).toEqual({ projects: [] });
+
+  let sent = performance.now();
+  const gate = await open("plan-with-spaces", await Bun.file(doc).text());
+  expect(gate.url).toBe(`http://localhost:${inbox.port}/?plan=${gate.planId}`);
+  expect(await sse.next("plan.upserted")).toMatchObject({ isNewVersion: true, plan: { activeGateId: gate.gateId } });
+  expect(await sse.next("gate.opened")).toMatchObject({ gate: { gateId: gate.gateId, status: "waiting" } });
+  expect(performance.now() - sent).toBeLessThan(100);
+
+  expect(await (await request("/projects")).json()).toMatchObject({ projects: [{ id: gate.projectId, planCount: 1, waitingCount: 1 }] });
+  expect(await (await request(`/plans?status=waiting&projectId=${gate.projectId}`)).json()).toMatchObject({ plans: [{ id: gate.planId }] });
+  expect(await (await request("/plans?status=active")).json()).toEqual({ plans: [] });
+  expect((await request("/plans?status=bogus")).status).toBe(400);
+
+  const planPath = `/plans/${encodeURIComponent(gate.planId)}`;
+  const info = await (await request(planPath)).json() as {
+    currentRound: { content: string; contentSha256: string };
+    rounds: unknown[];
+  };
+  expect(digest(info.currentRound.content)).toBe(digest(markdown));
+  expect(info.currentRound.contentSha256).toBe(digest(markdown));
+  expect(info.rounds).toMatchObject([{ version: 1, contentSha256: digest(markdown) }]);
+  expect(info.rounds[0]).not.toHaveProperty("content");
+  expect(await (await request(`${planPath}/rounds/1`)).json()).toMatchObject({ round: { content: markdown, version: 1 } });
+  expect((await request(`${planPath}/rounds/-1`)).status).toBe(400);
+  expect((await request(`${planPath}/rounds/2`)).status).toBe(404);
+  expect((await request("/plans/missing")).status).toBe(404);
+  expect(await (await request(`${planPath}/doc?path=plan.md`)).json()).toEqual({ resolvedPath: doc, content: markdown });
+  expect((await request(`${planPath}/doc`)).status).toBe(400);
+  expect((await request(`${planPath}/doc?path=../outside`)).status).toBe(403);
+  expect((await request(`${planPath}/doc?path=missing.md`)).status).toBe(404);
+
+  sent = performance.now();
+  const patch = await request(planPath, {
+    method: "PATCH", headers: { Origin: origin, "Sec-Fetch-Site": "same-origin" },
+    body: JSON.stringify({ title: "Renamed", pinned: true, bindThread: "thread_42" }),
+  });
+  expect(patch.status).toBe(200);
+  expect(await patch.json()).toMatchObject({ plan: { title: "Renamed", pinned: true, threadBindings: expect.arrayContaining(["thread_42"]) } });
+  expect(await sse.next("plan.updated")).toMatchObject({ plan: { title: "Renamed" } });
+  expect(performance.now() - sent).toBeLessThan(100);
+
+  sent = performance.now();
+  const payload = { approved: false, expectedVersion: gate.version, feedback: "Tighten this", annotations: ["one"] };
+  const decision = await decide(gate.gateId, payload);
+  expect(decision.status).toBe(200);
+  expect(await sse.next("gate.resolved")).toMatchObject({ gate: { gateId: gate.gateId, status: "feedback" } });
+  expect(performance.now() - sent).toBeLessThan(100);
+  expect(await (await wait(gate.gateId)).json()).toEqual({
+    gateId: gate.gateId, planId: gate.planId, approved: false, version: 1, feedback: "Tighten this", annotations: ["one"],
+  });
+  expect((await health()).openGates).toBe(0);
+
+  inbox.stop();
+  const ended = await sse.reader.read().catch((error: NodeJS.ErrnoException) => {
+    // Inbox force-stops its listener after closing all application streams.
+    expect(error.code).toBe("ECONNRESET");
+    return { done: true };
+  });
+  expect(ended.done).toBe(true);
+});
+
+test("the real store refuses document traversal and secret paths", async () => {
+  const { root, request, open, post, token } = await fixture();
+  const gate = await open("safe-plan");
+  for (const path of ["../../../etc/passwd", ".env"]) {
+    const response = await request(`/plans/${gate.planId}/doc?path=${encodeURIComponent(path)}`);
+    expect(response.status).toBe(403);
+  }
+  const response = await post("/gates", {
+    cwd: root, filePath: ".env", explicitPlanId: "secret", markdown: "SECRET=fixture",
+  }, token);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: "forbidden_path" });
+  expect(existsSync(join(root, ".env"))).toBe(false);
+  const { plans } = await (await request("/plans")).json();
+  expect(plans).toHaveLength(1);
+  expect(plans[0].id).toBe(gate.planId);
+});
+
+test("a canonical explicit plan ID cannot be reused from another repository", async () => {
+  const { root, post, token } = await fixture();
+  const explicitPlanId = "pln_0123456789abcdef01234567";
+  const repos = ["first", "second"].map((name) => {
+    const cwd = join(root, name);
+    mkdirSync(cwd);
+    const git = Bun.spawnSync(["git", "init", "--quiet"], {
+      cwd, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined },
+      windowsHide: true, stdout: "pipe", stderr: "pipe",
+    });
+    expect(git.exitCode).toBe(0);
+    return cwd;
+  });
+  expect((await post("/gates", { cwd: repos[0], explicitPlanId, markdown: "# First" }, token)).status).toBe(201);
+  const conflict = await post("/gates", { cwd: repos[1], explicitPlanId, markdown: "# Second" }, token);
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toEqual({ error: "project_mismatch" });
+});
+
+test("invalid gate and patch inputs from the real store return 400", async () => {
+  const { root, open, request, post, token } = await fixture();
+  const file = join(root, "plan.md");
+  writeFileSync(file, "# Plan");
+  for (const [input, error] of [
+    [{ cwd: "\0" }, "Invalid project cwd"],
+    [{ cwd: join(root, "missing", "child") }, "Invalid project cwd"],
+    [{ cwd: file }, "Project cwd must be a directory"],
+    [{ cwd: join(file, "sub") }, "Invalid project cwd"],
+    [{ cwd: join(root, "a".repeat(4096)) }, "Invalid project cwd"],
+    [{ explicitPlanId: "invalid plan id" }, "Invalid plan id"],
+    [{ filePath: "plan\0.md" }, "Invalid plan file path"],
+  ] as const) {
+    const response = await post("/gates", { cwd: root, markdown: "# Plan", ...input }, token);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error });
+  }
+  const gate = await open("invalid-binding");
+  const patch = await request(`/plans/${gate.planId}`, {
+    method: "PATCH", body: JSON.stringify({ bindThread: "invalid\0binding" }),
+  });
+  expect(patch.status).toBe(400);
+  expect(await patch.json()).toEqual({ error: "Invalid thread binding" });
+});
+
+test.skipIf(process.platform === "win32")("a circular symlink in the project cwd is forbidden", async () => {
+  const { root, post, token } = await fixture();
+  const loop = join(root, "loop");
+  symlinkSync("loop", loop);
+  const response = await post("/gates", { cwd: join(loop, "child"), markdown: "# Plan" }, token);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: "forbidden_path" });
+});
+
+test("the planner reloads the project, approved plan and both rounds after Inbox restarts", async () => {
+  const { inbox, root, request, open, decide } = await fixture();
+  const markdown = await Bun.file(new URL("../../../README.md", import.meta.url)).text();
+  const first = await open("persisted", markdown);
+  const latest = await open(first.planId, markdown + "\n# Second review\n");
+  expect((await decide(latest.gateId, { approved: true, expectedVersion: latest.version })).status).toBe(200);
+  const path = `/plans/${first.planId}`;
+  const projects = await (await request("/projects")).json();
+  const plan = await (await request(path)).json();
+  expect(projects).toMatchObject({ projects: [{ id: first.projectId, planCount: 1, waitingCount: 0 }] });
+  expect(plan).toMatchObject({
+    plan: { id: first.planId, status: "approved", activeGateId: null, version: 2 },
+    rounds: [{ version: 1 }, { version: 2 }],
+  });
+  expect(existsSync(join(root, "planner", "plans", first.planId, "plan.json"))).toBe(true);
+  inbox.stop();
+
+  const restarted = await fixture(root);
+  expect(await (await restarted.request("/projects")).json()).toEqual(projects);
+  expect(await (await restarted.request(path)).json()).toEqual(plan);
+  const { round } = await (await restarted.request(`${path}/rounds/1`)).json();
+  const digest = (content: string) => createHash("sha256").update(content).digest("hex");
+  expect(digest(round.content)).toBe(digest(markdown));
+  expect(round.contentSha256).toBe(digest(markdown));
+});
+
+test("planner refuses off-origin and proxied traffic before auth without CORS headers", async () => {
+  const { inbox, request, post, root, origin, token } = await fixture();
+  for (const host of ["evil.com", `127.0.0.1.evil.com:${inbox.port}`, "localhost:19432"]) {
+    const answer = await rawGet(inbox.port, host);
+    expect(answer.status).toBe(403);
+    expect(JSON.parse(answer.body)).toEqual({ error: "forbidden_host" });
+  }
+  for (const [headers, error] of [
+    [{ Origin: "https://evil.example" }, "cross_origin"],
+    [{ "Sec-Fetch-Site": "same-site" }, "cross_origin"],
+    [{ "X-Forwarded-For": "100.64.0.1" }, "local_only"],
+    [{ "tailscale-user-login": "foo" }, "local_only"],
+    [{ "tailscale-headers-info": "foo" }, "local_only"],
+    [{ "cf-connecting-ip": "127.0.0.1" }, "local_only"],
+    [{ "cf-ray": "foo" }, "local_only"],
+    [{ "cf-access-jwt-assertion": "foo" }, "local_only"],
+    [{ "cf-access-authenticated-user-email": "foo" }, "local_only"],
+    [{ Forwarded: "for=127.0.0.1" }, "local_only"],
+  ] as [HeadersInit, string][]) {
+    const response = await request("/health", { headers });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error });
+    expect(response.headers.has("Access-Control-Allow-Origin")).toBe(false);
+  }
+  const input = { markdown: "", cwd: root };
+  for (const headers of [{}, { Authorization: "Bearer bad" }]) {
+    const response = await post("/gates", input, headers);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "unauthorized" });
+  }
+  for (const response of [
+    await post("/gates", input, { ...token, "Sec-Fetch-Site": "same-origin" }),
+    await request("/gates/unknown/wait", { headers: { ...token, "Sec-Fetch-Site": "same-origin" } }),
+  ]) {
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "origin_not_allowed" });
+  }
+  const browser = await post("/gates", input, { ...token, Origin: origin });
+  expect(browser.status).toBe(403);
+  expect(await browser.json()).toEqual({ error: "origin_not_allowed" });
+  expect((await request("/gates/unknown/wait")).status).toBe(401);
+  expect((await request("/gates/unknown/wait", { headers: { "X-Asis-Token": inbox.registry.token } })).status).toBe(404);
+  expect((await request("/health", { headers: { "X-Forwarded-For": "127.0.0.1, ::1" } })).headers.has("Access-Control-Allow-Origin")).toBe(false);
+});
+
+test("malformed proxied requests fail closed at the Inbox boundary", async () => {
+  const { inbox } = await fixture();
+  const response = await rawGet(inbox.port, "[", "//[", "X-Forwarded-For: 100.64.0.1\r\n");
+  expect(response.status).toBe(403);
+  expect((await rawGet(inbox.port, "[", "//[")).status).toBe(403);
+});
+
+test("known planner routes advertise their allowed methods", async () => {
+  const { request } = await fixture();
+  for (const [path, allow] of [
+    ["/health", "GET"], ["/projects", "GET"], ["/plans", "GET"], ["/plans/id", "GET, PATCH"],
+    ["/plans/id/rounds/1", "GET"], ["/plans/id/doc", "GET"], ["/gates", "POST"],
+    ["/gates/id/wait", "GET"], ["/gates/id/decision", "POST"], ["/events", "GET"],
+  ]) {
+    const response = await request(path, { method: "DELETE" });
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe(allow);
+    expect(await response.json()).toEqual({ error: "method_not_allowed" });
+  }
+  expect((await request("/unknown", { method: "DELETE" })).status).toBe(404);
+});
+
+test("body cap and schema reject malformed inputs without mutating state", async () => {
+  const { request, post, root, token, health } = await fixture();
+  expect((await request("/gates", { method: "POST", headers: token, body: "{" })).status).toBe(400);
+  expect((await post("/gates", { markdown: 1, cwd: root }, token)).status).toBe(400);
+  expect((await post("/gates", { markdown: "", cwd: " " }, token)).status).toBe(400);
+  expect((await post("/gates", { markdown: "", cwd: root, provider: 123 }, token)).status).toBe(400);
+  expect((await post("/gates", { markdown: "a".repeat(10 * 1024 * 1024), cwd: root }, token)).status).toBe(413);
+  expect((await post("/gates/gate/decision", { approved: true, expectedVersion: 0 })).status).toBe(400);
+  expect((await request("/plans/nonexistent", { method: "PATCH", body: '{"status":"bad"}' })).status).toBe(400);
+
+  for (const value of ["", "  "]) {
+    const open = await post("/gates", { markdown: "", cwd: root, explicitPlanId: value }, token);
+    expect(await open.json()).toEqual({ error: "invalid_plan" });
+    expect(open.status).toBe(400);
+    const patch = await request("/plans/id", { method: "PATCH", body: JSON.stringify({ bindThread: value }) });
+    expect(await patch.json()).toEqual({ error: "invalid_patch" });
+    expect(patch.status).toBe(400);
+  }
+  const empty = await request("/plans/id", { method: "PATCH", body: "{}" });
+  expect(empty.status).toBe(400);
+  expect(await empty.json()).toEqual({ error: "empty_patch" });
+
+  const gateHub = createGateHub();
+  const sse = createPlannerSseHub();
+  const router = createPlannerRouter({ store: createPlannerStore({ dataDir: root }), gateHub, sse, getPort: () => 3456, getToken: () => "token" });
+  let pulls = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (pulls++ === 11) controller.close();
+      else controller.enqueue(new Uint8Array(1024 * 1024).fill(0x20));
+    },
+  });
+  const chunked = new Request("http://localhost:3456/api/planner/gates", { method: "POST", headers: { "X-Asis-Token": "token" }, body });
+  expect((await router.handle(chunked)).status).toBe(413);
+  expect((await health()).openGates).toBe(0);
+});
+
+test("closing a real SSE connection leaves the CLI lease alive", async () => {
+  const { request, open, wait, decide, health } = await fixture();
+  const sse = await connectSse(request);
+  await sse.next("ready");
+  const gate = await open("browser-close");
+  const waiting = wait(gate.gateId, AbortSignal.timeout(1200));
+  void waiting.catch(() => {});
+  await sse.reader.cancel();
+  const deadline = performance.now() + 500;
+  while ((await health()).sseClients && performance.now() < deadline) await Bun.sleep(5);
+  expect(await health()).toMatchObject({ sseClients: 0, openGates: 1 });
+  expect((await decide(gate.gateId, { approved: true, expectedVersion: gate.version })).status).toBe(200);
+  expect(await (await waiting).json()).toMatchObject({ gateId: gate.gateId, approved: true });
+});
+
+test("aborting the HTTP wait orphans its gate and preserves the newer gate and both rounds", async () => {
+  const { request, open, wait, decide, health } = await fixture();
+  const first = await open("revisions", "# First");
+  const second = await open("revisions", "# Second");
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
+  for (const gate of [first, second]) {
+    const controller = new AbortController();
+    const waiting = wait(gate.gateId, controller.signal);
+    void waiting.catch(() => {});
+    await Bun.sleep(30);
+    const sent = performance.now();
+    controller.abort();
+    await expect(waiting).rejects.toThrow();
+    expect(await sse.next("gate.orphaned")).toMatchObject({ gate: { gateId: gate.gateId, status: "orphaned" } });
+    expect(performance.now() - sent).toBeLessThan(100);
+    const activeGateId = gate === first ? second.gateId : null;
+    expect(await (await request(`/plans/${first.planId}`)).json()).toMatchObject({
+      plan: { status: activeGateId ? "waiting" : "active", version: 2, activeGateId },
+      currentRound: { content: "# Second" },
+      rounds: [{ version: 1 }, { version: 2 }],
+    });
+    const decision = await decide(gate.gateId, { approved: true, expectedVersion: 2 });
+    expect(decision.status).toBe(409);
+    expect(await decision.json()).toEqual({ error: "gate_closed", status: "orphaned" });
+  }
+  expect(await health()).toMatchObject({ openGates: 0 });
+  await sse.reader.cancel();
+});
+
+test("HTTP stale decisions expose the current round and a matching retry succeeds", async () => {
+  const { open, decide, wait } = await fixture();
+  const first = await open("retry", "# v1");
+  await open("retry", "# v2");
+  const stale = await decide(first.gateId, { approved: true, expectedVersion: 1 });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    error: "version_conflict", expectedVersion: 1, currentVersion: 2, currentRound: { content: "# v2" },
+  });
+  expect((await decide(first.gateId, { approved: true, expectedVersion: 2 })).status).toBe(200);
+  expect(await (await wait(first.gateId)).json()).toMatchObject({ approved: true, version: 2 });
+});
+
+test("a planner store exception leaves Inbox health available", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore({ dataDir: root });
+  store.listPlans = async () => { throw new Error("intentional store failure"); };
+  const { origin, request } = await fixture(root, store);
+  const result = await request("/plans");
+  expect(result.status).toBe(500);
+  expect(await result.json()).toEqual({ error: "planner_internal_error" });
+  expect((await fetch(origin + "/api/inbox/health")).status).toBe(200);
+});
+
+test("port selection honors the precedence and keeps test starts ephemeral", () => {
+  expect(process.env.NODE_ENV).toBe("test");
+  expect(resolveUnifiedPreferredPort({ env: {} })).toEqual({ preferredPort: DEFAULT_PLANNER_PORT, isPreviousPort: false });
+  expect(resolveUnifiedPreferredPort({ explicitPort: 0, previousPort: 3555, env: { ASIS_PLANNER_PORT: "4555" } })).toEqual({ preferredPort: null, isPreviousPort: false });
+  expect(resolveUnifiedPreferredPort({ explicitPort: 65535, previousPort: 3555, env: { ASIS_PLANNER_PORT: "4555" } })).toEqual({ preferredPort: 65535, isPreviousPort: false });
+  expect(resolveUnifiedPreferredPort({ previousPort: 3555, env: { ASIS_PLANNER_PORT: " 4555 " } })).toEqual({ preferredPort: 4555, isPreviousPort: false });
+  expect(resolveUnifiedPreferredPort({ previousPort: 3555, env: { ASIS_PLANNER_PORT: "0" } })).toEqual({ preferredPort: null, isPreviousPort: false });
+  for (const invalid of [19432, 8443, 8444, 8445, 8446, 8447, 8448, 8449, 8450, -1, 1.1, 65536]) {
+    expect(resolveUnifiedPreferredPort({ previousPort: invalid, env: { NODE_ENV: "test" } })).toEqual({ preferredPort: null, isPreviousPort: false });
+    expect(resolveUnifiedPreferredPort({ previousPort: invalid, env: {} })).toEqual({ preferredPort: DEFAULT_PLANNER_PORT, isPreviousPort: false });
+    expect(resolveUnifiedPreferredPort({ explicitPort: invalid, previousPort: 3555, env: { ASIS_PLANNER_PORT: String(invalid) } })).toEqual({ preferredPort: 3555, isPreviousPort: true });
+  }
+  const env = { ...process.env, NODE_ENV: "production", PLANNOTATOR_TEST_SANDBOX: "", BUN_TEST: "", ASIS_PLANNER_PORT: "" };
+  const modulePath = new URL("./unified-hook.ts", import.meta.url).pathname;
+  const result = Bun.spawnSync([process.execPath, "--eval", `import { resolveUnifiedPreferredPort } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(resolveUnifiedPreferredPort()));`], { env });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual({ preferredPort: DEFAULT_PLANNER_PORT, isPreviousPort: false });
+});
+
+test("a collision reports portChanged only for a registered previous port", async () => {
+  const { inbox, root } = await fixture();
+  const blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
+  try {
+    const preferred = await startInboxServer({ dataDir: join(root, "preferred"), port: blocker.port, binaryPath: null, phones: false });
+    servers.push(preferred);
+    expect(preferred.port).not.toBe(blocker.port);
+    expect(preferred.portChanged).toBe(false);
+    expect(preferred.port).not.toBe(inbox.port);
+  } finally {
+    blocker.stop(true);
+  }
+});
+
+test("SSE pre-abort, peer abort, heartbeat and hub teardown own their subscriptions", async () => {
+  const hub = createPlannerSseHub({ heartbeatMs: 5 });
+  const url = "http://localhost:3456/api/planner/events";
+  const preAborted = hub.createResponse(new Request(url, { signal: AbortSignal.abort() }));
+  expect(await preAborted.body!.getReader().read()).toMatchObject({ done: true });
+  expect(hub.clientCount()).toBe(0);
+
+  const abort = new AbortController();
+  const first = hub.createResponse(new Request(url, { signal: abort.signal })).body!.getReader();
+  const second = hub.createResponse(new Request(url)).body!.getReader();
+  const decoder = new TextDecoder();
+  expect(decoder.decode((await first.read()).value)).toStartWith("event: ready\n");
+  expect(decoder.decode((await second.read()).value)).toStartWith("event: ready\n");
+  expect(decoder.decode((await second.read()).value)).toStartWith("event: heartbeat\n");
+  expect(hub.clientCount()).toBe(2);
+  abort.abort();
+  expect(hub.clientCount()).toBe(1);
+  hub.closeAll();
+  expect(hub.clientCount()).toBe(0);
+  expect(await second.read()).toMatchObject({ done: true });
+});

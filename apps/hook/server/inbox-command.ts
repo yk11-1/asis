@@ -106,6 +106,7 @@ const LOCK_HELD_ENV = "PLANNOTATOR_INBOX_LOCK_HELD";
  * this marker; see runInboxCommand).
  */
 const DETACHED_ENV = "PLANNOTATOR_INBOX_DETACHED";
+const PLANNER_DETACHED_ENV = "ASIS_PLANNER_DETACHED";
 /** How long a starter waits for a detached Inbox to answer its health check. */
 const START_TIMEOUT_MS = 20_000;
 const RETURN_WAIT_MAX_MS = 5 * 60_000;
@@ -779,7 +780,9 @@ export async function runInboxCommand(args: readonly string[], assets: InboxComm
   // starts (its Restart into an updated binary, --background, a connection)
   // with only LOCK_HELD_ENV, which every detached start has carried since the
   // first Inbox and a person's run never does; so it counts as detached too.
-  const detached = process.env[DETACHED_ENV] === "1" || process.env[LOCK_HELD_ENV] === "1";
+  const plannerDetached = process.env[PLANNER_DETACHED_ENV] === "1";
+  delete process.env[PLANNER_DETACHED_ENV];
+  const detached = process.env[DETACHED_ENV] === "1" || process.env[LOCK_HELD_ENV] === "1" || plannerDetached;
   delete process.env[DETACHED_ENV];
   // PLANNOTATOR_INBOX_CONNECT=0 in this shell skips it, also on an Inbox an agent started.
   const connect = !detached && !inboxConnectDisabled(process.env);
@@ -902,14 +905,15 @@ export async function runInboxCommand(args: readonly string[], assets: InboxComm
   // starts (--background, a detached start) never do, and start nothing until the person
   // has (turned-on.ts). Where it is on already (every existing install) a run does what it
   // did before the mark. The start at login runs --no-open, as before: a login item exists
-  // only where the Inbox ran, so it is on there.
+  // only where the Inbox ran, so it is on there. The Planner can start the
+  // shared server without opting the person into Inbox.
   const personRun = !detached && !background;
   const turnsOnNow = !isInboxTurnedOn(dataDir);
-  if (turnsOnNow && !personRun) {
+  if (turnsOnNow && !personRun && !plannerDetached) {
     process.stderr.write(`${INBOX_OFF_LINE}\n`);
     process.exit(1);
   }
-  if (turnsOnNow) markInboxTurnedOn(dataDir);
+  if (turnsOnNow && !plannerDetached) markInboxTurnedOn(dataDir);
 
   await reportDebugNeedsStart(dataDir);
 

@@ -251,6 +251,7 @@ import {
   isVersionInvocation,
   parseAppliedFeedbackOption,
   parseStrictAnnotateOptions,
+  parseUnifiedPlannerOptions,
   parseTitleOption,
   isUninstallConfirmationAccepted,
   parseUninstallOptions,
@@ -258,6 +259,7 @@ import {
 } from "./cli";
 import { exitOnUnknownSubcommand } from "./unknown-subcommand";
 import { completeAnnotateCommand } from "./annotate-command";
+import { createPlannerClient } from "@plannotator/server/planner/client";
 import { ensureInboxRunning, inboxRemoteOpenHint, runInboxCommand, selfCommand as inboxSelfCommand } from "./inbox-command";
 import { runPlansCommand } from "./plans-command";
 import { runCardCommand } from "./card-command";
@@ -652,6 +654,28 @@ const resultFile = parsedStrictAnnotateOptions.resultFile
       process.env.PLANNOTATOR_CWD || process.cwd(),
     )
   : undefined;
+
+// Startup failures below fire after flag parsing, so under a strict flag they
+// must not exit 1 — that code means "the reviewer requested changes".
+function exitAnnotateStartupFailure(message: string): never {
+  console.error(message);
+  process.exit(
+    annotateStartupFailureExitCode({
+      requireApproval: requireApprovalFlag,
+      resultFile,
+    }),
+  );
+}
+
+function readUnifiedPlannerOptions() {
+  try {
+    return parseUnifiedPlannerOptions(args.slice(1));
+  } catch (error) {
+    exitAnnotateStartupFailure(error instanceof Error ? error.message : String(error));
+  }
+}
+const unifiedPlanner = args[0] === "annotate" ? readUnifiedPlannerOptions() : undefined;
+if (unifiedPlanner) args.splice(1, args.length - 1, ...unifiedPlanner.remainingArgs);
 
 // An occupied port (remote mode's fixed 19432, or PLANNOTATOR_PORT) is a
 // startup failure: one clean stderr line, no stack. Exit 2 under a strict
@@ -1241,8 +1265,10 @@ function registerCliSession(info: SessionInfo): void {
 // actually exists (enableTailscaleServe in
 // packages/server/tailscale-serve.ts), which is the only case where terminal
 // close would otherwise leak tailnet state.
-process.once("SIGINT", () => process.exit(130));
-process.once("SIGTERM", () => process.exit(143));
+const exitOnSigint = () => process.exit(130);
+const exitOnSigterm = () => process.exit(143);
+process.once("SIGINT", exitOnSigint);
+process.once("SIGTERM", exitOnSigterm);
 
 const { sharingEnabled, shareBaseUrl, pasteApiUrl } = resolveShareConfig(loadConfig());
 
@@ -1938,16 +1964,11 @@ if (args[0] === "sessions") {
   // ANNOTATE MODE
   // ============================================
 
-  // Startup failures below fire after flag parsing, so under a strict flag they
-  // must not exit 1 — that code means "the reviewer requested changes".
-  function exitAnnotateStartupFailure(message: string): never {
-    console.error(message);
-    process.exit(
-      annotateStartupFailureExitCode({
-        requireApproval: requireApprovalFlag,
-        resultFile,
-      }),
-    );
+  const explicitUnified = unifiedPlanner?.unified || Boolean(unifiedPlanner?.planId);
+  const unifiedUsage = "--unified and --plan require --gate with a local Markdown file and no --tailscale or --cloudflare-access";
+  const isMarkdown = (path: string) => /\.(?:md|markdown|mdx)$/i.test(path);
+  if (explicitUnified && (!gateFlag || tailscaleFlag || cloudflareAccessFlag || appFlag)) {
+    exitAnnotateStartupFailure(unifiedUsage);
   }
 
   if (appFlag && staticFlag) {
@@ -1999,8 +2020,11 @@ if (args[0] === "sessions") {
   // must not hijack the fast path.
   const annotateProbe = (token: string) =>
     probeAnnotateToken(token, projectRoot, { bareDirectories: false });
-  const resolveOne = (raw: string) =>
-    resolveAnnotateTarget({
+  const resolveOne = (raw: string) => {
+    if (explicitUnified && (/^https?:\/\//i.test(stripAtPrefix(raw)) || !isMarkdown(raw))) {
+      exitAnnotateStartupFailure(unifiedUsage);
+    }
+    return resolveAnnotateTarget({
       rawFilePath: raw,
       projectRoot,
       noJina: cliNoJina,
@@ -2009,6 +2033,7 @@ if (args[0] === "sessions") {
       forceStatic: staticFlag,
     });
 
+  };
   let resolution: Awaited<ReturnType<typeof resolveAnnotateTarget>> | null = null;
   if (targetTokens.length > 1) {
     const bundlePath = (token: string) => probeAnnotateBundlePath(token, projectRoot);
@@ -2017,6 +2042,7 @@ if (args[0] === "sessions") {
       pathExists: (token) => annotatePathExists(token, projectRoot),
     });
     if (selection.kind === "bundle") {
+      if (explicitUnified) exitAnnotateStartupFailure(unifiedUsage);
       // --app needs a URL, exactly as for a single file.
       if (appFlag) exitAnnotateStartupFailure(LIVE_APP_REQUIRES_URL_MESSAGE);
       const checked = resolveAnnotateBundleFiles(
@@ -2063,6 +2089,7 @@ if (args[0] === "sessions") {
       // (and its presence is how a host tells this CLI from an older one).
       exitAnnotateStartupFailure(buildAmbiguousAnnotateArgsMessage(selection.candidates, { bundleHint: true }));
     } else if (!strictAnnotate && selection.kind === "none" && selection.words.length > 1) {
+      if (explicitUnified) exitAnnotateStartupFailure(unifiedUsage);
       // Content flags only: transport flags (--gate/--json/--hook) describe
       // this invocation's plumbing, and suggesting them would tell an agent
       // to start a blocking interactive gate from a plain re-run.
@@ -2093,14 +2120,7 @@ if (args[0] === "sessions") {
   }
 
   if (resolution === null) {
-    resolution = await resolveAnnotateTarget({
-      rawFilePath,
-      projectRoot,
-      noJina: cliNoJina,
-      renderMarkdown: convertHtmlToMarkdown,
-      forceApp: appFlag,
-      forceStatic: staticFlag,
-    });
+    resolution = await resolveOne(rawFilePath);
   }
 
   if (!resolution.ok) {
@@ -2140,6 +2160,82 @@ if (args[0] === "sessions") {
     exitAnnotateStartupFailure(
       `Live app annotation is unavailable with --tailscale (the session is reachable across your tailnet). To annotate it live, ${tailscaleOptOut}; or use --static to annotate a converted snapshot of the page.`,
     );
+  }
+
+  const unifiedCompatible = gateFlag && !isUrl && annotateMode === "annotate" && !sourceConverted &&
+    isMarkdown(absolutePath) && !tailscaleFlag && !cloudflareAccessFlag;
+  if (explicitUnified && !unifiedCompatible) {
+    exitAnnotateStartupFailure(unifiedUsage);
+  }
+  if (unifiedCompatible && (explicitUnified || process.env.ASIS_UNIFIED_PLANNER === "1")) {
+    const client = createPlannerClient();
+    const abortController = new AbortController();
+    let signalExitCode: number | null = null;
+    const onSigint = () => { signalExitCode ??= 130; abortController.abort(); };
+    const onSigterm = () => { signalExitCode ??= 143; abortController.abort(); };
+    process.removeListener("SIGINT", exitOnSigint);
+    process.removeListener("SIGTERM", exitOnSigterm);
+    process.prependOnceListener("SIGINT", onSigint);
+    process.prependOnceListener("SIGTERM", onSigterm);
+
+    const target = annotateDecisionTarget({ absolutePath });
+    const hostContext: AnnotateHostContext = { kind: "file", target: absolutePath, origin: detectedOrigin };
+    setServerReadyTarget(target);
+    let exitCode = 0;
+    try {
+      const threadId = process.env.T3CODE_THREAD_ID?.trim() || process.env.CODEX_THREAD_ID?.trim() ||
+        process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.PLANNOTATOR_SESSION_TAG?.trim() || undefined;
+      let branch: string | undefined;
+      try {
+        const env = childEnv();
+        for (const name of GIT_REPO_ENV) delete env[name];
+        const result = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"], {
+          cwd: projectRoot, env, windowsHide: true, stdout: "pipe", stderr: "ignore",
+        });
+        const name = result.stdout.toString().trim();
+        if (result.exitCode === 0 && name && name !== "HEAD") branch = name;
+      } catch { /* Git metadata is optional. */ }
+      const opened = await client.openGate({
+        markdown,
+        cwd: projectRoot,
+        filePath: absolutePath,
+        explicitPlanId: unifiedPlanner?.planId,
+        title: sessionTitle,
+        provider: detectedOrigin,
+        threadId,
+        branch,
+        appliedFeedbackRef,
+      }, { signal: abortController.signal });
+      await completeAnnotateCommand({
+        waitForDecision: async () => {
+          const waiting = client.waitGate(opened.gateId, { signal: abortController.signal });
+          void handleAnnotateServerReady(opened.url, isRemoteSession(), Number(new URL(opened.url).port), {
+            openBrowser: async (url, options) => (await openBrowserDetached(url, options)) === "opened",
+          }).catch((error) => console.error(error instanceof Error ? error.message : String(error)));
+          const { approved, feedback = "", annotations } = await waiting;
+          return { approved, feedback, annotations };
+        },
+        settleAfterDecision: async () => abortController.signal.throwIfAborted(),
+        exit: (code) => { exitCode = code; },
+        stopServer: () => {},
+        requireApproval: requireApprovalFlag,
+        resultFile,
+        emitLegacyOutcome: (outcome) => {
+          publishHostResult(annotateHostResult(outcome, hostContext));
+          emitAnnotateOutcome(outcome, { runtime: detectedOrigin, context: annotateContextLine(hostContext), target });
+        },
+      });
+    } catch (error) {
+      if (signalExitCode === null) {
+        console.error(error instanceof Error ? error.message : String(error));
+        exitCode = annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile });
+      }
+    } finally {
+      abortController.abort();
+      process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGTERM", onSigterm);
+    }
+    process.exit(signalExitCode ?? exitCode);
   }
 
   const annotateProject = (await detectProjectName()) ?? "_unknown";
