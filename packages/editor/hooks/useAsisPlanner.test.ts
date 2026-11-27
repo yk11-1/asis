@@ -1420,4 +1420,58 @@ describe('useAsisPlanner', () => {
       globalThis.clearTimeout = origClearTimeout;
     }
   });
+
+  test('prioritizes the first waiting plan with an active gate when opening /planner without ?plan= (even if an approved plan is newer)', async () => {
+    window.history.replaceState(null, '', '/planner');
+
+    const approvedNewer = makePlan({
+      id: 'plan-approved-beta',
+      title: 'Arquitectura Beta',
+      status: 'approved',
+      activeGateId: null,
+      version: 2,
+      updatedAt: '2026-11-27T15:00:00.000Z',
+    });
+    const waitingOlder = makePlan({
+      id: 'plan-waiting-alpha',
+      title: '🐙 Bloque 1',
+      status: 'waiting',
+      activeGateId: 'gate-alpha-1',
+      version: 1,
+      updatedAt: '2026-11-27T11:00:00.000Z',
+    });
+    const rApproved = makeRound(2, '# Arquitectura Beta v2');
+    const rWaiting = makeRound(1, '# 🐙 Bloque 1 v1');
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [approvedNewer, waitingOlder] });
+      if (url === '/api/planner/plans/plan-waiting-alpha') {
+        return jsonResponse({
+          plan: waitingOlder,
+          currentRound: rWaiting,
+          rounds: [makeRoundSummary(rWaiting)],
+        });
+      }
+      if (url === '/api/planner/plans/plan-approved-beta') {
+        return jsonResponse({
+          plan: approvedNewer,
+          currentRound: rApproved,
+          rounds: [makeRoundSummary(rApproved)],
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+
+    // plans[0] is still the newer approved plan, but default selection picks the waiting plan with active gate
+    expect(mounted.state.plans.map((p) => p.id)).toEqual(['plan-approved-beta', 'plan-waiting-alpha']);
+    expect(mounted.state.selectedPlanId).toBe('plan-waiting-alpha');
+    expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-waiting-alpha');
+    expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBe('gate-alpha-1');
+    expect(window.location.search).toBe('?plan=plan-waiting-alpha');
+  });
 });

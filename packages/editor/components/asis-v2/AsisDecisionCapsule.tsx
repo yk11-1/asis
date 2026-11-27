@@ -28,9 +28,11 @@ export interface AsisDecisionCapsuleProps {
   onSelectAnnotation?: (id: string) => void;
   onAddQuickComment?: (text: string) => void;
   onSendWithComment?: (text: string) => boolean | Promise<boolean> | void;
-  onFeedback?: () => void;
+  onFeedback?: () => boolean | Promise<boolean> | void;
   feedbackLabel?: string;
+  feedbackTitle?: string;
   feedbackDisabled?: boolean;
+  hasActiveGate?: boolean;
   onApprove?: () => void;
   approveLabel?: string;
   approveTitle?: string;
@@ -82,7 +84,9 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   onSendWithComment,
   onFeedback,
   feedbackLabel = 'Feedback',
+  feedbackTitle,
   feedbackDisabled = false,
+  hasActiveGate = true,
   onApprove,
   approveLabel,
   approveTitle,
@@ -132,6 +136,11 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   const isDetached = floatingPos !== null;
   const isConflict = conflict !== null;
   const cannotSendFeedback = feedbackDisabled || isSubmitting || isConflict;
+  const drawerSendDisabled =
+    cannotSendFeedback ||
+    (!hasActiveGate
+      ? !draft.trim() && annotationCount === 0
+      : !draft.trim() && annotationCount === 0 && !onFeedback);
 
   const clampPosition = useCallback(
     (rawX: number, rawY: number): FloatingPosition => {
@@ -341,11 +350,27 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
     setDrawerOpen(false);
   };
 
-  const handleSendDrawerFeedback = async () => {
+  const handleCapsuleFeedbackClick = async () => {
     if (cannotSendFeedback) return;
+    if (!hasActiveGate && annotationCount === 0 && !draft.trim()) {
+      setOptionsOpen(false);
+      setDrawerOpen(true);
+      return;
+    }
+    const res = onFeedback?.();
+    const ok = res && typeof (res as Promise<boolean>).then === 'function' ? await res : res;
+    if (ok !== false && drawerOpen) {
+      setDrawerOpen(false);
+    }
+  };
+
+  const handleSendDrawerFeedback = async () => {
+    if (drawerSendDisabled) return;
     const trimmed = draft.trim();
     if (trimmed && onSendWithComment) {
-      if ((await onSendWithComment(trimmed)) === false) return;
+      const res = onSendWithComment(trimmed);
+      const ok = res && typeof (res as Promise<boolean>).then === 'function' ? await res : res;
+      if (ok === false) return;
       setDraft('');
       setDrawerOpen(false);
       return;
@@ -354,8 +379,10 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
       onAddQuickComment(trimmed);
       setDraft('');
     }
+    const res = onFeedback?.();
+    const ok = res && typeof (res as Promise<boolean>).then === 'function' ? await res : res;
+    if (ok === false) return;
     setDrawerOpen(false);
-    onFeedback?.();
   };
 
   const resolvedApproveLabel =
@@ -479,13 +506,18 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
           <span>{annotationCount}</span>
         </button>
 
+        <span className="asis-v2-capsule-sep" aria-hidden="true" />
+
         {/* Feedback button */}
         <button
           type="button"
           className="asis-v2-btn"
+          title={feedbackTitle}
           disabled={cannotSendFeedback}
           data-asis-capsule-feedback="true"
-          onClick={onFeedback}
+          onClick={() => {
+            void handleCapsuleFeedbackClick();
+          }}
         >
           <AsisV2Icon id="iconoir-send" size={12} />
           <span>{feedbackLabel}</span>
@@ -669,9 +701,12 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
             <button
               type="button"
               className="asis-v2-btn asis-v2-btn-primary"
-              disabled={cannotSendFeedback || (!draft.trim() && !onFeedback)}
+              title={feedbackTitle}
+              disabled={drawerSendDisabled}
               data-asis-drawer-send="true"
-              onClick={handleSendDrawerFeedback}
+              onClick={() => {
+                void handleSendDrawerFeedback();
+              }}
             >
               <AsisV2Icon id="iconoir-send" size={12} />
               <span>Enviar feedback</span>

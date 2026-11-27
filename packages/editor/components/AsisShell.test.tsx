@@ -1326,4 +1326,160 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       expect(FORBIDDEN_GLYPH_RE.test(chromeText), selector).toBe(false);
     }
   });
+
+  test('unified /planner prioritizes waiting plan over newer approved plan and copies feedback on approved plan with annotations', async () => {
+    const approvedBeta = {
+      id: 'plan-beta',
+      projectId: 'proj-beta',
+      projectName: 'repo-beta',
+      canonicalRoot: '/tmp/repo-beta',
+      allowedRoot: '/tmp/repo-beta',
+      title: 'Arquitectura Beta',
+      pinned: false,
+      status: 'approved' as const,
+      version: 2,
+      contentSha256: 'sha-beta-v2',
+      identitySource: 'explicit' as const,
+      relativePath: '.asis/beta.md',
+      threadBindings: [],
+      activeGateId: null,
+      agentMeta: { provider: 'codex', branch: 'main' },
+      createdAt: '2026-11-27T10:00:00Z',
+      updatedAt: '2026-11-27T14:00:00Z',
+    };
+    const waitingAlpha = {
+      id: 'plan-alpha',
+      projectId: 'proj-alpha',
+      projectName: 'repo-alpha',
+      canonicalRoot: '/tmp/repo-alpha',
+      allowedRoot: '/tmp/repo-alpha',
+      title: '🐙 Bloque 1',
+      pinned: false,
+      status: 'waiting' as const,
+      version: 1,
+      contentSha256: 'sha-alpha-v1',
+      identitySource: 'explicit' as const,
+      relativePath: '.asis/alpha.md',
+      threadBindings: [],
+      activeGateId: 'gate-alpha-1',
+      agentMeta: { provider: 'codex', branch: 'feat/bloque-1' },
+      createdAt: '2026-11-27T09:00:00Z',
+      updatedAt: '2026-11-27T10:00:00Z',
+    };
+
+    const copiedTexts: string[] = [];
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text);
+        },
+      },
+    });
+
+    try {
+      fetchCalls = [];
+      ControllableEventSource.instances = [];
+      resetSkillCatalogCache();
+      window.localStorage.removeItem(ASIS_V2_SETTINGS_STORAGE_KEY);
+      window.location.href = 'http://localhost/planner';
+
+      globalThis.EventSource = ControllableEventSource as unknown as typeof EventSource;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl = input instanceof Request ? input.url : String(input);
+        const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const url = new URL(rawUrl, 'http://localhost');
+        fetchCalls.push({ method, path: url.pathname });
+
+        if (url.pathname === '/api/planner/projects') {
+          return Response.json({
+            projects: [
+              { id: 'proj-alpha', name: 'repo-alpha', canonicalRoot: '/tmp/repo-alpha', updatedAt: '2026-11-27T10:00:00Z', planCount: 1, waitingCount: 1 },
+              { id: 'proj-beta', name: 'repo-beta', canonicalRoot: '/tmp/repo-beta', updatedAt: '2026-11-27T14:00:00Z', planCount: 1, waitingCount: 0 },
+            ],
+          });
+        }
+        if (url.pathname === '/api/planner/plans') {
+          return Response.json({ plans: [approvedBeta, waitingAlpha] });
+        }
+        if (url.pathname === '/api/planner/plans/plan-alpha') {
+          return Response.json({
+            plan: waitingAlpha,
+            currentRound: { version: 1, content: '# 🐙 Bloque 1\n\nContenido de Alpha en espera.\n', contentSha256: 'sha-alpha-v1', createdAt: '2026-11-27T10:00:00Z' },
+            rounds: [{ version: 1, contentSha256: 'sha-alpha-v1', createdAt: '2026-11-27T10:00:00Z' }],
+          });
+        }
+        if (url.pathname === '/api/planner/plans/plan-beta') {
+          return Response.json({
+            plan: approvedBeta,
+            currentRound: { version: 2, content: '# Arquitectura Beta\n\nContenido aprobado de Beta.\n', contentSha256: 'sha-beta-v2', createdAt: '2026-11-27T14:00:00Z' },
+            rounds: [{ version: 2, contentSha256: 'sha-beta-v2', createdAt: '2026-11-27T14:00:00Z' }],
+          });
+        }
+        if (url.pathname === '/api/planner/plans/plan-beta/rounds/1') {
+          return Response.json({
+            round: { version: 1, content: '# Arquitectura Beta\n\nBorrador inicial.\n', contentSha256: 'sha-beta-v1', createdAt: '2026-11-27T10:00:00Z' },
+          });
+        }
+        if (url.pathname.endsWith('/doc')) {
+          return Response.json({ error: 'not_found' }, { status: 404 });
+        }
+        if (url.pathname === '/api/skills') return Response.json({ skills: [] });
+        if (url.pathname === '/api/inbox/skills') return Response.json({ skills: MOCK_SKILLS });
+        return Response.json({});
+      }) as typeof fetch;
+
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root?.render(<App />);
+      });
+
+      // Without ?plan=, App must open on the waiting plan ("🐙 Bloque 1") instead of newer approved "Arquitectura Beta"
+      await waitFor(() => (document.body.textContent ?? '').includes('Contenido de Alpha en espera.'));
+      expect(document.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]')?.textContent).toBe('🐙 Bloque 1');
+      expect(document.querySelector('.asis-v2-project-row')).toBeNull();
+      expect(document.querySelector('.asis-v2-branch-status')).toBeNull();
+      expect(document.querySelector('[data-asis-capsule-feedback="true"]')?.getAttribute('title')).toBe('Enviar feedback al agente');
+
+      // Switch to approved plan "Arquitectura Beta" (activeGateId: null)
+      await click(document.querySelector('[data-asis-plan-row="plan-beta"] button.asis-v2-plan-row'));
+      await waitFor(() => (document.body.textContent ?? '').includes('Contenido aprobado de Beta.'));
+
+      const feedbackBtn = document.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!;
+      expect(feedbackBtn.disabled).toBe(false);
+      expect(feedbackBtn.getAttribute('title')).toBe('Copiar feedback (sin compuerta activa)');
+
+      // With 0 annotations & empty draft, clicking Feedback opens the comment drawer
+      await click(feedbackBtn);
+      await settle();
+      expect(document.querySelector('[data-asis-comment-drawer="true"]')?.classList.contains('is-open')).toBe(true);
+      expect(document.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')?.disabled).toBe(true);
+
+      // Attach an annotation and verify both capsule Feedback and drawer Enviar feedback copy to clipboard
+      await setInputValue(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')!, 'Verificar rollback en Beta');
+      await click(document.querySelector('[data-asis-drawer-attach="true"]'));
+      await settle();
+
+      expect(document.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')?.disabled).toBe(false);
+      expect(document.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')?.disabled).toBe(false);
+
+      await click(document.querySelector('[data-asis-capsule-feedback="true"]'));
+      await waitFor(() =>
+        (document.querySelector('[data-asis-inline-toast="ok"]')?.textContent ?? '').includes(
+          'Feedback copiado al portapapeles (plan sin compuerta activa)',
+        ),
+      );
+      expect(copiedTexts.length).toBeGreaterThanOrEqual(1);
+      expect(copiedTexts[copiedTexts.length - 1]).toContain('Verificar rollback en Beta');
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+    }
+  });
 });

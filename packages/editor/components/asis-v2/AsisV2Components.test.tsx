@@ -390,10 +390,20 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(container.querySelector('[data-asis-v2-header="true"]')).not.toBeNull();
     expect(container.querySelector('[data-test-capsule-slot="true"]')).not.toBeNull();
 
+    // Single-line header: no second project row or branch status row; project name lives in title tooltip
+    expect(container.querySelector('.asis-v2-project-row')).toBeNull();
+    expect(container.querySelector('.asis-v2-plan-project')).toBeNull();
+    expect(container.querySelector('.asis-v2-branch-status')).toBeNull();
+    expect(container.querySelector('[data-asis-branch-status="true"]')).toBeNull();
+    expect(container.querySelector<HTMLElement>('.asis-v2-doc-title')?.getAttribute('title')).toBe(
+      'Migración Vercel · acme-app',
+    );
+
     // Branch pill displays multi-branch (+2) label and version
     const branchBtn = container.querySelector<HTMLButtonElement>('[data-asis-branch-pill="true"]')!;
     expect(branchBtn.textContent).toContain('feat/migracion-vercel (+2) · v2');
     expect(branchBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(branchBtn.classList.contains('is-conflict')).toBe(false);
 
     // Open branch popover
     await act(async () => {
@@ -434,6 +444,29 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     expect(renamed).toEqual(['Migración Vercel v2']);
+
+    // Conflict state marks the single-line branch pill without adding a second status row
+    await act(async () => {
+      root?.render(
+        <AsisPlanHeaderBar
+          title="Migración Vercel"
+          projectName="acme-app"
+          version={3}
+          viewingVersion={2}
+          status="waiting"
+          hasConflict
+          branches={SAMPLE_BRANCHES}
+          onOpenGitView={() => {}}
+          capsuleSlot={<div data-test-capsule-slot="true" />}
+        />,
+      );
+    });
+    await settle();
+    const conflictPill = container.querySelector<HTMLButtonElement>('[data-asis-branch-pill="true"]')!;
+    expect(conflictPill.classList.contains('is-conflict')).toBe(true);
+    expect(conflictPill.getAttribute('data-asis-branch-conflict')).toBe('true');
+    expect(conflictPill.getAttribute('title')).toBe('v3 disponible');
+    expect(container.querySelector('.asis-v2-branch-status')).toBeNull();
   });
 
   test('AsisDecisionCapsule: 4px drag threshold, detach + undo re-anchor, comment drawer submit, and 409 conflict guard', async () => {
@@ -542,6 +575,84 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     });
     expect(adoptCalls).toBe(1);
     expect(approveCalls).toBe(0);
+  });
+
+  test('AsisDecisionCapsule without active gate: opens drawer when empty, enables feedback with annotations, and keeps capsule separator', async () => {
+    let feedbackCalls = 0;
+    const sentComments: string[] = [];
+
+    const container = await mount(
+      <AsisDecisionCapsule
+        version={2}
+        status="approved"
+        hasActiveGate={false}
+        annotationCount={0}
+        feedbackTitle="Copiar feedback (sin compuerta activa)"
+        onFeedback={() => {
+          feedbackCalls += 1;
+          return true;
+        }}
+        onSendWithComment={(text) => {
+          sentComments.push(text);
+          return true;
+        }}
+        approveDisabled
+      />,
+    );
+
+    expect(container.querySelector('.asis-v2-capsule-sep')).not.toBeNull();
+    const feedbackBtn = container.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!;
+    const drawer = container.querySelector('[data-asis-comment-drawer="true"]')!;
+    const drawerSend = container.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')!;
+
+    // Enabled even without active gate, with descriptive title
+    expect(feedbackBtn.disabled).toBe(false);
+    expect(feedbackBtn.getAttribute('title')).toBe('Copiar feedback (sin compuerta activa)');
+    expect(drawerSend.disabled).toBe(true);
+
+    // Clicking capsule Feedback with 0 annotations and empty draft opens the drawer instead of doing nothing
+    await act(async () => {
+      feedbackBtn.click();
+    });
+    expect(drawer.classList.contains('is-open')).toBe(true);
+    expect(feedbackCalls).toBe(0);
+
+    // Typing a comment enables Enviar feedback in drawer
+    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Escribir comentario general"]')!;
+    await setInputValue(ta, 'Ajustar timeout en prod');
+    expect(drawerSend.disabled).toBe(false);
+    await act(async () => {
+      drawerSend.click();
+    });
+    await settle();
+    expect(sentComments).toEqual(['Ajustar timeout en prod']);
+    expect(drawer.classList.contains('is-open')).toBe(false);
+
+    // With existing annotations (💬 2) and empty draft, BOTH capsule Feedback and drawer Enviar feedback work directly
+    await act(async () => {
+      root?.render(
+        <AsisDecisionCapsule
+          version={2}
+          status="approved"
+          hasActiveGate={false}
+          annotationCount={2}
+          feedbackTitle="Copiar feedback (sin compuerta activa)"
+          onFeedback={() => {
+            feedbackCalls += 1;
+            return true;
+          }}
+          approveDisabled
+        />,
+      );
+    });
+    await settle();
+    expect(container.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')?.disabled).toBe(false);
+    expect(container.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')?.disabled).toBe(false);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!.click();
+    });
+    await settle();
+    expect(feedbackCalls).toBe(1);
   });
 
   test('AsisSkillsView & AsisGitPanelView: active skills detection + honest Bloque 1.5 disabled Git controls', async () => {

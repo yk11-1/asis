@@ -228,6 +228,14 @@ function sortPlans(plans: readonly PlannerPlanDto[]): PlannerPlanDto[] {
   });
 }
 
+function pickDefaultPlanId(plans: readonly PlannerPlanDto[]): string | null {
+  const withActiveGate = plans.find((item) => item.activeGateId !== null);
+  if (withActiveGate) return withActiveGate.id;
+  const waitingPlan = plans.find((item) => item.status === 'waiting');
+  if (waitingPlan) return waitingPlan.id;
+  return plans[0]?.id ?? null;
+}
+
 function upsertPlanInList(plans: readonly PlannerPlanDto[], incoming: PlannerPlanDto): PlannerPlanDto[] {
   const idx = plans.findIndex((item) => item.id === incoming.id);
   if (idx === -1) return sortPlans([...plans, incoming]);
@@ -672,14 +680,13 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
             (initialUrlPlanId && nextPlans.some((item) => item.id === initialUrlPlanId)
               ? initialUrlPlanId
               : null) ??
-            nextPlans[0]?.id ??
-            null;
+            pickDefaultPlanId(nextPlans);
         } else {
           const currentId = selectedPlanIdRef.current;
           if (currentId && nextPlans.some((item) => item.id === currentId)) {
             targetPlanId = currentId;
           } else {
-            targetPlanId = nextPlans[0]?.id ?? null;
+            targetPlanId = pickDefaultPlanId(nextPlans);
           }
         }
 

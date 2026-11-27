@@ -3170,7 +3170,11 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
         () => container.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]')?.textContent === 'Arquitectura Beta',
         'plan switch to Arquitectura Beta',
       );
-      expect(container.querySelector('.asis-v2-plan-project')?.textContent).toBe('repo-beta');
+      expect(container.querySelector('.asis-v2-project-row')).toBeNull();
+      expect(container.querySelector('.asis-v2-branch-status')).toBeNull();
+      expect(container.querySelector<HTMLElement>('.asis-v2-doc-title')?.getAttribute('title')).toBe(
+        'Arquitectura Beta · repo-beta',
+      );
 
       await act(async () => {
         sidebar.querySelector<HTMLButtonElement>('[data-asis-plan-row="pln_alpha_feedcolors"] button')!.click();
@@ -3179,7 +3183,9 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
         () => container.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]')?.textContent === '🧬 feedcolors-',
         'plan switch to feedcolors',
       );
-      expect(container.querySelector('.asis-v2-plan-project')?.textContent).toBe('repo-alpha');
+      expect(container.querySelector<HTMLElement>('.asis-v2-doc-title')?.getAttribute('title')).toBe(
+        '🧬 feedcolors- · repo-alpha',
+      );
 
       // Separation Waiting vs Settled: initially 2 waiting, 0 settled -> archive pln_alpha_feedcolors via PATCH
       expect(sidebar.textContent).toContain('2 waiting');
@@ -3242,9 +3248,14 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
       capsuleWrap.getBoundingClientRect = () =>
         new DOMRect(Number.parseFloat(capsuleWrap.style.left) || 260, Number.parseFloat(capsuleWrap.style.top) || 8, 360, 40);
 
-      // Zone 1 (Left): title & project + inline rename via PATCH
+      // Zone 1 (Left): single-line title + tooltip with project name (no second project row or branch status row)
       expect(header.querySelector('.asis-v2-doc-title')?.textContent).toBe('🐙 Bloque 1');
-      expect(header.querySelector('.asis-v2-plan-project')?.textContent).toBe('repo-alpha');
+      expect(header.querySelector<HTMLElement>('.asis-v2-doc-title')?.getAttribute('title')).toBe(
+        '🐙 Bloque 1 · repo-alpha',
+      );
+      expect(header.querySelector('.asis-v2-project-row')).toBeNull();
+      expect(header.querySelector('.asis-v2-branch-status')).toBeNull();
+      expect(header.querySelector('.asis-v2-capsule-sep')).not.toBeNull();
 
       // Zone 2 (Center-Top): Drag capsule past 4px threshold -> detaches -> undo re-anchors
       const dragHandle = header.querySelector<HTMLButtonElement>('[data-asis-capsule-drag="true"]')!;
@@ -3558,6 +3569,180 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
           delete (window as unknown as Record<string, unknown>).Notification;
         }
       }
+    },
+  );
+
+  test.skipIf(!hasDom)(
+    'f) Single-line header, waiting-plan initial priority, and Feedback button behavior with active gate vs approved plan (clipboard fallback)',
+    async () => {
+      const api = createPlannerApiMock();
+      // Make approved "Arquitectura Beta" strictly newer than the waiting plans so it sorts to plans[0]
+      const betaPlan = api.getPlanState('pln_beta_arch')!;
+      betaPlan.updatedAt = '2099-01-01T00:00:00.000Z';
+
+      definePlannerGlobal('fetch', api.fetch);
+      definePlannerGlobal('EventSource', MockEventSource);
+      window.history.replaceState(null, '', '/planner');
+
+      const copiedPayloads: string[] = [];
+      let toastMessage = '';
+      const FeedbackWorkbench: React.FC = () => {
+        const planner = useAsisPlanner({ enabled: true });
+        const [draftsByPlan, setDraftsByPlan] = useState<Record<string, string>>({});
+        const [notesByPlan, setNotesByPlan] = useState<Record<string, string[]>>({
+          pln_beta_arch: ['Nota 1 en Beta', 'Nota 2 en Beta'],
+        });
+        const [toast, setToast] = useState('');
+        const plan = planner.selectedPlanDetail?.plan ?? null;
+        const planId = plan?.id ?? '';
+        const draft = draftsByPlan[planId] ?? '';
+        const notes = notesByPlan[planId] ?? [];
+        const hasActiveGate = Boolean(plan?.activeGateId);
+        const conflict: AsisV2ConflictState | null =
+          planner.conflict409 && plan && planner.conflict409.plan.id === plan.id
+            ? {
+                expectedVersion: planner.conflict409.expectedVersion,
+                currentVersion: planner.conflict409.currentVersion,
+              }
+            : null;
+
+        const handleFeedback = async (extra?: string): Promise<boolean> => {
+          if (conflict || !plan) return false;
+          const combined = [(extra ?? draft).trim(), ...notes].filter(Boolean).join('\n\n');
+          if (!plan.activeGateId) {
+            if (!combined) return false;
+            copiedPayloads.push(combined);
+            toastMessage = 'Feedback copiado al portapapeles (plan sin compuerta activa)';
+            setToast(toastMessage);
+            return true;
+          }
+          const res = await planner.submitDecision({
+            approved: false,
+            feedback: combined || 'Cambios solicitados desde Asis.',
+          });
+          if (res.ok) {
+            setDraftsByPlan((prev) => ({ ...prev, [plan.id]: '' }));
+            toastMessage = `Feedback enviado (v${res.plan.version})`;
+            setToast(toastMessage);
+          }
+          return res.ok;
+        };
+
+        return (
+          <div>
+            <AsisIconSprite />
+            <AsisFloatingSidebar
+              activeView="plan"
+              onSelectView={() => {}}
+              plans={planner.plans.map((p) => ({
+                id: p.id,
+                title: p.title,
+                projectId: p.projectId,
+                projectName: p.projectName,
+                version: p.version,
+                viewingVersion: p.version,
+                status: p.status,
+                pinned: p.pinned,
+                branches: [{ name: p.agentMeta?.branch ?? 'main', base: null, status: p.status }],
+              }))}
+              activePlanId={planner.selectedPlanId}
+              onSelectPlan={(id) => {
+                void planner.selectPlan(id);
+              }}
+              onOpenSettings={() => {}}
+              isUnifiedMode
+              isConnectedSse
+            />
+            <AsisPlanHeaderBar
+              title={plan?.title ?? 'Sin plan'}
+              projectName={plan?.projectName ?? ''}
+              version={plan?.version ?? 1}
+              viewingVersion={planner.selectedPlanDetail?.currentRound.version ?? 1}
+              status={plan?.status ?? 'active'}
+              hasConflict={Boolean(conflict)}
+              branches={[{ name: plan?.agentMeta?.branch ?? 'main', base: null, status: plan?.status }]}
+              onOpenGitView={() => {}}
+              capsuleSlot={
+                <AsisDecisionCapsule
+                  planLabel={plan?.title}
+                  version={planner.selectedPlanDetail?.currentRound.version ?? 1}
+                  status={plan?.status ?? 'active'}
+                  conflict={conflict}
+                  hasActiveGate={hasActiveGate}
+                  annotationCount={notes.length}
+                  commentDraft={draft}
+                  onCommentDraftChange={(next) => setDraftsByPlan((prev) => ({ ...prev, [planId]: next }))}
+                  feedbackTitle={
+                    hasActiveGate
+                      ? 'Enviar feedback al agente'
+                      : 'Copiar feedback (sin compuerta activa)'
+                  }
+                  feedbackDisabled={Boolean(conflict)}
+                  onSendWithComment={(text) => handleFeedback(text)}
+                  onFeedback={() => handleFeedback()}
+                  approveDisabled={!hasActiveGate || Boolean(conflict)}
+                  onApprove={() => {
+                    void planner.submitDecision({ approved: true });
+                  }}
+                />
+              }
+            />
+            {toast && <div data-testid="feedback-toast">{toast}</div>}
+          </div>
+        );
+      };
+
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(<FeedbackWorkbench />);
+      });
+
+      // 1. Even though Arquitectura Beta is newer, initial selection prioritizes waiting plan "🐙 Bloque 1"
+      await waitForCondition(
+        () => host?.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]')?.textContent === '🐙 Bloque 1',
+        'initial selection prioritized waiting plan with active gate',
+      );
+      expect(host.querySelector('.asis-v2-project-row')).toBeNull();
+      expect(host.querySelector('.asis-v2-branch-status')).toBeNull();
+      expect(host.querySelector('[data-asis-capsule-feedback="true"]')?.getAttribute('title')).toBe(
+        'Enviar feedback al agente',
+      );
+
+      // 2. Sending feedback on waiting plan calls POST /decision and resolves gate
+      await act(async () => {
+        host!.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!.click();
+      });
+      await waitForCondition(
+        () => host?.querySelector('[data-testid="feedback-toast"]')?.textContent === 'Feedback enviado (v1)',
+        'waiting plan feedback sent via POST /decision',
+      );
+      expect(api.getPlanState('pln_alpha_bloque1')?.activeGateId).toBeNull();
+
+      // 3. Switch to approved plan "Arquitectura Beta" (activeGateId: null) with 2 annotations
+      await act(async () => {
+        host!.querySelector<HTMLButtonElement>('[data-asis-plan-row="pln_beta_arch"] button')!.click();
+      });
+      await waitForCondition(
+        () => host?.querySelector('[data-asis-v2-header="true"] [data-asis-user-title="true"]')?.textContent === 'Arquitectura Beta',
+        'switched to approved Arquitectura Beta',
+      );
+
+      const betaFeedbackBtn = host.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!;
+      const betaDrawerSend = host.querySelector<HTMLButtonElement>('[data-asis-drawer-send="true"]')!;
+      expect(betaFeedbackBtn.disabled).toBe(false);
+      expect(betaDrawerSend.disabled).toBe(false);
+      expect(betaFeedbackBtn.getAttribute('title')).toBe('Copiar feedback (sin compuerta activa)');
+
+      await act(async () => {
+        betaFeedbackBtn.click();
+      });
+      await settleDom();
+      expect(copiedPayloads).toEqual(['Nota 1 en Beta\n\nNota 2 en Beta']);
+      expect(host.querySelector('[data-testid="feedback-toast"]')?.textContent).toBe(
+        'Feedback copiado al portapapeles (plan sin compuerta activa)',
+      );
     },
   );
 });

@@ -230,7 +230,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
     setRenameDraft(title);
   };
 
-  const branchStatusText = isConflict
+  const branchPillTitle = isConflict
     ? `v${version} disponible`
     : (statusLabel ?? status);
 
@@ -240,7 +240,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
       className="asis-v2-plan-header"
       data-asis-v2-header="true"
     >
-      {/* Zone 1 (Left): Plan Identity */}
+      {/* Zone 1 (Left): Single-line Plan Identity */}
       <div className="asis-v2-plan-identity">
         {isRenaming ? (
           <input
@@ -267,6 +267,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             <h2
               className={`asis-v2-doc-title${canRename && onRenameTitle ? ' is-editable' : ''}`}
               data-asis-user-title="true"
+              title={projectName ? `${title} · ${projectName}` : title}
               onClick={canRename && onRenameTitle ? startRename : undefined}
             >
               {title}
@@ -282,46 +283,44 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
                 <AsisV2Icon id="iconoir-edit-pencil" size={12} />
               </button>
             )}
+            {onToggleSettle && (
+              <button
+                type="button"
+                className={`asis-v2-settle-chip${isSettled ? ' is-settled' : ''}`}
+                aria-pressed={isSettled}
+                onClick={onToggleSettle}
+              >
+                <AsisV2Icon id="iconoir-archive" size={11} />
+                <span>{isSettled ? 'Settled' : 'Archivar'}</span>
+              </button>
+            )}
+            {callbackReturnLink && (
+              <a
+                href={callbackReturnLink.href}
+                className="asis-v2-return-link"
+                data-completion-link="true"
+              >
+                {callbackReturnLink.label}
+              </a>
+            )}
           </div>
         )}
-
-        <div className="asis-v2-project-row">
-          <span className="asis-v2-plan-project">{projectName}</span>
-          {onToggleSettle && (
-            <button
-              type="button"
-              className={`asis-v2-settle-chip${isSettled ? ' is-settled' : ''}`}
-              aria-pressed={isSettled}
-              onClick={onToggleSettle}
-            >
-              <AsisV2Icon id="iconoir-archive" size={11} />
-              <span>{isSettled ? 'Settled' : 'Archivar'}</span>
-            </button>
-          )}
-          {callbackReturnLink && (
-            <a
-              href={callbackReturnLink.href}
-              className="asis-v2-return-link"
-              data-completion-link="true"
-            >
-              {callbackReturnLink.label}
-            </a>
-          )}
-        </div>
       </div>
 
       {/* Zone 2 (Center-Top): Decision Capsule Slot */}
       {capsuleSlot}
 
-      {/* Zone 3 (Right): Branch Pill + Popover */}
+      {/* Zone 3 (Right): Single-line Branch Pill + Popover */}
       <div className="asis-v2-branch-slot">
         <button
           ref={branchButtonRef}
           type="button"
-          className="asis-v2-btn asis-v2-mono asis-v2-branch-pill"
+          className={`asis-v2-btn asis-v2-mono asis-v2-branch-pill${isConflict ? ' is-conflict' : ''}`}
           aria-expanded={popoverOpen}
           aria-controls={popoverId}
+          title={branchPillTitle}
           data-asis-branch-pill="true"
+          data-asis-branch-conflict={isConflict ? 'true' : undefined}
           onClick={() => setPopoverOpen((prev) => !prev)}
         >
           <AsisV2Icon id="iconoir-git-branch" size={12} />
@@ -330,13 +329,6 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
           </span>
           {hasMultiple && <AsisV2Icon id="iconoir-nav-arrow-down" size={11} />}
         </button>
-
-        <span
-          className={`asis-v2-branch-status${isConflict ? ' is-conflict' : ''}`}
-          data-asis-branch-status="true"
-        >
-          {branchStatusText}
-        </span>
 
         {popoverOpen && (
           <div

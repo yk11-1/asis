@@ -8265,17 +8265,26 @@ const App: React.FC = () => {
   const handleUnifiedSendFeedback = useCallback(
     async (extraComment?: string): Promise<boolean> => {
       if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return false;
-      if (!planner.selectedPlanDetail?.plan.activeGateId) {
-        showAsisToast('warn', 'No hay una compuerta activa para enviar feedback.');
-        return false;
-      }
-      const submittedPlanId = planner.selectedPlanDetail.plan.id;
+      const detail = planner.selectedPlanDetail;
+      if (!detail) return false;
+
+      const submittedPlanId = detail.plan.id;
       const trimmedExtra = (extraComment ?? activeCommentDraft).trim();
       const exportedNotes =
         allAnnotations.length > 0
           ? exportAnnotations(blocks, allAnnotations, globalAttachments)
           : '';
       const combinedFeedback = [trimmedExtra, exportedNotes].filter(Boolean).join('\n\n');
+
+      if (!detail.plan.activeGateId) {
+        if (!combinedFeedback) {
+          showAsisToast('warn', 'Escribe un comentario o añade anotaciones antes de copiar feedback.');
+          return false;
+        }
+        await copyTextToClipboard(combinedFeedback);
+        showAsisToast('ok', 'Feedback copiado al portapapeles (plan sin compuerta activa)');
+        return true;
+      }
 
       setIsUnifiedSubmitting(true);
       try {
@@ -8643,9 +8652,18 @@ const App: React.FC = () => {
           activeLegacyDecision?.spec.primary.muted,
       );
 
+  const hasActiveUnifiedGate = Boolean(planner.selectedPlanDetail?.plan.activeGateId);
+
+  const capsuleFeedbackTitle = planner.isUnifiedMode
+    ? activeUnifiedConflict
+      ? `Conflicto 409: carga v${activeUnifiedConflict.currentVersion} antes de enviar feedback`
+      : hasActiveUnifiedGate
+        ? 'Enviar feedback al agente'
+        : 'Copiar feedback (sin compuerta activa)'
+    : 'Enviar feedback';
+
   const capsuleFeedbackDisabled = planner.isUnifiedMode
-    ? !selectedDetailMatches || !planner.selectedPlanDetail?.plan.activeGateId || isUnifiedSubmitting ||
-      Boolean(activeUnifiedConflict)
+    ? !selectedDetailMatches || isUnifiedSubmitting || Boolean(activeUnifiedConflict)
     : isSubmitting ||
       isExiting ||
       goalSetupAction.isSubmitting ||
@@ -9015,13 +9033,14 @@ const App: React.FC = () => {
                   }}
                   onFeedback={() => {
                     if (planner.isUnifiedMode) {
-                      void handleUnifiedSendFeedback();
-                      return;
+                      return handleUnifiedSendFeedback();
                     }
                     handleLegacyFeedback();
                   }}
                   feedbackLabel="Feedback"
+                  feedbackTitle={capsuleFeedbackTitle}
                   feedbackDisabled={capsuleFeedbackDisabled}
+                  hasActiveGate={planner.isUnifiedMode ? hasActiveUnifiedGate : true}
                   onApprove={() => {
                     if (planner.isUnifiedMode) {
                       void handleUnifiedApprove();
