@@ -1514,7 +1514,7 @@
     },
     {
       "id": "window-113",
-      "title": "Other queued one-time dialogs named: List view \"Grouping\", the sound, voice, personal agents, Priority, Routines, Bro mode, \"Set the rules\" (agent rules), the agent note, the star ask card, the grill-me tip",
+      "title": "Other queued one-time dialogs named: List view \"Grouping\", the sound, voice, personal agents, Priority, Routines, Bro mode, \"Set the rules\" (agent rules), the agent note card, the grill-me tip",
       "surface": [],
       "flows": [],
       "mobile": "rethink",
@@ -1600,21 +1600,6 @@
       "mobile": "rethink",
       "why": "A phone tip card",
       "source": "SCOPE I. One-time dialogs, tips and their schedule; L192",
-      "ios": {
-        "state": "not-started"
-      }
-    },
-    {
-      "id": "window-120",
-      "title": "Star ask: a corner card bottom-right \"star it?\" with \"Star on GitHub\" (stars via gh, then \"starred.\") or a plain link, and Not now",
-      "surface": [
-        "window:/api/inbox/star-ask"
-      ],
-      "flows": [],
-      "mobile": "later",
-      "why": "L-size: low use; stars through the computer's gh",
-      "reason": "L-size",
-      "source": "SCOPE I. One-time dialogs, tips and their schedule; L193",
       "ios": {
         "state": "not-started"
       }

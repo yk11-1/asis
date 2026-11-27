@@ -49,7 +49,7 @@ export const REVEAL_TIMES = {
   /** The line is read again this long after the moment the Inbox named, so the moment has passed there too (`useLineLatch`). */
   lineReadSlackMs: 1_000,
   /**
-   * A dialog outside the line's hooks (the Board's welcome, the star ask's card) holds the reveals back this long
+   * A dialog outside the line's hooks (the Board's welcome) holds the reveals back this long
    * after it showed: the Inbox's gap between two dialogs (shared/inbox/reveals.ts `REVEAL_SPACING_MS`, 40 minutes).
    */
   otherDialogMs: 40 * 60_000,
@@ -144,7 +144,7 @@ function listKey(rows: readonly InboxListRow[]): string {
  * The leave tracker, the settling wait, the claim and the opening, for one reveal. `target`: the thread just left.
  */
 /**
- * Another one-time dialog showed on this load a moment ago (the Board's first visit, the star ask's card): App's
+ * Another one-time dialog showed on this load a moment ago (the Board's first visit): App's
  * `revealBlocked` reads it, so the reveals hold back for the gap (`REVEAL_TIMES.otherDialogMs`; until 2026-11-09, for
  * the rest of the load). Nothing is stamped here.
  */
@@ -341,7 +341,7 @@ export interface RevealArmed {
   snoozeDue: boolean;
   /** The offers this load may also arm, each at its own moment (settings `reveal.ahead`: List view). */
   ahead: readonly InboxRevealId[];
-  /** Armed beside `next`, outside the line's order (settings `reveal.aside`: the star ask). */
+  /** Armed beside `next`, outside the line's order (settings `reveal.aside`). */
   aside: readonly InboxRevealId[];
 }
 
@@ -653,55 +653,9 @@ export function useLineReveal(input: LineRevealInput) {
   });
 }
 
-/** What one load knows for the "Star the repo" ask (approval "star-ask"): the Board's inputs, without its switch. */
-export type StarRevealInput = Omit<BoardRevealInput, 'onBoardOn' | 'on'>;
-
-/**
- * Leaving a thread counts for the star ask when it was open long enough to read (the proposal: "just after the person
- * leaves a thread they read for 5 s or more"), back on the list or on to another thread.
- */
-export function starRevealLeaveCounts(visit: RevealVisit, now: number): boolean {
+/** A visit counts once the thread has been open long enough to read. */
+export function threadReadLeaveCounts(visit: RevealVisit, now: number): boolean {
   return now - visit.at >= REVEAL_TIMES.readMs;
-}
-
-/** At a settled moment: the list is loaded and not the first-run screen, and the page has been open 60 s or more. */
-export function starRevealMayClaim(gate: Pick<StarRevealInput, 'due' | 'blocked' | 'listLoaded' | 'firstRun'>, pageAge: number): boolean {
-  return gate.due && !gate.blocked && gate.listLoaded && !gate.firstRun && pageAge >= REVEAL_TIMES.pageAgeMs;
-}
-
-/**
- * The "Star the repo" ask (approval "star-ask", 2026-11-06; packages/shared/star-ask.ts): last in the line, at the
- * shared calm moment. Its claim (`claimReveal('star')`) runs the already-starred check on the Inbox and answers
- * whether the button stars with gh (`canStar`) or is a link; the page then shows the corner card (`StarAskCard`).
- */
-export function useStarReveal(input: StarRevealInput) {
-  const latest = useRef(input);
-  latest.current = input;
-  const key = useRef<string | null>(null);
-  const [canStar, setCanStar] = useState(false);
-  const moment = useRevealMoment({
-    wanted: input.due && !input.blocked,
-    thread: input.thread,
-    rows: input.rows,
-    clear: input.clear,
-    place: input.place,
-    heldBack: input.heldBack,
-    toast: input.toast,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
-    mayClaim: (pageAge) => starRevealMayClaim(latest.current, pageAge),
-    holds: () => true,
-    claim: async () => {
-      key.current ??= newUuid();
-      const answer = await claimRevealOnce('star', key.current);
-      setCanStar(answer.star?.can_star === true);
-      return answer.show;
-    },
-  });
-  // The card is up: the other reveals hold back for the gap (App's `revealBlocked`, `REVEAL_TIMES.otherDialogMs`); the Inbox keeps the same gap from its stamp.
-  useEffect(() => {
-    if (moment.stage === 'open') noteOneTimeDialogShown();
-  }, [moment.stage]);
-  return { ...moment, canStar };
 }
 
 /**

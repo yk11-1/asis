@@ -334,7 +334,6 @@
       "/api/inbox/skills/content",
       "/api/inbox/snooze-intro",
       "/api/inbox/sound/dialog",
-      "/api/inbox/star-ask",
       "/api/inbox/system/drawing",
       "/api/inbox/system/projects",
       "/api/inbox/system/pulls",

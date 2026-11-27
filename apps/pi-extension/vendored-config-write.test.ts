@@ -60,18 +60,18 @@ describe("vendored config write path", () => {
     expect(loadConfig().agentTerminalSide).toBe("right");
   });
 
-  // #2852 (case from #2998): the Pi server's star ask and settings saves go through this copy, so machine state must
+  // #2852 (case from #2998): the Pi server's tour and settings saves go through this copy, so machine state must
   // land in state.json here too, and a config.json kept in a dotfiles repo is never rewritten by a state-only save.
   test("machine state goes to state.json, never config.json, on this side of the vendor boundary too", () => {
     const configPath = join(tempDir, "config.json");
-    writeFileSync(configPath, JSON.stringify({ displayName: "me", starAsk: { shownAt: "2026-01-01T00:00:00.000Z" } }, null, 2));
+    writeFileSync(configPath, JSON.stringify({ displayName: "me", inboxTour: { seen_at: "2026-01-01T00:00:00.000Z" } }, null, 2));
     const before = readFileSync(configPath, "utf-8");
-    expect(saveConfig({ starAsk: { shownAt: "2026-02-01T00:00:00.000Z", answer: "starred" } })).toBe(true);
+    expect(saveConfig({ inboxTour: { seen_at: "2026-02-01T00:00:00.000Z", version: 2 } })).toBe(true);
     expect(readFileSync(configPath, "utf-8")).toBe(before);
     expect(JSON.parse(readFileSync(join(tempDir, "state.json"), "utf-8"))).toEqual({
-      starAsk: { shownAt: "2026-02-01T00:00:00.000Z", answer: "starred" },
+      inboxTour: { seen_at: "2026-02-01T00:00:00.000Z", version: 2 },
     });
-    expect(loadConfig()).toMatchObject({ displayName: "me", starAsk: { answer: "starred" } });
+    expect(loadConfig()).toMatchObject({ displayName: "me", inboxTour: { version: 2 } });
   });
 
   // A failed write must never empty the file: the Pi server's settings saves go through this copy too.

@@ -7,7 +7,7 @@
  *
  *  - A desktop only, while the sidebar is docked open on the Inbox page. A phone's sidebar is a sheet the calm moment
  *    never finds open, and a phone has no right-click, so a phone neither shows nor claims it.
- *  - At the reveals' calm moment (reveal.ts `useRevealMoment`, the star ask's): a thread read and left, or the page
+ *  - At the reveals' calm moment (reveal.ts `useRevealMoment`): a thread read and left, or the page
  *    idle; 60 s into the page; the list loaded and not the first-run screen; nothing typed or open, no toast.
  *  - Never with another one-time dialog or tip, nor within the Inbox's 40-minute gap of one (settings report it due
  *    only outside the gap, and its claim starts the gap: packages/server/inbox.ts `tipFree`); never on a load with
@@ -21,7 +21,7 @@
 import { useEffect, useRef } from 'react';
 import type { InboxListRow } from '@plannotator/core/inbox-types';
 import type { SettingsModel } from './api';
-import { REVEAL_TIMES, claimRevealOnce, noteOneTimeDialogShown, oneTimeDialogShownThisLoad, starRevealLeaveCounts, useRevealMoment } from './reveal';
+import { REVEAL_TIMES, claimRevealOnce, noteOneTimeDialogShown, oneTimeDialogShownThisLoad, threadReadLeaveCounts, useRevealMoment } from './reveal';
 import { newUuid } from './uuid';
 
 export const SIDEBAR_TIP_WORDS = {
@@ -132,7 +132,7 @@ export function useSidebarTip(input: SidebarTipInput) {
     place: input.place,
     heldBack: input.heldBack,
     toast: input.toast,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
+    leaveCounts: (visit, now) => threadReadLeaveCounts(visit, now),
     idle: input.idle,
     mayClaim: (pageAge) => {
       const now = latest.current;

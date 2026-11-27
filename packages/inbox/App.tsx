@@ -158,7 +158,7 @@ import { adoptVoiceSettings } from './voice';
 import { useVoiceIntro, VOICE_INTRO_MIN_WORDS, VOICE_INTRO_MOMENT_MS } from './voiceIntro';
 import { SnoozeIntro } from './components/SnoozeIntro';
 import { oneTimeDialogShownThisLoad, snoozeIntroBlockedBy, useSnoozeIntro } from './snoozeIntro';
-import { useLineLatch, viewChoiceRevealClear, viewChoiceRevealLeaveCounts, viewChoiceRevealMayClaim, viewChoiceWanted, idleClockArmed, noteRevealThread, openThreadAsks, revealArmed, broRevealIdleCounts, broRevealLeaveCounts, grillMeTipIdleCounts, grillMeTipLeaveCounts, REVEAL_TIMES, starRevealLeaveCounts, useBoardReveal, useLineReveal, useStepsReveal, useStarReveal } from './reveal';
+import { useLineLatch, viewChoiceRevealClear, viewChoiceRevealLeaveCounts, viewChoiceRevealMayClaim, viewChoiceWanted, idleClockArmed, noteRevealThread, openThreadAsks, revealArmed, broRevealIdleCounts, broRevealLeaveCounts, grillMeTipIdleCounts, grillMeTipLeaveCounts, REVEAL_TIMES, threadReadLeaveCounts, useBoardReveal, useLineReveal, useStepsReveal } from './reveal';
 import { useIdleClock } from './idleClock';
 import { launchTipDue } from './compose/launchTip';
 import { useLaunchTipClaim } from './data/actions/launchTip';
@@ -248,7 +248,6 @@ import { revealFeatureSave } from './revealSaves';
 import { PersonalAgentsIntro, usePersonalAgentsBanner } from './components/PersonalAgentsIntro';
 import { usePriorityReveal } from './components/usePriorityReveal';
 import { rulesSet, wantRulesEditor } from './agentRules';
-import { StarAskCard } from '@plannotator/ui/components/StarAskCard';
 import { CodeReviewOffer } from './components/CodeReviewOffer';
 import { useCodeReviewOffer } from './codeReviewOffer';
 import { TabIconChoice } from './components/TabIconChoice';
@@ -590,7 +589,7 @@ function Inbox() {
   const listIntroLatch = useRef<{ firstRun: boolean; rows: number } | null>(null);
   const [listIntroSettled, setListIntroSettled] = useState(false);
   /**
-   * A one-time dialog of the line is claimed or open now (a reveal's, voice's, the star ask's, Code review's offer):
+   * A one-time dialog of the line is claimed or open now (a reveal's, voice's, Code review's offer):
    * with the dialogs App keeps itself, the load arms nothing else meanwhile (`lineLatch`). Set from the hooks' stages.
    */
   const [lineStagesBusy, setLineStagesBusy] = useState(false);
@@ -3909,8 +3908,8 @@ function Inbox() {
     listIntro: lineKept && listIntro === 'shown' ? 'none' : listIntro,
     voiceWanted: voiceIntro.wanted && !(lineKept && voiceIntro.stage === 'shown'),
     voiceStage: lineKept && voiceIntro.stage === 'shown' ? 'none' : voiceIntro.stage,
-    // Another dialog of the line is claimed or open now, or one outside its hooks (the Board's welcome, the star
-    // ask's card, the Sidebar tip) showed within the gap.
+    // Another dialog of the line is claimed or open now, or one outside its hooks (the Board's welcome or
+    // the Sidebar tip) showed within the gap.
     board: oneTimeDialogShownThisLoad() || lineStagesBusy || lineTipBusy,
   });
   const revealAt = {
@@ -3984,7 +3983,7 @@ function Inbox() {
     id: 'agent_rules',
     due: lineLatch?.next === 'agent_rules',
     ...revealAt,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
+    leaveCounts: (visit, now) => threadReadLeaveCounts(visit, now),
     idle: pageIdle,
     mayClaim: (pageAge) => lineLatch !== null && !firstRun && pageAge >= REVEAL_TIMES.pageAgeMs,
     holds: () => !rulesSet(settingsRef.current?.prompts?.rules),
@@ -4000,7 +3999,7 @@ function Inbox() {
     id: 'personal_agents',
     due: personalAgentsDue,
     ...revealAt,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
+    leaveCounts: (visit, now) => threadReadLeaveCounts(visit, now),
     idle: pageIdle,
     mayClaim: (pageAge) => personalAgentsBanner !== null && lineLatch !== null && !firstRun && pageAge >= REVEAL_TIMES.pageAgeMs,
     holds: () => true,
@@ -4063,17 +4062,7 @@ function Inbox() {
     light: themeNow.lightTheme,
     dark: themeNow.darkTheme,
   });
-  // The "Star the repo" ask (approval "star-ask"): beside the line, never in its order (settings `reveal.aside`), at the
-  // same calm moment (a thread read and left, 60 s into the page) while no other reveal is showing or claiming; its
-  // claim runs the already-starred check, then the corner card shows.
   const otherRevealActive = [snoozeIntro.stage, boardReveal.stage, stepsReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, listViewReveal.stage, tabIconChoice.stage, themeChooser.stage].some((stage) => stage === 'open' || stage === 'claimed');
-  const starReveal = useStarReveal({
-    due: lineLatch?.aside.includes('star') === true,
-    listLoaded: lineLatch !== null,
-    firstRun,
-    ...revealAt,
-    blocked: revealBlocked || otherRevealActive,
-  });
   /** A reveal's "Turn it on" (revealTurnOn.ts): Settings' own save; not saved, the switch goes back off and a toast says so. */
   const turnOnFromReveal = (feature: RevealFeature, close: () => void) =>
     void turnOnRevealFeature(feature, close, { save: revealFeatureSave(feature), setSettings, showToast, dismissToast, refreshSettings, openSettings: openCapabilities });
@@ -4131,8 +4120,6 @@ function Inbox() {
     priorityReveal.stage !== 'claimed' &&
     grillMeTipReveal.stage !== 'open' &&
     grillMeTipReveal.stage !== 'claimed' &&
-    starReveal.stage !== 'open' &&
-    starReveal.stage !== 'claimed' &&
     listViewReveal.stage !== 'open' &&
     listViewReveal.stage !== 'claimed' &&
     tabIconChoice.stage !== 'open' &&
@@ -4578,7 +4565,7 @@ function Inbox() {
   });
   const offerLinesFree = linesFree && codeReviewOffer.stage !== 'open' && codeReviewOffer.stage !== 'claimed';
   // One of the line's dialogs is claimed or open now: the load arms nothing else meanwhile (`lineLatch`).
-  const stagesBusy = [voiceIntro.stage, snoozeIntro.stage, boardReveal.stage, stepsReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, listViewReveal.stage, tabIconChoice.stage, themeChooser.stage, starReveal.stage, codeReviewOffer.stage].some(
+  const stagesBusy = [voiceIntro.stage, snoozeIntro.stage, boardReveal.stage, stepsReveal.stage, broReveal.stage, agentRulesReveal.stage, routinesReveal.stage, personalAgentsReveal.stage, priorityReveal.stage, grillMeTipReveal.stage, listViewReveal.stage, tabIconChoice.stage, themeChooser.stage, codeReviewOffer.stage].some(
     (stage) => stage === 'claimed' || stage === 'open',
   );
   useEffect(() => setLineStagesBusy(stagesBusy), [stagesBusy]);
@@ -4705,13 +4692,13 @@ function Inbox() {
   // The thread in full screen: only on a desktop thread beside the list (not a phone, a stacked window or a card's).
   const full = threadFull && route.page === 'inbox' && !!route.thread && !phone && !fromCard && !stack.thread;
   // The Sidebar tip (sidebarTip.ts): once, beside the docked sidebar, at the reveals' calm moment. A desktop only.
-  // Outside the line, and behind it: never on a load where the star ask is armed or another reveal showed, is
+  // Outside the line, and behind it: never on a load where another reveal showed, is
   // claiming or is open (it lets one that shares its moment go first, and stands down unclaimed).
   const sidebarDocked = !phone && route.page === 'inbox' && sidebarOpen && !fileOpen && !sidebarHeld && !full;
   const sidebarCustomizing = useSidebarCustomizerOpen();
   const sidebarTip = useSidebarTip({
-    due: !phone && !tourOn && sidebarTipDue(settings) && lineLatch !== null && !lineLatch.aside.includes('star'),
-    blocked: revealBlocked || otherRevealActive || starReveal.stage === 'open' || starReveal.stage === 'claimed' || sidebarCustomizing,
+    due: !phone && !tourOn && sidebarTipDue(settings) && lineLatch !== null,
+    blocked: revealBlocked || otherRevealActive || sidebarCustomizing,
     sidebar: sidebarDocked,
     listLoaded: lineLatch !== null,
     firstRun,
@@ -6070,15 +6057,6 @@ function Inbox() {
       {grillMeTipReveal.stage === 'open' && (
         // Got it, Escape or a click outside: closed for good (the claim stamped it). Not a Not now: no three-day wait.
         <GrillMeTip phone={phone} onClose={grillMeTipReveal.close} />
-      )}
-      {starReveal.stage === 'open' && (
-        <StarAskCard
-          shape="corner"
-          canStar={starReveal.canStar}
-          onStar={() => inboxApi.starAskStar().then((answer) => answer.starred === true)}
-          onAnswer={(answer) => void inboxApi.starAskAnswer(answer)}
-          onLeave={starReveal.close}
-        />
       )}
       {sidebarTip.stage === 'open' && <SidebarTipCard gone={!sidebarDocked || !listIntroClear || sidebarCustomizing} onSay={say} onLeave={sidebarTip.close} />}
       {listViewChoiceOpen && (

@@ -582,24 +582,6 @@ export interface PlannotatorConfig {
    */
   inboxMarkReadWarning?: boolean;
   /**
-   * The "Star the repo" ask (approval "star-ask", 2026-11-06), once across
-   * every surface (packages/shared/star-ask.ts reads and writes it, nothing
-   * else does). `shownAt`: a surface showed it, so none shows it again.
-   * `answer`: `starred` (gh starred it on the click), `opened` (the GitHub
-   * page opened), `not-now`, or `already` (starred before it showed: nothing
-   * showed). `surface`: where. `canStar`: the button starred with gh.
-   * `checkedAt`: the already-starred check ran (a done-screen page at load)
-   * and the ask is still open; later loads reuse it without gh.
-   */
-  starAsk?: {
-    checkedAt?: string;
-    shownAt?: string;
-    answer?: "starred" | "opened" | "not-now" | "already";
-    answeredAt?: string;
-    surface?: "inbox" | "plan" | "review" | "annotate";
-    canStar?: boolean;
-  };
-  /**
    * Code review in the Inbox (approval "inbox-code-review-direction",
    * 2026-11-03): something the person turns on, off by default. On: the
    * review skills in the reply box's "/" list, the review card and its
@@ -731,8 +713,6 @@ export interface PlannotatorConfig {
     routines?: { shownAt?: string; key?: string };
     /** The grill-me tip (shared/inbox/grill-me-tip.ts): claimed once, as the Board's; nothing to turn on. */
     grill_me_tip?: { shownAt?: string; key?: string };
-    /** The "Star the repo" ask's claim in the line (config.json `starAsk` is its record across surfaces). */
-    star?: { shownAt?: string; key?: string };
     /** List view's two-choice dialog, retired (its entry left the line): kept as written, read by nothing. */
     list_view?: { shownAt?: string; key?: string };
     /** "Which view do you prefer?" (reveals.ts `view_choice`): claimed once, as the Board's; a pick sets the browser's view. */
@@ -1081,7 +1061,7 @@ function getStatePath(): string {
  */
 const MACHINE_STATE_KEYS = [
   "inboxAgentNotes", "inboxTour", "inboxBoardIntro", "inboxListIntro", "inboxVoiceIntro", "inboxSnoozeIntro",
-  "inboxReveals", "starAsk", "inboxThemeChooser", "inboxPriorityIntro",
+  "inboxReveals", "inboxThemeChooser", "inboxPriorityIntro",
 ] as const;
 type MachineStateKey = (typeof MACHINE_STATE_KEYS)[number];
 /** Machine-state fields inside a key whose other fields are settings (`inboxSound.enabled` / `volume`). */
@@ -1179,10 +1159,6 @@ function mergeStamps(fromConfig: unknown, fromState: unknown, earliest = false):
 /** A record's version (`inboxListIntro`: none is version 1). */
 const recordVersion = (record: Record<string, unknown>, none?: number) => (typeof record.version === "number" ? record.version : none);
 
-/** Which copy a starAsk record is further along in: answered, then shown, then only checked. */
-const starAskRank = (record: Record<string, unknown>) => (record.answer ? 2 : record.shownAt ? 1 : 0);
-const starAskTime = (record: Record<string, unknown>) => String(record.answeredAt ?? record.shownAt ?? record.checkedAt ?? "");
-
 /**
  * When config.json still holds a record that state.json holds too: an older Plannotator (an older Pi extension, a
  * downgrade) or another machine sharing config.json may have written it after this one wrote state.json, so neither
@@ -1193,7 +1169,6 @@ const starAskTime = (record: Record<string, unknown>) => String(record.answeredA
  * | inboxAgentNotes                         | `asked` union, `offered` either; `auto` (notes not yet said): state.json |
  * | inboxTour                               | higher `version` whole; same: stamps (mergeStamps), `notify_again` state |
  * | inboxListIntro                          | higher `version` whole (none: 1); same: stamps                          |
- * | starAsk                                 | the copy further along (answered, shown, checked) whole; tie: later     |
  * | inboxReveals                            | stamps: later spacing clocks, earliest `waitingSince`, `shownFor` union |
  * | inboxSnoozeIntro                        | stamps, earliest `firstUseAt`                                           |
  * | inboxBoardIntro, inboxVoiceIntro,       | stamps: shown, skipped, used or not-needed anywhere stays so            |
@@ -1205,10 +1180,6 @@ function mergeMachineRecord(key: MachineStateKey, fromConfig: unknown, fromState
   const a = plainRecord(fromConfig);
   const b = plainRecord(fromState);
   if (!a || !b) return fromState ?? fromConfig;
-  if (key === "starAsk") {
-    const order = starAskRank(a) - starAskRank(b) || (starAskTime(a) > starAskTime(b) ? 1 : 0);
-    return order > 0 ? a : b;
-  }
   if (key === "inboxTour" || key === "inboxListIntro") {
     const none = key === "inboxListIntro" ? 1 : undefined;
     const va = recordVersion(a, none);

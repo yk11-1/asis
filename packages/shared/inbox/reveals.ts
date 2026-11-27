@@ -27,7 +27,7 @@
  *    only pace, on any load. `inboxReveals.shownLoad` is still stamped, as a record; nothing reads it.
  *  - Spacing (changed 2026-11-09: about 40 minutes; it was one day): `REVEAL_SPACING_MS` (40 minutes) after the last
  *    dialog of any kind: the line's own (`lastShownAt`), the agent note (`dayShownAt`), the ones that stand aside
- *    (`asideShownAt`: the star ask, the grill-me tip) and the tips outside the line (`tipShownAt`: the Sidebar tip,
+ *    (`asideShownAt`: the grill-me tip) and the tips outside the line (`tipShownAt`: the Sidebar tip,
  *    the Launch tip), so none stacks on another (`revealGapFree`). The tips keep the gap themselves the same way
  *    (the server asks `revealLineFree("setup")` before it reports or claims one).
  *    `REVEAL_NOT_NOW_SPACING_MS` (3 days) after an offer closed with Not now (`inboxReveals.notNowAt`; offers only, an
@@ -49,7 +49,7 @@
  */
 
 /** Every dialog the queue orders. A registered dialog adds its id here. */
-export type RevealId = "code_review" | "sound" | "list_intro" | "voice" | "tab_icon" | "theme_chooser" | "snooze" | "bro" | "grill_me_tip" | "board" | "steps" | "agent_rules" | "star" | "view_choice" | "personal_agents" | "priority" | "routines";
+export type RevealId = "code_review" | "sound" | "list_intro" | "voice" | "tab_icon" | "theme_chooser" | "snooze" | "bro" | "grill_me_tip" | "board" | "steps" | "agent_rules" | "view_choice" | "personal_agents" | "priority" | "routines";
 /** Every dialog that keeps the line's day: the queue's, and the agent note (setup). */
 export type LineDialogId = RevealId | "agent_note";
 
@@ -78,7 +78,7 @@ export interface RevealEntry {
   /** First use must be on an earlier local calendar day (`revealDay`): from the second day of use. */
   laterDay?: boolean;
   /**
-   * Outside the line's order (the star ask): never `next`, never passing or passed by an entry, never stamping the
+   * Outside the line's order (the grill-me tip): never `next`, never passing or passed by an entry, never stamping the
    * line. It may be claimed at a calm moment while the line is free (`revealMayClaim`), so no other entry's day moves.
    */
   aside?: boolean;
@@ -188,13 +188,6 @@ export const INBOX_REVEALS: readonly RevealEntry[] = [
   // moment, and its claim stamps only its own record. Its need is its own (`open`): 3 answered question cards and no
   // sign of grill-me (grill-me-tip.ts `revealGrillMeGap`). Nothing to turn on: `GrillMeTip` says it once.
   { id: "grill_me_tip", kind: "offer", tenureMs: 0, minThreads: 0, aside: true, lastResort: true, enabled: true },
-  // The "Star the repo" ask (approval "star-ask", 2026-11-06; packages/shared/star-ask.ts): shown from the second day
-  // of Inbox use (the owner, 2026-11-06: "Would rather show it on 2nd day of inbox use"; no thread minimum), once
-  // across every surface (config.json `starAsk`). Aside from the line's order (the coordinator, for the owner: no offer
-  // may lose its showing to it): it takes a calm moment while the line is free, and its claim stamps only its own
-  // `inboxReveals.star`, so every other dialog keeps its day. Its claim runs the already-starred check (gh) before it
-  // stamps anything; starred already, nothing shows.
-  { id: "star", kind: "offer", tenureMs: 0, minThreads: 0, laterDay: true, aside: true, enabled: true },
 ];
 
 /**
@@ -236,7 +229,7 @@ export interface RevealState {
    * the gap counts from it too, so no dialog follows a tip within 40 minutes, and a tip waits out the gap after a dialog.
    */
   tipShownAt?: string | null;
-  /** When an `aside` entry was last shown (config.json `inboxReveals.star.shownAt`, `grill_me_tip.shownAt`): the gap counts from it too, and a `lastResort` entry never goes on its day. */
+  /** When an `aside` entry was last shown (config.json `inboxReveals.grill_me_tip.shownAt`): the gap counts from it too, and a `lastResort` entry never goes on its day. */
   asideShownAt?: string | null;
 }
 
@@ -368,7 +361,7 @@ export function revealWaitStarts(state: RevealState, now: Date, table: readonly 
   return [...(next ? [next] : []), ...revealAhead(state, now, table)].filter((id) => !state.waitingSince?.[id]);
 }
 
-/** The `aside` entries a page may arm on this load (the star ask): each one that may be claimed now. */
+/** The `aside` entries a page may arm on this load (the grill-me tip): each one that may be claimed now. */
 export function revealAsideNow(state: RevealState, now: Date, table: readonly RevealEntry[] = INBOX_REVEALS): RevealId[] {
   return table.filter((entry) => entry.aside === true && revealMayClaim(entry.id, state, now, table)).map((entry) => entry.id);
 }

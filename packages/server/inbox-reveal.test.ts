@@ -923,10 +923,12 @@ describe("the queue with Snooze", () => {
     const free = await world({ config: { inboxReveals: { lastShownAt: minutesAgo(41), dayShownAt: minutesAgo(41) } } });
     expect(await free.next()).toBe("board");
     expect((await free.claim()).show).toBe(true);
-    // The agent note (it stamps only `dayShownAt`) and a card that stands aside (the star ask) start the gap too.
+    // The agent note (it stamps only `dayShownAt`) and the grill-me tip start the gap too.
     expect(await (await world({ config: { inboxReveals: { dayShownAt: minutesAgo(39) } } })).next()).toBeNull();
-    expect(await (await world({ config: { inboxReveals: { star: { shownAt: minutesAgo(39) } } } })).next()).toBeNull();
-    expect(await (await world({ config: { inboxReveals: { star: { shownAt: minutesAgo(41) } } } })).next()).toBe("board");
+    expect(await (await world({ config: { inboxReveals: { grill_me_tip: { shownAt: minutesAgo(39) } } } })).next()).toBeNull();
+    expect(await (await world({ config: { inboxReveals: { grill_me_tip: { shownAt: minutesAgo(41) } } } })).next()).toBe("board");
+    // A stamp from the removed reveal in an older config no longer starts the gap.
+    expect(await (await world({ config: { inboxReveals: { star: { shownAt: minutesAgo(1) } } } })).next()).toBe("board");
   });
 
   test("list options is skipped for someone who already picked a look (the owner, 2026-11-09): never due, never claimed, and the dialogs behind it go", async () => {
@@ -1211,7 +1213,7 @@ describe("the schedule's wiring (approval inbox-one-time-dialogs)", () => {
     expect(patience).toBeGreaterThan(3 * DAY - 60_000);
     expect(patience).toBeLessThanOrEqual(3 * DAY);
     // Everything decided and nothing shown lately: no date ahead, so a page schedules nothing.
-    const quiet = await world({ config: { inboxBoard: true, inboxSteps: true, inboxBro: true, inboxCodeReview: true, starAsk: { answer: "already", at: ago(DAY) }, inboxReveals: { grill_me_tip: { shownAt: ago(DAY) }, view_choice: { shownAt: ago(DAY) } } } });
+    const quiet = await world({ config: { inboxBoard: true, inboxSteps: true, inboxBro: true, inboxCodeReview: true, inboxReveals: { grill_me_tip: { shownAt: ago(DAY) }, view_choice: { shownAt: ago(DAY) } } } });
     expect((await quiet.settings()).reveal).toMatchObject({ next: null, again_in: null });
     const dev = await world({ version: "0.0.0-dev", config: { inboxReveals: { lastShownAt: ago(60_000) } } });
     expect((await dev.settings()).reveal.again_in).toBeNull();

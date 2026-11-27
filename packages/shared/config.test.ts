@@ -1438,9 +1438,9 @@ describe("machine state lives in state.json, not config.json (#2852)", () => {
   });
 
   test("a fresh machine gets no config.json from a dialog record alone", () => {
-    expect(saveConfig({ starAsk: { shownAt: "2026-11-06T00:00:00.000Z" } })).toBe(true);
+    expect(saveConfig({ inboxTour: { seen_at: "2026-11-06T00:00:00.000Z" } })).toBe(true);
     expect(existsSync(configPath())).toBe(false);
-    expect(loadConfig().starAsk).toEqual({ shownAt: "2026-11-06T00:00:00.000Z" });
+    expect(loadConfig().inboxTour).toEqual({ seen_at: "2026-11-06T00:00:00.000Z" });
   });
 
   test("records an older version left in config.json are read, never removed, and config.json is never rewritten for them", () => {
@@ -1506,24 +1506,20 @@ describe("machine state lives in state.json, not config.json (#2852)", () => {
   });
 
   test("an older version writing a record back to config.json after the move: the more protective copy wins, with no ping-pong", () => {
-    // The new Inbox checked the star ask (still open) and asked about Codex.
-    seed({}, { starAsk: { checkedAt: "2026-11-05T00:00:00.000Z" }, inboxAgentNotes: { offered: true, asked: ["codex"] } });
-    // Then an older Pi extension showed the star ask and got Not now; a downgraded Inbox turned Gemini's note off.
+    // The new Inbox asked about Codex.
+    seed({}, { inboxAgentNotes: { offered: true, asked: ["codex"] } });
+    // A downgraded Inbox turned Gemini's note off.
     seed({
-      starAsk: { shownAt: "2026-11-06T00:00:00.000Z", surface: "plan", answer: "not-now", answeredAt: "2026-11-06T00:00:01.000Z" },
       inboxAgentNotes: { offered: true, asked: ["gemini"] },
     });
-    expect(loadConfig().starAsk).toMatchObject({ answer: "not-now", surface: "plan" });
     expect(loadConfig().inboxAgentNotes?.asked).toEqual(["codex", "gemini"]);
     // The new version saves the merged record back: state.json takes it, config.json stays as the older one wrote it.
     const configBytes = readFileSync(configPath(), "utf-8");
-    expect(saveConfig({ inboxAgentNotes: loadConfig().inboxAgentNotes, starAsk: loadConfig().starAsk })).toBe(true);
+    expect(saveConfig({ inboxAgentNotes: loadConfig().inboxAgentNotes })).toBe(true);
     expect(json(statePath()).inboxAgentNotes.asked).toEqual(["codex", "gemini"]);
-    expect(json(statePath()).starAsk.answer).toBe("not-now");
     expect(readFileSync(configPath(), "utf-8")).toBe(configBytes);
-    expect(saveConfig({ inboxAgentNotes: loadConfig().inboxAgentNotes, starAsk: loadConfig().starAsk })).toBe(true);
+    expect(saveConfig({ inboxAgentNotes: loadConfig().inboxAgentNotes })).toBe(true);
     expect(loadConfig().inboxAgentNotes?.asked).toEqual(["codex", "gemini"]);
-    expect(loadConfig().starAsk?.answer).toBe("not-now");
   });
 
   describe("each record that both files hold follows its own rule", () => {
@@ -1549,13 +1545,6 @@ describe("machine state lives in state.json, not config.json (#2852)", () => {
         .toEqual({ version: 2, dueAt: "2026-11-01T00:00:00.000Z" });
       expect(merged("inboxListIntro", { version: 2, shownAt: "2026-11-03T00:00:00.000Z" }, { version: 2, dueAt: "2026-11-01T00:00:00.000Z" }))
         .toEqual({ version: 2, dueAt: "2026-11-01T00:00:00.000Z", shownAt: "2026-11-03T00:00:00.000Z" });
-    });
-
-    test("starAsk: the copy further along wins whole (answered, shown, checked); a tie goes to the later one", () => {
-      expect(merged("starAsk", { checkedAt: "2026-11-09T00:00:00.000Z" }, { shownAt: "2026-11-01T00:00:00.000Z", surface: "inbox" }))
-        .toEqual({ shownAt: "2026-11-01T00:00:00.000Z", surface: "inbox" });
-      expect(merged("starAsk", { answer: "opened", answeredAt: "2026-11-03T00:00:00.000Z" }, { answer: "not-now", answeredAt: "2026-11-02T00:00:00.000Z" }))
-        .toEqual({ answer: "opened", answeredAt: "2026-11-03T00:00:00.000Z" });
     });
 
     test("inboxReveals: the later spacing clocks, the earliest waitingSince, a claim anywhere kept, shownFor the union", () => {

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { InboxListRow } from '@plannotator/core/inbox-types';
 import { inboxApi } from '../api';
-import { starRevealLeaveCounts, useLineReveal, type LineRevealInput } from '../reveal';
+import { threadReadLeaveCounts, useLineReveal, type LineRevealInput } from '../reveal';
 import { openPriorityMenu, priorityIntroHolds, priorityIntroMayClaim, priorityIntroPicture, priorityIntroTarget } from '../priorityIntro';
 import { PriorityIntro } from './PriorityIntro';
 
@@ -27,7 +27,7 @@ export function usePriorityReveal(input: PriorityRevealInput) {
     id: 'priority',
     due: input.due,
     ...revealAt,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
+    leaveCounts: (visit, now) => threadReadLeaveCounts(visit, now),
     idle: input.idle,
     mayClaim: (pageAge) => priorityIntroMayClaim({ listLoaded: input.listLoaded, firstRun: input.firstRun, grouped, rows: revealAt.rows }, pageAge),
     holds: () => grouped && priorityIntroHolds(input.oneTimeRows()),

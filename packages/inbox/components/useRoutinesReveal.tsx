@@ -1,5 +1,5 @@
 import { inboxApi } from '../api';
-import { REVEAL_TIMES, starRevealLeaveCounts, useLineReveal, type LineRevealInput } from '../reveal';
+import { REVEAL_TIMES, threadReadLeaveCounts, useLineReveal, type LineRevealInput } from '../reveal';
 import type { RevealTurnOnDeps } from '../revealTurnOn';
 import { routinesIntroHolds, turnOnRoutinesFromIntro } from '../routinesIntro';
 import { RoutinesIntro } from './RoutinesIntro';
@@ -30,7 +30,7 @@ export function useRoutinesReveal<S extends Settings>(input: RoutinesRevealInput
     id: 'routines',
     due: input.due,
     ...input.revealAt,
-    leaveCounts: (visit, now) => starRevealLeaveCounts(visit, now),
+    leaveCounts: (visit, now) => threadReadLeaveCounts(visit, now),
     idle: input.idle,
     mayClaim: (pageAge) => input.listLoaded && !input.firstRun && pageAge >= REVEAL_TIMES.pageAgeMs,
     holds: () => routinesIntroHolds(input.settings()),

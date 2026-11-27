@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { BUILT_IN_THEMES } from '@plannotator/ui/utils/themeRegistry';
-import { STAR_ASK_DISPLAY_FONT, STAR_ASK_FONT_FACES } from '@plannotator/ui/utils/starAskFonts';
+import { DISPLAY_ART_FONT, DISPLAY_ART_FONT_FACES } from '@plannotator/ui/utils/displayArtFonts';
 import {
   THEME_CHOOSER_CARDS,
   THEME_CHOOSER_MOTION as MOTION,
@@ -84,8 +84,8 @@ export function ThemeChooser({ inUse, onPick, onOwn, onDismiss, loadArt = loadTh
   }, [loadArt, geometry.deck]);
   return (
     <>
-      {/* The title's face (the star ask's Archivo subset), in the page before the pictures' loader asks for it. */}
-      <style>{STAR_ASK_FONT_FACES}</style>
+      {/* The title's face (the local Archivo subset), in the page before the pictures' loader asks for it. */}
+      <style>{DISPLAY_ART_FONT_FACES}</style>
       {art !== undefined && <ThemeChooserDialog inUse={inUse} onPick={onPick} onOwn={onOwn} onDismiss={onDismiss} art={art} geometry={geometry} />}
     </>
   );
@@ -382,7 +382,7 @@ function ThemeChooserDialog({ inUse, onPick, onOwn, onDismiss, art, geometry: g 
           <span className="ib-thc-wm" aria-hidden="true">
             {WORDS.lettering.split('').map((letter, i) => (
               <span key={i} className={`ib-thc-t theme-${THEME_CHOOSER_TILES[i]!.theme}${THEME_CHOOSER_TILES[i]!.light ? ' light' : ''}`}>
-                <span style={{ fontFamily: `"${STAR_ASK_DISPLAY_FONT}", sans-serif`, fontSize: 34 }}>{letter}</span>
+                <span style={{ fontFamily: `"${DISPLAY_ART_FONT}", sans-serif`, fontSize: 34 }}>{letter}</span>
               </span>
             ))}
           </span>

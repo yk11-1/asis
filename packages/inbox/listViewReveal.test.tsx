@@ -491,7 +491,7 @@ describe.skipIf(!hasDom)('the view choice, through the line', () => {
     expect(reveal.idleClockArmed(null, true)).toBe(false);
     for (const next of ['view_choice', 'board', 'steps', 'bro'] as const) expect(reveal.idleClockArmed({ next, ahead: [] }, false)).toBe(true);
     expect(reveal.idleClockArmed({ next: null, ahead: [], aside: ['grill_me_tip'] }, false)).toBe(true);
-    expect(reveal.idleClockArmed({ next: null, ahead: [], aside: ['star'] }, false)).toBe(false);
+    expect(reveal.idleClockArmed({ next: null, ahead: [], aside: [] }, false)).toBe(false);
     expect(reveal.idleClockArmed({ next: 'snooze', ahead: ['view_choice'] }, false)).toBe(true);
     expect(reveal.idleClockArmed({ next: null, ahead: [] }, true)).toBe(true);
     for (const next of ['snooze', 'code_review', 'voice', 'sound', null] as const) expect(reveal.idleClockArmed({ next, ahead: [] }, false)).toBe(false);

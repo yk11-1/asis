@@ -16,8 +16,7 @@
  * a dialog held back because the last one showed on this page load or the one before (the owner, 2026-11-09:
  * "after 40 minutes, the same tab (or a fresh load) can show the next one"); the gap after an offer's Not now; an offer whose
  * moment never comes not retiring after 14 days (an update-day dialog never retires); update-day dialogs coming back to
- * back; an unanswered agent note taking another slot; the "Star the repo" ask (approval "star-ask") not going from the
- * second day of use (the owner, 2026-11-06), or moving any other dialog (it stays outside the line's order).
+ * back; an unanswered agent note taking another slot.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -136,7 +135,7 @@ function simulate(user: User, days = 30): Shown[] {
   const reads: { threadId: string; at: string }[] = [];
   let readCount = 0;
   let loadCount = 0;
-  /** The last `aside` card shown (the star ask's `inboxReveals.star.shownAt`). */
+  /** The last `aside` card shown (`inboxReveals.grill_me_tip.shownAt`). */
   let asideShownAt: string | null = null;
   for (let day = 0; day < days; day++) {
     for (const hour of user.loads(day)) {
@@ -196,7 +195,7 @@ function simulate(user: User, days = 30): Shown[] {
         show(next, true);
         continue;
       }
-      // An `aside` entry (the star ask) at a calm moment the line left free: it stamps nothing of the line.
+      // The grill-me tip at a calm moment the line left free: it stamps nothing of the line.
       const aside = revealAsideNow(state(), now, TABLE).find((id) => user.moment(id, day));
       if (aside) {
         done.add(aside);
@@ -249,12 +248,11 @@ function expectSpaced(shown: Shown[]) {
 const when = (shown: Shown[]) => shown.map((s) => [s.id, s.day, s.at.getHours()]);
 
 describe("30 days of a heavy user", () => {
-  test("setup on day 0 and the view choice on the next load (no tenure, five threads), the star ask on day 1 (aside: it moves no one), then no waiting for tomorrow nor for another load: Snooze and Bro mode on day 2, one load after the other, the Board when its 3 days are up, the Checklist when its 5 are", () => {
+  test("setup on day 0 and the view choice on the next load (no tenure, five threads), then Snooze and Bro mode on day 2, one load after the other, the Board when its 3 days are up, the Checklist when its 5 are", () => {
     const shown = simulate(HEAVY);
     expect(when(shown)).toEqual([
       ["agent_note", 0, 9],
       [VIEW_CHOICE, 0, 11],
-      ["star", 1, 9],
       ["snooze", 2, 9],
       // 11:00 is the very next load, two hours on: the gap is over, so it goes.
       [BRO, 2, 11],
@@ -326,7 +324,6 @@ describe("30 days of a heavy user", () => {
     expect(when(shown)).toEqual([
       ["agent_note", 0, 9],
       [VIEW_CHOICE, 0, 11],
-      ["star", 1, 9],
       ["snooze", 2, 9],
       [BRO, 2, 11],
       // Three days after 11:00 on day 2.
@@ -339,16 +336,16 @@ describe("30 days of a heavy user", () => {
 describe("the grill-me tip (the owner: \"Sooner: after 3 answered questions, whatever the days, once\")", () => {
   // `grillMeGap`: the day the third question card is answered. The tip never costs another card its slot: every other
   // dialog shows on the load it shows on without the tip, and the tip takes the first moment the line has nothing else
-  // for (no card next within its patience, none ahead, the star ask settled and not that day).
+  // for (no card next within its patience, none ahead).
   const SCENARIOS: readonly (readonly [string, User, Readonly<Record<number, number>>])[] = [
     // gap day -> tip day
-    // The view choice on day 0, then the Board's three days and the Checklist's five leave the line empty late on day 2: the tip goes then.
-    ["a heavy user", HEAVY, { 0: 2, 3: 3, 8: 8, 12: 12 }],
-    ["a heavy user who said Not now to Bro mode", { ...HEAVY, notNow: [BRO] }, { 0: 5, 3: 5, 8: 8, 12: 12 }],
-    ["a new user with Code review off", { ...HEAVY, codeReviewOff: true }, { 0: 2, 8: 8, 12: 12 }],
+    // A day-0 tip can follow the view choice as soon as the gap has passed.
+    ["a heavy user", HEAVY, { 0: 0, 3: 3, 8: 8, 12: 12 }],
+    ["a heavy user who said Not now to Bro mode", { ...HEAVY, notNow: [BRO] }, { 0: 0, 3: 5, 8: 8, 12: 12 }],
+    ["a new user with Code review off", { ...HEAVY, codeReviewOff: true }, { 0: 0, 8: 8, 12: 12 }],
     ["a light user (Snooze on 7, the Checklist on 23, the Board never)", LIGHT, { 0: 18, 3: 18, 8: 18 }],
-    // The update day's dialogs on day 0, voice, Bro mode and the star ask on day 1: the line is empty from day 2.
-    ["someone updating on day 0", UPGRADER, { 0: 2, 3: 3, 8: 8 }],
+    // The tip can follow Voice and Bro mode on day 1 once the gap has passed.
+    ["someone updating on day 0", UPGRADER, { 0: 1, 3: 3, 8: 8 }],
   ];
   for (const [name, user, tips] of SCENARIOS) {
     const without = when(simulate(user));
@@ -364,8 +361,8 @@ describe("the grill-me tip (the owner: \"Sooner: after 3 answered questions, wha
     }
   }
 
-  test("no tenure: the line empty from day 0 (every card seen, Code review decided, the star ask settled), the tip on day 0 too, on the load after the agent note's", () => {
-    const user: User = { ...HEAVY, seen: ["snooze", BRO, "board", "steps", VIEW_CHOICE, "star"], grillMeGap: 0 };
+  test("no tenure: the line empty from day 0 (every card seen, Code review decided), the tip on day 0 too, on the load after the agent note's", () => {
+    const user: User = { ...HEAVY, seen: ["snooze", BRO, "board", "steps", VIEW_CHOICE], grillMeGap: 0 };
     expect(when(simulate(user))).toEqual([
       ["agent_note", 0, 9],
       [GRILL_ME, 0, 11],
@@ -383,7 +380,7 @@ describe("the grill-me tip (the owner: \"Sooner: after 3 answered questions, wha
     expect(simulate({ ...HEAVY, grillMeGap: 0 }, 40).filter((s) => s.id === GRILL_ME)).toHaveLength(1);
   });
 
-  test("its claim, one moment at a time: never while a card is due, the star ask open or shown today; no Not now", () => {
+  test("its claim, one moment at a time: never while a card is due, an aside shown today; no Not now", () => {
     const now = at(10, 12);
     const free: RevealState = {
       release: true,
@@ -402,7 +399,6 @@ describe("the grill-me tip (the owner: \"Sooner: after 3 answered questions, wha
     const due: RevealState = { ...free, open: { ...free.open, snooze: true }, waitingSince: { snooze: at(9, 9).toISOString() } };
     expect(revealMayClaim(GRILL_ME, due, now)).toBe(false);
     expect(revealMayClaim(GRILL_ME, { ...due, waitingSince: { snooze: at(6, 9).toISOString() } }, now)).toBe(true);
-    expect(revealMayClaim(GRILL_ME, { ...free, open: { ...free.open, star: true } }, now)).toBe(false);
     expect(revealMayClaim(GRILL_ME, { ...free, asideShownAt: at(10, 9).toISOString() }, now)).toBe(false);
     expect(revealMayClaim(GRILL_ME, { ...free, asideShownAt: at(9, 9).toISOString() }, now)).toBe(true);
     // Another dialog (the agent note) within the gap: not yet; 40 minutes on, the same day, it may.
@@ -423,8 +419,6 @@ describe("Code review's offer (approval \"code-review-offer-card\": show up abou
       ["code_review", 0, 9],
       ["agent_note", 0, 11],
       [VIEW_CHOICE, 0, 13],
-      // The star ask (aside) from the second day, and it moves no one.
-      ["star", 1, 9],
       ["snooze", 2, 9],
       [BRO, 2, 11],
       ["board", 3, 9],
@@ -466,9 +460,6 @@ describe("30 days of a light user", () => {
     const got = days(shown);
     expect(got.agent_note).toBe(0);
     expect(got.snooze).toBe(7);
-    // The star ask on day 2: their first load on a later day than the first, beside Snooze waiting for its moment,
-    // and Snooze's day unmoved.
-    expect(got.star).toBe(2);
     expect(got.steps).toBeGreaterThanOrEqual(20);
     // Five threads on day 8: the view choice at their next load.
     expect(got[VIEW_CHOICE]).toBe(9);
@@ -494,7 +485,6 @@ describe("an update day", () => {
       ["sound", 0, 17],
       ["voice", 1, 9],
       [BRO, 1, 11],
-      ["star", 1, 13],
     ]);
     expectSpaced(shown);
   });
@@ -543,7 +533,7 @@ describe("the line's rules", () => {
     expect(revealNext(offer(40 * MINUTE - 1), NOW)).toBeNull();
     expect(revealLineFree("setup", offer(40 * MINUTE), NOW)).toBe(true);
     expect(revealNext(offer(40 * MINUTE), NOW)).toBe("board");
-    // The star ask or the grill-me tip a moment ago holds them as well.
+    // The grill-me tip a moment ago holds them as well.
     expect(revealNext(base({ asideShownAt: justNow }), NOW)).toBeNull();
     expect(revealLineFree("setup", base({ asideShownAt: justNow }), NOW)).toBe(false);
   });
@@ -634,9 +624,6 @@ describe("the line's rules", () => {
     expect(inMs(base({ open: { board: true }, waitingSince: { board: ago(4 * DAY) } }))).toBe(10 * DAY);
     // An update-day dialog never retires: past its patience no date is left.
     expect(inMs(base({ open: { voice: true }, waitingSince: { voice: ago(4 * DAY) } }))).toBeNull();
-    // The star ask waits for the day after first use.
-    const firstMorning = at(10, 9).toISOString();
-    expect(revealAgainAt(base({ firstUseAt: firstMorning, open: { star: true } }), NOW)).toBe(at(11, 0).getTime());
     // A dev build keeps no line.
     expect(inMs(base({ release: false, lastShownAt: ago(MINUTE) }))).toBeNull();
   });
