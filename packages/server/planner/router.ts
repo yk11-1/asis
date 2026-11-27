@@ -219,7 +219,8 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
         const { markdown, cwd, appliedFeedbackRef } = body;
         if (typeof markdown !== "string" || typeof cwd !== "string" || !cwd.trim() ||
             (appliedFeedbackRef !== undefined && appliedFeedbackRef !== null && typeof appliedFeedbackRef !== "string")) return fail("invalid_plan", 400);
-        const input: UpsertPlanRoundInput = { markdown, cwd, appliedFeedbackRef };
+        // HTTP callers do not inherit the server starter's thread identity.
+        const input: UpsertPlanRoundInput = { markdown, cwd, appliedFeedbackRef, threadId: "" };
         for (const key of UPSERT_STRING_KEYS) {
           const value = body[key];
           if (value === undefined) continue;

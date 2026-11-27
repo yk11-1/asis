@@ -103,7 +103,7 @@ function addBinding(bindings: string[], binding: string | null): string[] {
   return binding && !bindings.includes(binding) ? [...bindings, binding] : bindings;
 }
 
-export function createPlannerStore(options?: { dataDir?: string }): PlannerStoreLike {
+export function createPlannerStore(options?: { dataDir?: string; resetActiveGates?: boolean }): PlannerStoreLike {
   const dataDir = options?.dataDir ? resolve(options.dataDir) : getPlannotatorDataDir();
   const plannerDir = join(dataDir, "planner");
   const plansDir = join(plannerDir, "plans");
@@ -169,6 +169,20 @@ export function createPlannerStore(options?: { dataDir?: string }): PlannerStore
       writeJson(planPath(planId), updated);
       return updated;
     });
+  }
+
+  if (options?.resetActiveGates) {
+    // The gate hub is process-local. After a restart, persisted pointers cannot
+    // refer to a live waiter, even when the old server exited without cleanup.
+    try {
+      for (const plan of listPlansOnDisk()) {
+        if (plan.activeGateId === null) continue;
+        const status = plan.status === "waiting" ? "active" : plan.status;
+        writeJson(planPath(plan.id), { ...plan, activeGateId: null, status });
+      }
+    } catch (error) {
+      console.error("Asis planner could not reconcile stale gates", error);
+    }
   }
 
   return {

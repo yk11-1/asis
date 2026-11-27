@@ -40,7 +40,7 @@ interface UnifiedPlannerHookOptions {
   getToken(): string;
 }
 
-export function createUnifiedPlannerHook({ dataDir, store = createPlannerStore({ dataDir }), getPort, getToken }: UnifiedPlannerHookOptions) {
+export function createUnifiedPlannerHook({ dataDir, store = createPlannerStore({ dataDir, resetActiveGates: true }), getPort, getToken }: UnifiedPlannerHookOptions) {
   const gateHub = createGateHub();
   const sse = createPlannerSseHub();
   const router = createPlannerRouter({ store, gateHub, sse, getPort, getToken });
