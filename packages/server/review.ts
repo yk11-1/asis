@@ -151,7 +151,8 @@ import {
   transformClaudeFindings,
 } from "./claude-review";
 import { createGuideSession, GUIDE_EMPTY_OUTPUT_ERROR } from "./guide/guide-review";
-import { GuideShareError, shareGuide, unshareBeforeDelete, unshareGuide } from "./guide/guide-share";
+import { loadOfflineGuideViewer } from "./guide/offline-viewer";
+import { GuideShareError, isGuideShareAllowed, shareGuide, unshareBeforeDelete, unshareGuide } from "./guide/guide-share";
 import { createGuideStoreSession, normalizeGuideTitle, SAVED_GUIDE_ID_PREFIX, updateGuideShare } from "@plannotator/shared/guide-store";
 import { resolveGuideShareUrl, resolveSharingEnabled } from "@plannotator/shared/config";
 import {
@@ -159,6 +160,7 @@ import {
   createGuideHtml,
   detectGuideLanguages,
   guideExportFilename,
+  normalizeGuideViewerBaseUrl,
   resolveGuideViewerAssets,
   type GuideLaunchReview,
   type GuideSnapshot,
@@ -416,7 +418,7 @@ export async function startReviewServer(
   options: ReviewServerOptions
 ): Promise<ReviewServerResult> {
   assertTestHome();
-  const { htmlContent, origin, gitContext, sharingEnabled = true, shareBaseUrl, onReady } = options;
+  const { htmlContent, origin, gitContext, sharingEnabled = false, shareBaseUrl, onReady } = options;
   // Session-constant capability advert; rides every diff payload (see the
   // option's doc). Absent option = false, so old callers advertise honestly.
   const approvalNotesSupported = options.approvalNotesSupported === true;
@@ -2327,8 +2329,11 @@ export async function startReviewServer(
             if (!snapshot) {
               return Response.json({ error: "This guide cannot be exported: its diff was not retained." }, { status: 404 });
             }
-            const viewer = resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: process.env.PLANNOTATOR_GUIDE_VIEWER_URL });
-            const html = createGuideHtml(snapshot, { viewer });
+            const customViewerUrl = process.env.ASIS_GUIDE_VIEWER_URL || process.env.PLANNOTATOR_GUIDE_VIEWER_URL;
+            const external = customViewerUrl && normalizeGuideViewerBaseUrl(customViewerUrl.trim());
+            const html = createGuideHtml(snapshot, external
+              ? { viewer: resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: external.href }) }
+              : { inlineViewer: loadOfflineGuideViewer() });
             const filename = guideExportFilename(snapshot.guide.title);
             if (guideExportMatch[2] === "export-info") {
               return Response.json({
@@ -2359,10 +2364,11 @@ export async function startReviewServer(
             const jobId = decodePathSegment(guideShareMatch[1]);
             if (jobId === null) return Response.json({ error: MALFORMED_PATH_ERROR }, { status: 400 });
             const config = loadConfig();
+            const serviceUrl = resolveGuideShareUrl(config);
             const existing = (await guideStore.locateEnvelope(jobId))?.envelope.share;
             return Response.json({
-              enabled: resolveSharingEnabled(config),
-              serviceUrl: resolveGuideShareUrl(config),
+              enabled: resolveSharingEnabled(config) && isGuideShareAllowed(serviceUrl),
+              serviceUrl,
               ...(existing ? { existing: { url: existing.url, createdAt: existing.createdAt } } : {}),
             });
           }

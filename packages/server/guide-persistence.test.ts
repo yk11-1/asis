@@ -94,11 +94,25 @@ let dataDir = "";
 let previousDataDir: string | undefined;
 let previousPort: string | undefined;
 let previousRemote: string | undefined;
+const guideEnv = [
+  "ASIS_GUIDE_VIEWER_URL",
+  "PLANNOTATOR_GUIDE_VIEWER_URL",
+  "ASIS_GUIDE_SHARE_URL",
+  "PLANNOTATOR_GUIDE_SHARE_URL",
+  "ASIS_SHARE",
+  "PLANNOTATOR_SHARE",
+  "ASIS_ALLOW_UPSTREAM_SHARE",
+] as const;
+const previousGuideEnv = new Map<string, string | undefined>();
 // Both servers run with no gitContext/PR/workspace, so the session's repo key
 // is the fallback derivation over process.cwd().
 const repoKey = deriveGuideRepoKeyFallback(process.cwd());
 
 beforeAll(() => {
+  for (const key of guideEnv) {
+    previousGuideEnv.set(key, process.env[key]);
+    delete process.env[key];
+  }
   previousPort = process.env.PLANNOTATOR_PORT;
   previousRemote = process.env.PLANNOTATOR_REMOTE;
   delete process.env.PLANNOTATOR_PORT;
@@ -106,6 +120,10 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  for (const [key, value] of previousGuideEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   if (previousPort === undefined) delete process.env.PLANNOTATOR_PORT;
   else process.env.PLANNOTATOR_PORT = previousPort;
   if (previousRemote === undefined) delete process.env.PLANNOTATOR_REMOTE;
@@ -215,7 +233,7 @@ for (const serverCase of serverCases) {
       }
     });
 
-    test("exports a saved guide as portable HTML pinned to the viewer, and refuses one whose diff was not retained", async () => {
+    test("exports a saved guide as self-contained HTML by default, and refuses one whose diff was not retained", async () => {
       useTempDataDir();
       const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
       // A guide saved WITH its launch review (patch beside the envelope).
@@ -250,9 +268,18 @@ for (const serverCase of serverCases) {
         expect(res.headers.get("content-type")).toContain("text/html");
         expect(res.headers.get("content-disposition")).toContain('filename="guided-review-persisted-guide.html"');
         const html = await res.text();
-        // Pins the viewer this build ships (script + integrity) — never inlines it.
-        expect(html).toMatch(/<script type="module" src="https:\/\/guides\.show\/v1\/viewer\.[A-Za-z0-9_-]+\.js" integrity="sha384-/);
-        expect(html.length).toBeLessThan(20_000);
+        expect(infoBody.bytes).toBe(Buffer.byteLength(html, "utf8"));
+        expect(html).not.toContain("guides.show");
+        expect(html).not.toMatch(/<script[^>]*\ssrc=/i);
+        expect(html).not.toMatch(/<link[^>]*rel="stylesheet"[^>]*href="http/i);
+        expect(html).not.toMatch(/<link[^>]*rel="modulepreload"/i);
+        const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1];
+        expect(csp?.split("; ")).toEqual(expect.arrayContaining(
+          ["default-src", "connect-src", "object-src", "base-uri", "form-action", "frame-src"].map(
+            (directive) => `${directive} 'none'`,
+          ),
+        ));
+        expect(csp).not.toMatch(/https?:\/\//);
         // The embedded snapshot is exactly the saved guide + the retained diff + provenance.
         const embedded = new RegExp(`<script id="${GUIDE_SNAPSHOT_SCRIPT_ID}" type="application/json">([\\s\\S]*?)</script>`).exec(html)![1];
         const parsed = parseGuideSnapshotJson(embedded);
@@ -270,6 +297,19 @@ for (const serverCase of serverCases) {
           expect(parsed.value.guide.sections.length).toBe(2);
         }
 
+        process.env.PLANNOTATOR_GUIDE_VIEWER_URL = "http://viewer.example/v1";
+        const invalidOverride = await fetch(`${server.url}/api/guide/saved:1000-exportable/export`);
+        expect(invalidOverride.status).toBe(200);
+        expect(await invalidOverride.text()).toContain("connect-src 'none'");
+
+        process.env.PLANNOTATOR_GUIDE_VIEWER_URL = "https://legacy-viewer.example/v1";
+        process.env.ASIS_GUIDE_VIEWER_URL = "https://viewer.example/custom";
+        const custom = await (await fetch(`${server.url}/api/guide/saved:1000-exportable/export`)).text();
+        expect(custom).toMatch(/<script[^>]*src="https:\/\/viewer\.example\/custom\/viewer\./);
+        expect(custom).not.toContain("legacy-viewer.example");
+        const customInfo = await (await fetch(`${server.url}/api/guide/saved:1000-exportable/export-info`)).json();
+        expect(customInfo.bytes).toBe(Buffer.byteLength(custom, "utf8"));
+
         // Legacy envelope → 404 with the honest reason; unknown ids → 404.
         const legacy = await fetch(`${server.url}/api/guide/saved:1000-legacy/export`);
         expect(legacy.status).toBe(404);
@@ -277,6 +317,8 @@ for (const serverCase of serverCases) {
         expect((await fetch(`${server.url}/api/guide/saved:2000-nope/export-info`)).status).toBe(404);
         expect((await fetch(`${server.url}/api/guide/live-unknown/export`)).status).toBe(404);
       } finally {
+        delete process.env.ASIS_GUIDE_VIEWER_URL;
+        delete process.env.PLANNOTATOR_GUIDE_VIEWER_URL;
         server.stop();
       }
     });
@@ -296,6 +338,28 @@ for (const serverCase of serverCases) {
         expect(live.status).toBe(404);
         expect(await live.json()).toEqual({ error: "Guide not found" });
       } finally {
+        server.stop();
+      }
+    });
+
+    test("share-info disables upstream guide sharing unless explicitly allowed", async () => {
+      useTempDataDir();
+      saveGuide(repoKey, "1000-persisted-guide", envelope());
+      const server = await serverCase.start();
+      try {
+        const url = `${server.url}/api/guide/saved:1000-persisted-guide/share-info`;
+        const info = await fetch(url);
+        expect(info.status).toBe(200);
+        expect(await info.json()).toEqual({ enabled: false, serviceUrl: "https://guides.show" });
+
+        process.env.ASIS_SHARE = "enabled";
+        expect((await (await fetch(url)).json()).enabled).toBe(false);
+
+        process.env.ASIS_ALLOW_UPSTREAM_SHARE = "1";
+        expect((await (await fetch(url)).json()).enabled).toBe(true);
+      } finally {
+        delete process.env.ASIS_SHARE;
+        delete process.env.ASIS_ALLOW_UPSTREAM_SHARE;
         server.stop();
       }
     });

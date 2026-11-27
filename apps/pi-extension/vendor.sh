@@ -8,6 +8,7 @@ rm -rf generated
 # The viewer pin is generated, not committed: make sure one exists (a no-op
 # when it does; a checkout that skipped `bun install` gets the fallback pin).
 bun ../guides-show/build/sync-manifest.ts --if-missing
+bun ../guides-show/build/build-offline-viewer.ts --if-missing
 mkdir -p generated generated/ai/providers
 
 # Modules that MOVED to @plannotator/core — vendor the real impl from core.
@@ -132,16 +133,15 @@ for f in guide-review; do
     > "generated/$f.ts"
 done
 
-# guide-share lives in packages/server/guide/ too — the producer half of the
-# guide share hosting contract. Pure Web-API code (fetch, CompressionStream,
-# crypto.subtle) over the shared compress/crypto/guide-format modules, all of
-# which are vendored flat above.
-for f in guide-share; do
+# Guide share producer and offline viewer bundle loader.
+for f in guide-share offline-viewer offline-viewer.generated; do
   src="../../packages/server/guide/$f.ts"
   printf '// @generated — DO NOT EDIT. Source: packages/server/guide/%s.ts\n' "$f" | cat - "$src" \
     | sed 's|from "@plannotator/shared/compress"|from "./compress.ts"|' \
     | sed 's|from "@plannotator/shared/crypto"|from "./crypto.ts"|' \
     | sed 's|from "@plannotator/shared/guide-format"|from "./guide-format.ts"|' \
+    | sed 's|from "@plannotator/core/guide-format"|from "./guide-format.ts"|' \
+    | sed 's|from "./offline-viewer.generated"|from "./offline-viewer.generated.ts"|' \
     > "generated/$f.ts"
 done
 

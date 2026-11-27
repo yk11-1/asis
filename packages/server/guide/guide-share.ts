@@ -134,8 +134,12 @@ function runtimeEnv(explicit?: Record<string, string | undefined>): Record<strin
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
 }
 
+export function isGuideShareAllowed(serviceUrl: string, env?: Record<string, string | undefined>): boolean {
+  return !isUpstreamGuideShareUrl(serviceUrl) || runtimeEnv(env)?.ASIS_ALLOW_UPSTREAM_SHARE === "1";
+}
+
 function assertGuideShareAllowed(serviceUrl: string, env?: Record<string, string | undefined>): void {
-  if (isUpstreamGuideShareUrl(serviceUrl) && runtimeEnv(env)?.ASIS_ALLOW_UPSTREAM_SHARE !== "1") {
+  if (!isGuideShareAllowed(serviceUrl, env)) {
     throw new GuideShareError(
       "Upstream guide sharing (guides.show) is disabled in this local asis build. Set ASIS_ALLOW_UPSTREAM_SHARE=1 or configure a custom guide share URL to opt in.",
     );

@@ -214,13 +214,15 @@ import {
 	transformClaudeFindings,
 } from "../generated/claude-review.ts";
 import { createGuideSession, GUIDE_EMPTY_OUTPUT_ERROR } from "../generated/guide-review.ts";
-import { GuideShareError, shareGuide, unshareBeforeDelete, unshareGuide } from "../generated/guide-share.ts";
+import { loadOfflineGuideViewer } from "../generated/offline-viewer.ts";
+import { GuideShareError, isGuideShareAllowed, shareGuide, unshareBeforeDelete, unshareGuide } from "../generated/guide-share.ts";
 import { createGuideStoreSession, normalizeGuideTitle, SAVED_GUIDE_ID_PREFIX, updateGuideShare } from "../generated/guide-store.ts";
 import {
 	buildGuideSnapshot,
 	createGuideHtml,
 	detectGuideLanguages,
 	guideExportFilename,
+	normalizeGuideViewerBaseUrl,
 	resolveGuideViewerAssets,
 	type GuideLaunchReview,
 	type GuideSnapshot,
@@ -1811,8 +1813,7 @@ export async function startReviewServer(options: {
 			}
 		},
 	});
-	const sharingEnabled =
-		options.sharingEnabled ?? resolveSharingEnabled(loadConfig());
+	const sharingEnabled = options.sharingEnabled ?? false;
 	// Session-constant capability advert; rides every diff payload (see the
 	// option's doc). Absent option = false, so old callers advertise honestly.
 	const approvalNotesSupported = options.approvalNotesSupported === true;
@@ -2289,8 +2290,11 @@ export async function startReviewServer(options: {
 					json(res, { error: "This guide cannot be exported: its diff was not retained." }, 404);
 					return;
 				}
-				const viewer = resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: process.env.PLANNOTATOR_GUIDE_VIEWER_URL });
-				html = createGuideHtml(snapshot, { viewer });
+				const customViewerUrl = process.env.ASIS_GUIDE_VIEWER_URL || process.env.PLANNOTATOR_GUIDE_VIEWER_URL;
+				const external = customViewerUrl && normalizeGuideViewerBaseUrl(customViewerUrl.trim());
+				html = createGuideHtml(snapshot, external
+				  ? { viewer: resolveGuideViewerAssets(GUIDE_VIEWER_MANIFEST, { baseUrl: external.href }) }
+				  : { inlineViewer: loadOfflineGuideViewer() });
 			} catch {
 				json(res, { error: "internal error" }, 500);
 				return;
@@ -2326,10 +2330,11 @@ export async function startReviewServer(options: {
 				return;
 			}
 			const config = loadConfig();
+			const serviceUrl = resolveGuideShareUrl(config);
 			const existing = (await guideStore.locateEnvelope(jobId))?.envelope.share;
 			json(res, {
-				enabled: resolveSharingEnabled(config),
-				serviceUrl: resolveGuideShareUrl(config),
+				enabled: resolveSharingEnabled(config) && isGuideShareAllowed(serviceUrl),
+				serviceUrl,
 				...(existing ? { existing: { url: existing.url, createdAt: existing.createdAt } } : {}),
 			});
 			return;
