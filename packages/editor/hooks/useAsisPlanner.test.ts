@@ -90,41 +90,50 @@ class FakeEventSource {
   }
 }
 
-interface SavedGlobals {
-  window: unknown;
-  document: unknown;
-  location: unknown;
-  history: unknown;
-  HTMLElement: unknown;
-  EventSource: unknown;
-  fetch: unknown;
-  IS_REACT_ACT_ENVIRONMENT: unknown;
-}
+const SAVED_GLOBAL_KEYS = [
+  'window',
+  'document',
+  'location',
+  'history',
+  'HTMLElement',
+  'EventSource',
+  'fetch',
+  'IS_REACT_ACT_ENVIRONMENT',
+] as const;
+
+type SavedGlobalKey = (typeof SAVED_GLOBAL_KEYS)[number];
+type SavedDescriptors = Record<SavedGlobalKey, PropertyDescriptor | undefined>;
 
 const g = globalThis as Record<string, unknown>;
-let savedGlobals: SavedGlobals | null = null;
+let savedDescriptors: SavedDescriptors | null = null;
 let happyWindow: HappyDomWindowLike | null = null;
 let activeRoots: Array<{ root: Root; container: HTMLElement }> = [];
 
+function defineGlobalValue(key: SavedGlobalKey, value: unknown): void {
+  Object.defineProperty(globalThis, key, {
+    value,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+}
+
 function installDomEnv(url = 'http://localhost:43123/planner?plan=plan-1') {
-  savedGlobals = {
-    window: g.window,
-    document: g.document,
-    location: g.location,
-    history: g.history,
-    HTMLElement: g.HTMLElement,
-    EventSource: g.EventSource,
-    fetch: g.fetch,
-    IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT,
-  };
+  const captured = {} as SavedDescriptors;
+  for (const key of SAVED_GLOBAL_KEYS) {
+    captured[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+  }
+  savedDescriptors = captured;
+  const currentFetch = g.fetch;
   happyWindow = new HappyDomWindow({ url });
-  g.window = happyWindow;
-  g.document = happyWindow.document;
-  g.location = happyWindow.location;
-  g.history = happyWindow.history;
-  g.HTMLElement = happyWindow.HTMLElement;
-  g.EventSource = FakeEventSource;
-  g.IS_REACT_ACT_ENVIRONMENT = true;
+  defineGlobalValue('window', happyWindow);
+  defineGlobalValue('document', happyWindow.document);
+  defineGlobalValue('location', happyWindow.location);
+  defineGlobalValue('history', happyWindow.history);
+  defineGlobalValue('HTMLElement', happyWindow.HTMLElement);
+  defineGlobalValue('EventSource', FakeEventSource);
+  defineGlobalValue('fetch', currentFetch);
+  defineGlobalValue('IS_REACT_ACT_ENVIRONMENT', true);
   FakeEventSource.instances = [];
 }
 
@@ -143,12 +152,16 @@ function restoreDomEnv() {
       // Ignore close errors.
     }
     happyWindow = null;
-    if (savedGlobals) {
-      for (const [key, value] of Object.entries(savedGlobals)) {
-        if (value === undefined) delete g[key];
-        else g[key] = value;
+    if (savedDescriptors) {
+      for (const key of SAVED_GLOBAL_KEYS) {
+        const desc = savedDescriptors[key];
+        if (desc) {
+          Object.defineProperty(globalThis, key, desc);
+        } else {
+          delete (globalThis as Record<string, unknown>)[key];
+        }
       }
-      savedGlobals = null;
+      savedDescriptors = null;
     }
     FakeEventSource.instances = [];
   }

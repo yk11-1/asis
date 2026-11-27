@@ -572,7 +572,7 @@ const itemId = (item: { id: string }): string => item.id;
 const RESIZE_HANDLE_TOOLTIP = 'Click to close · Drag to resize';
 
 /** Maps F1 PlanBranchItem[] into Bloque 2 AsisV2BranchItem[] without data loss. */
-function mapPlannerBranches(plan: PlannerPlanDto, allPlans: PlannerPlanDto[]): AsisV2BranchItem[] {
+function mapPlannerBranches(plan: PlannerPlanDto, allPlans?: PlannerPlanDto[]): AsisV2BranchItem[] {
   return derivePlanBranches(plan, allPlans).map((item) => ({
     name: item.name,
     base: item.isDefault ? null : 'main',
@@ -8410,7 +8410,7 @@ const App: React.FC = () => {
           status: plan.status,
           pinned: plan.pinned,
           hasConflict,
-          branches: mapPlannerBranches(plan, planner.plans),
+          branches: mapPlannerBranches(plan),
           agentLabel: plan.agentMeta?.provider,
           ...(isSelected && activeSkillNames.length > 0 ? { skillNames: activeSkillNames } : {}),
           updatedAt: plan.updatedAt,
