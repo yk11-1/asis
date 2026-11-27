@@ -8,6 +8,7 @@
  * Temp PLANNOTATOR_DATA_DIR only; the real `tailscale` never runs.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,6 @@ import { packApp } from "@plannotator/shared/packed-app";
 import { describeTailscaleFailure, type TailscaleRunner } from "@plannotator/shared/tailscale";
 import { writeReleaseNotes } from "@plannotator/shared/update-check";
 import { startInboxServer, type InboxServer } from "./inbox";
-import { fetchReleaseImagesFor } from "./inbox-whats-new-images";
 import { takeDownInboxTailscale, type InboxTailscaleTimers } from "./inbox-tailscale";
 import { inboxLiveSiteId } from "./inbox-live";
 import { savedConfig } from "../../tests/helpers/saved-config";
@@ -954,12 +954,7 @@ describe("what the owner reads through the tailnet, and what a page there never 
       port: 0,
       fetch() {
         githubRequests++;
-        const png = new Uint8Array(33);
-        png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-        new DataView(png.buffer).setUint32(16, 4);
-        new DataView(png.buffer).setUint32(20, 5);
-        png.set([8, 6, 0, 0, 0], 24);
-        return new Response(png);
+        return new Response("Unexpected release request", { status: 500 });
       },
     });
     try {
@@ -967,7 +962,17 @@ describe("what the owner reads through the tailnet, and what a page there never 
       const src = `http://127.0.0.1:${github.port}/user-attachments/assets/a`;
       writeFileSync(join(dataDir, "update-state.json"), JSON.stringify({ latestRelease: { tag: "0.28.12", fetchedAt: Date.now() } }));
       writeReleaseNotes({ version: "0.28.12", notes: `Notes.\n\n![a](${src})`, highlights: [] }, dataDir);
-      await fetchReleaseImagesFor({ version: "0.28.12", dataDir, enabled: () => true });
+      const png = new Uint8Array(33);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+      new DataView(png.buffer).setUint32(16, 4);
+      new DataView(png.buffer).setUint32(20, 5);
+      png.set([8, 6, 0, 0, 0], 24);
+      const dir = join(dataDir, "update-notes", "0.28.12");
+      const file = `${createHash("sha256").update(png).digest("hex")}.png`;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), png);
+      const images = { [src]: { file, content_type: "image/png", bytes: png.length } };
+      writeFileSync(join(dir, "images.json"), JSON.stringify({ v: 1, images }));
       const ts = fakeTailscale();
       const launches: unknown[] = [];
       const inbox = await start(dataDir, ts.run, {
@@ -977,7 +982,6 @@ describe("what the owner reads through the tailnet, and what a page there never 
       const own = { Origin: `https://${MAGIC}:${inbox.port}`, "Content-Type": "application/json" };
       const page = "/api/inbox/whats-new?version=0.28.12";
       const image = `/api/inbox/whats-new/image?version=0.28.12&src=${encodeURIComponent(src)}`;
-      const before = githubRequests;
       const stateBefore = readFileSync(join(dataDir, "update-state.json"), "utf8");
 
       // This computer: as before.
@@ -1008,7 +1012,7 @@ describe("what the owner reads through the tailnet, and what a page there never 
       expect(await settings(null)).toMatchObject({ via: "local" });
       expect(launches).toEqual([]);
       // Nothing was fetched or written by reading it.
-      expect(githubRequests).toBe(before);
+      expect(githubRequests).toBe(0);
       expect(readFileSync(join(dataDir, "update-state.json"), "utf8")).toBe(stateBefore);
     } finally {
       github.stop(true);

@@ -673,7 +673,7 @@ export function WhatsNewPage({
   const released = releasedLong(model?.published_at ?? row?.published_at);
   const canUpdate = whatsNewCanUpdate(model, update);
   const standing = model ? whatsNewStanding(model, rows.map((r) => r.version)) : current && version ? whatsNewStanding({ version, current, skipped: [] }, rows.map((r) => r.version)) : null;
-  const releaseUrl = model?.release_url ?? (version ? `https://github.com/backnotprop/plannotator/releases/tag/v${version}` : null);
+  const releaseUrl = model?.release_url || (version ? `https://github.com/yk11-1/asis/releases/tag/v${version}` : null);
   const err: WhatsNewError | null = typeof error === 'string' ? { message: error, code: null } : error;
   const missing = !model && err && (err.code === 'notes_unreachable' || err.code === 'notes_not_found');
   const loading = !model && !err && !!version;

@@ -69,7 +69,7 @@ export function useUpdateCheck(advert?: UpdateAdvert | null, failing?: UpdateChe
       latestVersion: current,
       updateAvailable: false,
       dismissed: true,
-      releaseUrl: 'https://github.com/backnotprop/plannotator/releases',
+      releaseUrl: 'https://github.com/yk11-1/asis/releases',
       command: failing.command,
       checkFailing: { since: failing.since, error: failing.error },
       dismiss,
@@ -81,9 +81,9 @@ export function useUpdateCheck(advert?: UpdateAdvert | null, failing?: UpdateChe
     latestVersion,
     updateAvailable: true,
     dismissed: dismissedVersion === latestVersion || isDismissedVersion(latestVersion),
-    releaseUrl: advert?.releaseUrl ?? `https://github.com/backnotprop/plannotator/releases/tag/v${latestVersion}`,
+    releaseUrl: advert?.releaseUrl || `https://github.com/yk11-1/asis/releases/tag/v${latestVersion}`,
     action: advert?.action ?? 'script',
-    command: advert?.command ?? 'curl -fsSL https://plannotator.ai/install.sh | bash',
+    command: advert?.command ?? '',
     dismiss,
   };
 }

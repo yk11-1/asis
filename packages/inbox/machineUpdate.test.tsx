@@ -280,21 +280,11 @@ test.skipIf(!hasDom)('Snooze on an older machine stays, and its press opens the 
   expect(document.querySelector('[data-snooze-choice]')).toBeNull();
 });
 
-test.skipIf(!hasDom)('Not back offers to put back the version it ran, with each install script, and only for a release they can install', async () => {
+test.skipIf(!hasDom)('Not back offers only the local Inbox restart command', async () => {
   await dialog(view('not_back'), { state: 'offline' });
-  const back = commands().filter((c) => c?.includes('0.28.46'));
-  expect(back).toHaveLength(2);
-  expect(back.some((c) => c!.includes('install.sh') && c!.includes('--version v0.28.46'))).toBe(true);
-  expect(back.some((c) => c!.includes('install.ps1') && c!.includes('-Version v0.28.46') && !c!.includes('&&'))).toBe(true);
-  act(() => root?.unmount());
-  host?.remove();
-  // A development build or an unknown version: nothing the scripts could put back, so no line for it.
-  for (const from of ['0.28.46-dev.3', null]) {
-    await dialog(view('not_back', { from }), { state: 'offline', version: from });
-    expect([from, commands()]).toEqual([from, ['plannotator inbox --background']]);
-    act(() => root?.unmount());
-    host?.remove();
-  }
+  expect(commands()).toEqual(['plannotator inbox --background']);
+  expect(document.body.textContent).not.toContain('plannotator.ai/install.sh');
+  expect(document.body.textContent).not.toContain('install.ps1');
 });
 
 // "Ask an agent on <machine> to update it" (the owner's call, 2026-11-08): an older machine's dialog sends an agent

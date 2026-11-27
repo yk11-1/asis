@@ -42,12 +42,9 @@ export const ASK_AGENT_TO_UPDATE = [
 /** The thread the ask starts. */
 export const ASK_AGENT_TO_UPDATE_THREAD = 'Update Plannotator';
 
-/** Puts a version back with the install scripts' own version flag, for a machine whose new version does not start. */
-export function putBackCommands(version: string): { sh: string; ps: string } {
-  return {
-    sh: `curl -fsSL https://plannotator.ai/install.sh | bash -s -- --version v${version}`,
-    ps: `& ([scriptblock]::Create((irm https://plannotator.ai/install.ps1))) -Version v${version}`,
-  };
+/** Reinstall commands are unavailable for Asis. */
+export function putBackCommands(_version: string): { sh: string; ps: string } {
+  return { sh: '', ps: '' };
 }
 
 /** The word in the sidebar, beside the machine: its own target, while the row still filters. */
@@ -283,23 +280,12 @@ export function MachineUpdateDialog({ machine, snooze, onClose, onStartAgent }: 
     );
   }
   if (notice?.kind === 'not_back') {
-    // The version it ran before the restart, when it is a plain release the install scripts can put back.
-    const before = machine.update?.from;
-    const putBack = before && /^\d+\.\d+\.\d+$/.test(before) ? { version: before, ...putBackCommands(before) } : null;
     return (
       <Modal label={`${name} has not come back`} onClose={onClose} testId="machine-update-not-back">
         <h2>{name} has not come back</h2>
         <p className="ib-sub">It was restarting on {to}. Its threads come back as soon as it does.</p>
         <p className="ib-sum">If it stays away, on {name}, in a terminal:</p>
         <Command text="plannotator inbox --background" />
-        {putBack && (
-          <>
-            <p className="ib-sum ib-quietline">If that does not start it, put {putBack.version} back:</p>
-            <Command text={putBack.sh} />
-            <p className="ib-sum ib-quietline">In PowerShell on Windows:</p>
-            <Command text={putBack.ps} />
-          </>
-        )}
         <div className="ib-acts-row">{close}</div>
       </Modal>
     );
@@ -422,7 +408,7 @@ export function MachineUpdateDialog({ machine, snooze, onClose, onStartAgent }: 
   if (notice?.kind === 'failed') {
     return (
       <FailedDialog
-        update={{ current: from, releaseUrl: `https://github.com/backnotprop/plannotator/releases/tag/v${to}` }}
+        update={{ current: from, releaseUrl: `https://github.com/yk11-1/asis/releases/tag/v${to}` }}
         details={details ? { failure: details.failure ? { ...details.failure, log: details.log ?? '' } : null, log: details.log ?? '', command: details.command ?? '' } : null}
         home={null}
         machineName={name}

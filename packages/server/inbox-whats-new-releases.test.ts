@@ -6,7 +6,7 @@
  * day, any listed release opening, saved notes without a TL;DR written again
  * once when the body changed, and no request at all with update checks off.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +84,9 @@ function updates(version = "0.28.53") {
 
 test("refreshReleaseList and whatsNewReleases make zero upstream requests and read local cache only", async () => {
   const u = updates();
-  expect(await refreshReleaseList({ dataDir, now: () => clock, enabled: () => true, fetchList: async () => listAnswer() })).toEqual({ outcome: "disabled" });
+  const fetchList = mock(async () => { throw new Error("Unexpected release list request"); });
+  expect(await refreshReleaseList({ dataDir, now: () => clock, enabled: () => true, fetchList })).toEqual({ outcome: "disabled" });
+  expect(fetchList).not.toHaveBeenCalled();
   const first = await u.whatsNewReleases();
   expect(listCalls).toBe(0);
   expect(first.releases.map((r) => r.version)).toEqual([]);

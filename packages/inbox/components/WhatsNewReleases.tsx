@@ -14,7 +14,7 @@ import { Icon } from '../icons';
 import { codeParts, latestCardFace, releaseWords, tldrDot } from '../whatsNew';
 import { Modal } from './Updates';
 
-const RELEASES_URL = 'https://github.com/backnotprop/plannotator/releases';
+const RELEASES_URL = 'https://github.com/yk11-1/asis/releases';
 
 /** "Nov 8", from an ISO date. */
 export function shortDate(iso: string | null | undefined): string | null {
