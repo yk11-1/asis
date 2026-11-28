@@ -340,6 +340,32 @@ describe('derivePlanBranches', () => {
 });
 
 describe('useAsisPlanner', () => {
+  test('feedback posts an idempotent intention and retains the reviewed round on superseded gate', async () => {
+    const plan = makePlan({ id: 'plan-1', version: 1 });
+    const newer = makePlan({ id: 'plan-1', version: 2, updatedAt: '2026-11-27T12:00:00.000Z' });
+    const round = makeRound(1, '# v1');
+    let body: Record<string, unknown> | undefined;
+    g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [plan] });
+      if (url === '/api/planner/plans/plan-1') return jsonResponse({ plan, currentRound: round, rounds: [makeRoundSummary(round)] });
+      if (url.endsWith('/feedback')) {
+        body = JSON.parse(String(init?.body));
+        return jsonResponse({ error: 'gate_superseded', plan: newer, currentRound: makeRound(2, '# v2'), currentVersion: 2 }, 409);
+      }
+      return jsonResponse({}, 404);
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    let result: Awaited<ReturnType<UseAsisPlannerResult['submitFeedback']>> | undefined;
+    await act(async () => { result = await mounted.state.submitFeedback({ feedback: 'notes', annotations: [], idempotencyKey: 'key-1' }); });
+    expect(body).toEqual({ expectedVersion: 1, feedback: 'notes', annotations: [], idempotencyKey: 'key-1' });
+    expect(result?.ok).toBe(false);
+    expect(mounted.state.conflict409?.currentVersion).toBe(2);
+    expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+  });
+
   test('enabled: false performs no fetch and opens no EventSource', async () => {
     const calls: string[] = [];
     g.fetch = async (input: RequestInfo | URL) => {
@@ -702,7 +728,7 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanId).toBe('plan-a');
     expect(mounted.state.selectedPlanDetail?.currentRound.content).toBe('# Plan A v1');
 
-    // Newer version arrives via SSE -> refresh() reloads v2 and clears incomingUpdate.
+    // A refresh preserves the reviewed round until the user explicitly adopts v2.
     planAVersion = 2;
     const planAv2 = { ...planA, version: 2, updatedAt: '2026-11-27T11:20:00.000Z' };
     plansList = [planAv2, planB];
@@ -713,7 +739,9 @@ describe('useAsisPlanner', () => {
     await act(async () => {
       await mounted.state.refresh();
     });
-    expect(mounted.state.incomingUpdate).toBeNull();
+    expect(mounted.state.incomingUpdate?.latestVersion).toBe(2);
+    expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+    await act(async () => { await mounted.state.adoptLatestAfterConflict(); });
     expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(2);
     expect(mounted.state.selectedPlanDetail?.previousRound?.version).toBe(1);
 
@@ -1413,8 +1441,8 @@ describe('useAsisPlanner', () => {
 
       expect(mounted.state.isConnectedSse).toBe(true);
       expect(plansFetchCount).toBe(2);
-      expect(mounted.state.selectedPlanDetail?.plan.title).toBe('Plan A Resynced');
-      expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(2);
+      expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+      expect(mounted.state.incomingUpdate?.latestVersion).toBe(2);
     } finally {
       globalThis.setTimeout = origSetTimeout;
       globalThis.clearTimeout = origClearTimeout;

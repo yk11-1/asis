@@ -42,7 +42,7 @@ import { LINK_WAITS_FOR_DRAFT_TITLE, linkWaitsForDraftDescription, typedCommentD
 import { createPortal } from 'react-dom';
 import { annotateFileFeedback, annotateMessageFeedback, wrapFeedbackForClipboard, type AnnotateFeedbackTemplates } from '@plannotator/shared/feedback-templates';
 import { parseMarkdownToBlocks, exportAnnotations, exportLinkedDocAnnotations, exportEditorAnnotations, exportCodeFileAnnotations, exportMessageAnnotations, formatDraftAnnotationsForAsk, extractFrontmatter, wrapFeedbackForAgent, Frontmatter, type LinkedDocAnnotationEntry, type MessageAnnotationEntry } from '@plannotator/ui/utils/parser';
-import { fetchSkillCatalog, onSkillCatalogReload, primeSkillCatalog, primeSkillContentsForExport } from '@plannotator/ui/utils/skillCatalog';
+import { fetchSkillCatalog, onSkillCatalogReload, primeSkillCatalog, primeSkillContentsForExport, setSkillCatalogTransport, setSkillContentTransport, resetSkillCatalogTransport, resetSkillContentTransport } from '@plannotator/ui/utils/skillCatalog';
 import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
 import { Viewer, ViewerHandle } from '@plannotator/ui/components/Viewer';
 import type { AnnotationRestoreReport } from '@plannotator/ui/hooks/useAnnotationHighlighter';
@@ -2227,10 +2227,21 @@ const App: React.FC = () => {
   }, [bundleFiles, isLoading, openBundleFileAt]);
 
   // Route linked doc opens through the correct endpoint based on current context
+  const unifiedDocContextRef = useRef<{ id: string; relativePath: string | null } | null>(null);
   const handleOpenLinkedDoc = React.useCallback((
     docPath: string,
     openOptions?: { revealSidebar?: boolean },
   ) => {
+    const unified = unifiedDocContextRef.current;
+    if (unified) {
+      const base = linkedDocHook.filepath ?? unified.relativePath ?? '';
+      const path = docPath.startsWith('/') ? docPath : `${base.includes('/') ? base.slice(0, base.lastIndexOf('/') + 1) : ''}${docPath}`;
+      void fetch(`/api/planner/plans/${encodeURIComponent(unified.id)}/doc?path=${encodeURIComponent(path)}`)
+        .then(async (res) => { if (!res.ok) throw new Error('No se pudo abrir el documento'); return res.json(); })
+        .then((data) => { if (unifiedDocContextRef.current?.id === unified.id && typeof data.content === 'string' && typeof data.resolvedPath === 'string') linkedDocHook.openLoaded({ filepath: data.resolvedPath, markdown: data.content }, undefined, openOptions); })
+        .catch(() => showAsisToast('err', 'No se pudo abrir el documento del plan'));
+      return;
+    }
     const activeDirState = fileBrowser.dirs.find(d => d.path === fileBrowser.activeDirPath);
     if (activeDirState?.isVault && fileBrowser.activeDirPath) {
       linkedDocHook.open(docPath, (path) =>
@@ -2734,13 +2745,38 @@ const App: React.FC = () => {
   const planner = useAsisPlanner({
     enabled: isUnifiedPlannerRoute && !isSharedSession && !isLoadingShared,
   });
+  useLayoutEffect(() => {
+    if (!planner.isUnifiedMode) return;
+    setSkillCatalogTransport(async () => {
+      const res = await fetch('/api/inbox/skills');
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data.skills) ? data.skills : [];
+    });
+    setSkillContentTransport(async (name) => {
+      const res = await fetch(`/api/inbox/skills/content?name=${encodeURIComponent(name)}`);
+      return res.ok ? (await res.json()).skill ?? null : null;
+    });
+    return () => { resetSkillCatalogTransport(); resetSkillContentTransport(); };
+  }, [planner.isUnifiedMode]);
+  useEffect(() => {
+    if (planner.orphanedNotice) showAsisToast('warn', 'El agente se desconectó; tu borrador sigue guardado');
+  }, [planner.orphanedNotice, showAsisToast]);
+  unifiedDocContextRef.current = planner.isUnifiedMode && planner.selectedPlanDetail ? { id: planner.selectedPlanDetail.plan.id, relativePath: planner.selectedPlanDetail.plan.relativePath } : null;
   const selectedDetailMatches = Boolean(
     planner.selectedPlanDetail && planner.selectedPlanDetail.plan.id === planner.selectedPlanId,
   );
   const selectedPlanIdRef = useRef(planner.selectedPlanId);
   useLayoutEffect(() => {
+    const previousId = selectedPlanIdRef.current;
     selectedPlanIdRef.current = planner.selectedPlanId;
-  }, [planner.selectedPlanId]);
+    if (planner.isUnifiedMode && previousId && previousId !== planner.selectedPlanId) {
+      setAnnotations([]);
+      setGlobalAttachments([]);
+      setSelectedAnnotationId(null);
+      annotationHistory.clear();
+    }
+  }, [planner.selectedPlanId, planner.isUnifiedMode, annotationHistory]);
 
   // Synchronize markdown/blocks/frontmatter with the active Unified Planner round.
   const lastUnifiedPlanSyncRef = useRef<string | null>(null);
@@ -2762,7 +2798,9 @@ const App: React.FC = () => {
     originalMarkdownRef.current = normalized;
     if (prevPlanId && prevPlanId !== detail.plan.id) {
       setAnnotations([]);
+      setGlobalAttachments([]);
       setSelectedAnnotationId(null);
+      annotationHistory.clear();
       setIsEditingMarkdown(false);
       setIsPlanDiffActive(false);
       setEditGeneration((g) => g + 1);
@@ -4687,6 +4725,7 @@ const App: React.FC = () => {
   // Handle paste annotator accept — name comes from ImageAnnotator
   const handlePasteAnnotatorAccept = async (blob: Blob, hasDrawings: boolean, name: string) => {
     if (documentReadOnly || !pendingPasteImage) return;
+    if (planner.isUnifiedMode) { showAsisToast('warn', 'La carga de imágenes no está disponible en este plan.'); return; }
 
     try {
       const formData = new FormData();
@@ -5308,6 +5347,7 @@ const App: React.FC = () => {
     void continuation?.();
   }, []);
 
+  const unifiedShortcutRef = useRef<(() => void) | null>(null);
   // Global keyboard shortcuts (Cmd/Ctrl+Enter to submit)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -5330,6 +5370,12 @@ const App: React.FC = () => {
       if (submitted || isSubmitting || isExiting || goalSetupAction.isSubmitting) return;
 
       // Don't intercept in demo/share mode (no API)
+      if (planner.isUnifiedMode) {
+        if (isTextField) return;
+        e.preventDefault();
+        unifiedShortcutRef.current?.();
+        return;
+      }
       if (!isApiMode) return;
 
       // Standalone archive is navigable but has no review decision to submit.
@@ -5373,7 +5419,7 @@ const App: React.FC = () => {
   }, [
     showExport, showImport, showSourceFileEditWarning, showExitWarning,
     showPermissionModeSetup, pendingPasteImage,
-    submitted, isSubmitting, isExiting, goalSetupAction.isSubmitting, isApiMode, documentReadOnly, isEditingMarkdown, linkedDocHook.isActive, annotations.length, codeAnnotations.length, externalAnnotations.length, annotateMode,
+    submitted, isSubmitting, isExiting, goalSetupAction.isSubmitting, isApiMode, planner.isUnifiedMode, documentReadOnly, isEditingMarkdown, linkedDocHook.isActive, annotations.length, codeAnnotations.length, externalAnnotations.length, annotateMode,
     hasFeedbackToSend, goalSetupMode, goalSetupAction.canSubmit, isAgentTerminalReady,
     annotateSource, origin, getAgentWarning,
     maybeConfirmUnsavedSourceFileEdits,
@@ -7759,7 +7805,7 @@ const App: React.FC = () => {
         return;
       }
       let cancelled = false;
-      const treeUrl = `/api/planner/plans/${encodeURIComponent(targetPlanId)}/doc?path=${encodeURIComponent('.asis/tree.json')}`;
+      const treeUrl = `/api/planner/plans/${encodeURIComponent(targetPlanId)}/doc?path=${encodeURIComponent('.asis/tree.json')}&optional=1`;
       fetch(treeUrl)
         .then((res) => (res.ok ? res.json() : null))
         .then((payload) => {
@@ -8198,19 +8244,22 @@ const App: React.FC = () => {
   useAsisDesktopGateNotifications({
     notifications: planner.incomingNotifications,
     enabled: planner.isUnifiedMode && asisV2Settings.desktopPushNotifications,
+    selectedPlanId: planner.selectedPlanId,
     onOpenPlan: handleOpenNotificationPlan,
   });
 
-  const [completedAdoption, setCompletedAdoption] = useState<{ planId: string; version: number } | null>(null);
+  const [completedAdoption, setCompletedAdoption] = useState<{ planId: string; version: number; annotationIds: string[]; attachmentPaths: string[] } | null>(null);
   const handleAdoptLatestConflict = useCallback(async () => {
     if (!activeUnifiedConflict || !planner.selectedPlanId) return;
     const planId = planner.selectedPlanId;
     const version = activeUnifiedConflict.currentVersion;
+    const annotationIds = allAnnotations.map((item) => item.id);
+    const attachmentPaths = globalAttachments.map((item) => item.path);
     await planner.adoptLatestAfterConflict();
     if (selectedPlanIdRef.current === planId) {
-      setCompletedAdoption({ planId, version });
+      setCompletedAdoption({ planId, version, annotationIds, attachmentPaths });
     }
-  }, [activeUnifiedConflict, planner.adoptLatestAfterConflict, planner.selectedPlanId]);
+  }, [activeUnifiedConflict, allAnnotations, globalAttachments, planner.adoptLatestAfterConflict, planner.selectedPlanId]);
 
   useEffect(() => {
     if (!completedAdoption) return;
@@ -8226,6 +8275,10 @@ const App: React.FC = () => {
       detail.currentRound.version < completedAdoption.version
     ) return;
 
+    setAnnotations((prev) => prev.filter((item) => !completedAdoption.annotationIds.includes(item.id)));
+    setGlobalAttachments((prev) => prev.filter((item) => !completedAdoption.attachmentPaths.includes(item.path)));
+    setSelectedAnnotationId(null);
+    annotationHistory.clear();
     setAsisView('plan');
     if (detail.currentRound.version > 1) {
       setIsPlanDiffActive(true);
@@ -8262,6 +8315,8 @@ const App: React.FC = () => {
     }
   }, [activeUnifiedConflict, isUnifiedSubmitting, planner, selectedDetailMatches, showAsisToast]);
 
+  const [feedbackDeliveryNotes, setFeedbackDeliveryNotes] = useState<Record<string, string>>({});
+  const feedbackIntentRef = useRef<{ signature: string; key: string } | null>(null);
   const handleUnifiedSendFeedback = useCallback(
     async (extraComment?: string): Promise<boolean> => {
       if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return false;
@@ -8276,29 +8331,35 @@ const App: React.FC = () => {
           : '';
       const combinedFeedback = [trimmedExtra, exportedNotes].filter(Boolean).join('\n\n');
 
-      if (!detail.plan.activeGateId) {
-        if (!combinedFeedback) {
-          showAsisToast('warn', 'Escribe un comentario o añade anotaciones antes de copiar feedback.');
-          return false;
-        }
-        await copyTextToClipboard(combinedFeedback);
-        showAsisToast('ok', 'Feedback copiado al portapapeles (plan sin compuerta activa)');
-        return true;
+      if (!combinedFeedback) {
+        showAsisToast('warn', 'Escribe un comentario o añade anotaciones antes de enviar feedback.');
+        return false;
+      }
+      const signature = JSON.stringify([submittedPlanId, detail.currentRound.version, combinedFeedback, allAnnotations]);
+      if (feedbackIntentRef.current?.signature !== signature) {
+        feedbackIntentRef.current = { signature, key: crypto.randomUUID() };
       }
 
       setIsUnifiedSubmitting(true);
       try {
-        const result = await planner.submitDecision({
-          approved: false,
-          feedback: combinedFeedback || 'Cambios solicitados desde Asis.',
+        const result = await planner.submitFeedback({
+          feedback: combinedFeedback,
           annotations: allAnnotations,
+          idempotencyKey: feedbackIntentRef.current!.key,
         });
         if (result.ok) {
-          setCommentDraftsByPlanId((prev) => ({ ...prev, [submittedPlanId]: '' }));
-          if (selectedPlanIdRef.current === submittedPlanId) {
-            setAnnotations([]);
+          setFeedbackDeliveryNotes((prev) => ({ ...prev, [submittedPlanId]: result.deliveryNote ?? '' }));
+          if (result.delivery === 'stored' && !(await copyTextToClipboard(combinedFeedback))) {
+            showAsisToast('warn', 'Feedback guardado, pero no se pudo copiar; tu borrador sigue disponible.');
+            return false;
           }
-          showAsisToast('ok', `Feedback enviado (v${result.plan.version})`);
+          feedbackIntentRef.current = null;
+          setCommentDraftsByPlanId((prev) => prev[submittedPlanId] === (extraComment ?? activeCommentDraft) ? { ...prev, [submittedPlanId]: '' } : prev);
+          if (selectedPlanIdRef.current === submittedPlanId) {
+            const submittedIds = new Set(allAnnotations.map((item) => item.id));
+            setAnnotations((prev) => prev.filter((item) => !submittedIds.has(item.id)));
+          }
+          showAsisToast('ok', result.delivery === 'stored' ? (result.deliveryNote === 't3_unreachable' ? 'Hilo T3 no alcanzable; feedback guardado y copiado' : result.deliveryNote === 't3_thread_gone' ? 'Hilo T3 no disponible; feedback guardado y copiado' : 'Feedback guardado y copiado') : result.delivery === 'inbox' ? (result.wakes ? 'Feedback enviado al Inbox; se notificó al agente' : 'Feedback enviado al Inbox') : result.delivery === 't3_thread' ? 'Feedback enviado al hilo T3' : 'Feedback enviado a la compuerta');
         } else if (result.conflict409) {
           showAsisToast('warn', 'Conflicto 409: carga la última versión antes de decidir.');
         } else {
@@ -8321,6 +8382,10 @@ const App: React.FC = () => {
       showAsisToast,
     ],
   );
+
+  unifiedShortcutRef.current = () => {
+    if (!activeUnifiedConflict) void handleUnifiedApprove();
+  };
 
   const handleTogglePlanPin = useCallback(
     (planId: string, nextPinned: boolean) => {
@@ -8659,7 +8724,7 @@ const App: React.FC = () => {
       ? `Conflicto 409: carga v${activeUnifiedConflict.currentVersion} antes de enviar feedback`
       : hasActiveUnifiedGate
         ? 'Enviar feedback al agente'
-        : 'Copiar feedback (sin compuerta activa)'
+        : 'Enviar feedback al destino del plan'
     : 'Enviar feedback';
 
   const capsuleFeedbackDisabled = planner.isUnifiedMode
@@ -8963,6 +9028,8 @@ const App: React.FC = () => {
               headerRef={asisHeaderBarRef}
               title={activePlanTitle}
               projectName={activeProjectName}
+              planId={planner.selectedPlanId ?? undefined}
+              onCopyPlanId={planner.isUnifiedMode ? () => { void copyTextToClipboard(planner.selectedPlanId ?? '').then((ok) => showAsisToast(ok ? 'ok' : 'err', ok ? 'ID copiado' : 'No se pudo copiar el ID')); } : undefined}
               version={activePlanVersion}
               viewingVersion={activeViewingVersion}
               status={activePlanStatus}
@@ -8984,6 +9051,8 @@ const App: React.FC = () => {
                   boundsRef={asisMainBoundsRef}
                   headerRef={asisHeaderBarRef}
                   planLabel={activePlanTitle}
+                  feedbackDestination={(() => { const target = planner.selectedPlanDetail?.feedbackTarget; return target?.kind === 'gate' ? 'Compuerta activa' : target?.kind === 't3_thread' ? `Hilo T3: ${target.label}${target.reachable ? '' : ' (no alcanzable)'}` : target?.kind === 'inbox' ? `Inbox: ${target.label}` : 'Guardado local'; })()}
+                  onCopyCheckpoint={planner.isUnifiedMode && (planner.selectedPlanDetail?.feedbackTarget?.kind !== 'gate' || Boolean(feedbackDeliveryNotes[planner.selectedPlanId ?? ''])) ? () => { const detail = planner.selectedPlanDetail; if (!detail) return; const text = [`Plan: ${detail.plan.id}`, `asis plan bind ${detail.plan.id}`, `Ruta: ${detail.plan.relativePath ?? ''} · v${detail.currentRound.version}`, activeCommentDraft, exportAnnotations(blocks, allAnnotations, globalAttachments)].filter(Boolean).join('\n\n'); void copyTextToClipboard(text).then((ok) => showAsisToast(ok ? 'ok' : 'err', ok ? 'Checkpoint copiado' : 'No se pudo copiar el checkpoint')); } : undefined}
                   version={activeViewingVersion}
                   status={activePlanStatus}
                   conflict={activeUnifiedConflict}
@@ -9589,7 +9658,7 @@ const App: React.FC = () => {
                 }
               : undefined
           }
-          onOpenLegacySettings={handleOpenSettings}
+          onOpenLegacySettings={planner.isUnifiedMode ? undefined : handleOpenSettings}
         />
 
         {/* Code File Popout */}

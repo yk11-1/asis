@@ -121,6 +121,8 @@ export interface AsisPlanHeaderBarProps {
   headerRef?: React.RefObject<HTMLDivElement | null>;
   title: string;
   projectName: string;
+  planId?: string;
+  onCopyPlanId?: () => void;
   version: number;
   viewingVersion?: number;
   status: 'waiting' | 'active' | 'approved' | 'settled';
@@ -140,6 +142,8 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   headerRef,
   title,
   projectName,
+  planId,
+  onCopyPlanId,
   version,
   viewingVersion,
   status,
@@ -272,6 +276,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             >
               {title}
             </h2>
+            {planId && onCopyPlanId && <button type="button" className="asis-v2-inline-edit-btn" title={`Copiar ${planId}`} aria-label="Copiar ID del plan" onClick={onCopyPlanId}><AsisV2Icon id="iconoir-copy" size={12} /></button>}
             {canRename && onRenameTitle && (
               <button
                 type="button"

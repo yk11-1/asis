@@ -11,6 +11,7 @@ export interface AsisGateNotificationToastProps {
 export interface UseAsisDesktopGateNotificationsOptions {
   notifications: AsisV2GateNotification[];
   enabled: boolean;
+  selectedPlanId?: string | null;
   onOpenPlan: (notificationId: string) => void;
 }
 
@@ -43,6 +44,7 @@ export async function requestDesktopNotificationPermission(): Promise<
 export function useAsisDesktopGateNotifications({
   notifications,
   enabled,
+  selectedPlanId,
   onOpenPlan,
 }: UseAsisDesktopGateNotificationsOptions): void {
   const dispatchedIdsRef = useRef<Set<string>>(new Set());
@@ -58,7 +60,7 @@ export function useAsisDesktopGateNotifications({
     }
 
     if (!enabled || notifications.length === 0) return;
-    if (typeof document === 'undefined' || !document.hidden) return;
+    if (typeof document === 'undefined' || (!document.hidden && document.hasFocus())) return;
     if (typeof window === 'undefined' || !('Notification' in window)) return;
 
     const NotificationCtor = window.Notification;
@@ -70,6 +72,7 @@ export function useAsisDesktopGateNotifications({
     }
 
     for (const item of notifications) {
+      if (!document.hidden && item.planId === selectedPlanId) continue;
       if (dispatchedIdsRef.current.has(item.id)) continue;
       dispatchedIdsRef.current.add(item.id);
       try {
@@ -89,7 +92,7 @@ export function useAsisDesktopGateNotifications({
         // Ignore restricted browser contexts where direct Notification construction throws.
       }
     }
-  }, [enabled, notifications]);
+  }, [enabled, notifications, selectedPlanId]);
 }
 
 export const AsisGateNotificationToast: React.FC<AsisGateNotificationToastProps> = ({
@@ -108,7 +111,7 @@ export const AsisGateNotificationToast: React.FC<AsisGateNotificationToastProps>
       aria-live="polite"
       data-asis-v2-gate-toasts="true"
     >
-      {notifications.map((item) => (
+      {notifications.slice(0, 3).map((item) => (
         <div
           key={item.id}
           className="asis-v2-gate-toast"
@@ -151,6 +154,7 @@ export const AsisGateNotificationToast: React.FC<AsisGateNotificationToastProps>
           </div>
         </div>
       ))}
+      {notifications.length > 3 && <span className="asis-v2-pill">+{notifications.length - 3} más</span>}
     </div>
   );
 };

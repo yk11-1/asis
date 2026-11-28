@@ -10,6 +10,8 @@ export interface AsisDecisionCapsuleProps {
   boundsRef?: React.RefObject<HTMLElement | null>;
   headerRef?: React.RefObject<HTMLElement | null>;
   planLabel?: string;
+  feedbackDestination?: string;
+  onCopyCheckpoint?: () => void;
   version: number;
   status?: 'waiting' | 'active' | 'approved' | 'settled';
   conflict?: AsisV2ConflictState | null;
@@ -64,6 +66,8 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   boundsRef,
   headerRef,
   planLabel,
+  feedbackDestination,
+  onCopyCheckpoint,
   version,
   status = 'waiting',
   conflict = null,
@@ -116,6 +120,9 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   const [internalDraft, setInternalDraft] = useState('');
 
   const dragRef = useRef<DragState | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [confirmAdoption, setConfirmAdoption] = useState(false);
+  useEffect(() => { setConfirmAdoption(false); }, [planLabel, version, conflict?.currentVersion]);
   const floatingPosRef = useRef<FloatingPosition | null>(null);
   floatingPosRef.current = floatingPos;
 
@@ -197,11 +204,12 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
     const shouldOpenUp = Boolean(pos && below < drawerHeight && above > below);
 
     setOpensUp(shouldOpenUp);
-    setDrawerGeometry({
+    const nextGeometry = {
       width,
       left: clampedLeft - capsuleRect.left,
       maxHeight: Math.max(120, shouldOpenUp ? above : below),
-    });
+    };
+    setDrawerGeometry((prev) => prev && prev.width === nextGeometry.width && prev.left === nextGeometry.left && prev.maxHeight === nextGeometry.maxHeight ? prev : nextGeometry);
   }, [boundsRef, clampPosition, drawerOpen]);
 
   useLayoutEffect(() => {
@@ -281,11 +289,13 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   const endDrag = useCallback((pointerId: number) => {
     if (dragRef.current?.pointerId === pointerId) {
       dragRef.current = null;
+      setIsDragging(false);
     }
   }, []);
 
   // Listen on window during drag so pointermove/pointerup work seamlessly even without native pointer capture
   useEffect(() => {
+    if (!isDragging) return;
     const onWindowPointerMove = (event: PointerEvent) => {
       applyDragMove(event.clientX, event.clientY, event.pointerId);
     };
@@ -300,7 +310,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);
     };
-  }, [applyDragMove, endDrag]);
+  }, [applyDragMove, endDrag, isDragging]);
 
   const handleDragPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0 || dragRef.current) return;
@@ -314,6 +324,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
     const capsuleRect = wrapEl?.getBoundingClientRect() ?? { left: 0, top: 0 };
     const anchorRect = anchorEl?.getBoundingClientRect() ?? { left: 0, top: 0 };
 
+    setIsDragging(true);
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -337,6 +348,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
 
   const handleReanchor = () => {
     dragRef.current = null;
+    setIsDragging(false);
     setFloatingPos(null);
     setOpensUp(false);
     commentBtnRef.current?.focus({ preventScroll: true });
@@ -371,7 +383,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
       const res = onSendWithComment(trimmed);
       const ok = res && typeof (res as Promise<boolean>).then === 'function' ? await res : res;
       if (ok === false) return;
-      setDraft('');
+      if (controlledDraft === undefined) setDraft('');
       setDrawerOpen(false);
       return;
     }
@@ -534,10 +546,14 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
               type="button"
               className="asis-v2-btn asis-v2-btn-warn"
               data-asis-conflict-adopt="true"
-              onClick={onAdoptLatestConflict}
+              onClick={() => {
+                if (annotationCount > 0 && !confirmAdoption) { setConfirmAdoption(true); return; }
+                setConfirmAdoption(false);
+                onAdoptLatestConflict?.();
+              }}
             >
               <AsisV2Icon id="iconoir-refresh" size={12} />
-              <span>{`Cargar v${conflict.currentVersion}`}</span>
+              <span>{confirmAdoption ? `Tienes ${annotationCount} notas en v${version}, ¿descartar y cargar v${conflict.currentVersion}?` : `Cargar v${conflict.currentVersion}`}</span>
             </button>
           </div>
         ) : (
@@ -681,13 +697,15 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
               event.preventDefault();
-              handleAttachComment();
+              event.stopPropagation();
+              void handleSendDrawerFeedback();
             }
           }}
         />
 
         <div className="asis-v2-drawer-footer">
-          <span className="asis-v2-mono asis-v2-drawer-hint">Borrador de la sesión</span>
+          <span className="asis-v2-mono asis-v2-drawer-hint"><AsisV2Icon id="iconoir-send" size={12} /> {feedbackDestination ?? 'Borrador de la sesión'}</span>
+          {onCopyCheckpoint && <button type="button" className="asis-v2-btn" onClick={onCopyCheckpoint}><AsisV2Icon id="iconoir-copy" size={12} /> Copiar Checkpoint</button>}
           <div className="asis-v2-drawer-actions">
             <button
               type="button"
