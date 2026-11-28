@@ -6,12 +6,8 @@
  * whole merge train, so in CI (`CI` set) playwright.config.ts leaves these
  * tests out (`grepInvert`), with the later tests of the same serial spec that
  * need the state the flaky test leaves (`dependents`). Locally nothing is left
- * out, and `bun run test:e2e:quarantine` runs the specs that hold them
- * (scripts/e2e-quarantine.ts). Fix the test, prove it there (e.g.
- * `--repeat-each 5`), then remove its entry.
- *
- * scripts/e2e-quarantine.test.ts requires a reason and at least two failing
- * runs for each entry, so the list cannot grow silently.
+ * out, and `bun run test:e2e:inbox <spec>` runs any quarantined spec directly.
+ * Fix the test, prove it there (e.g. `--repeat-each 5`), then remove its entry.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
