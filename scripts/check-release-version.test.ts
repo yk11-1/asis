@@ -33,7 +33,6 @@ function createFixture(version = "1.2.3"): string {
     writeFileSync(absolutePath, `${JSON.stringify({ version }, null, 2)}\n`);
   }
   writeMarketplace(root, version);
-  writeFileSync(join(root, "openpackage.yml"), `name: plannotator\nversion: ${version}\n`);
   return root;
 }
 

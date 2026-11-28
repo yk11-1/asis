@@ -3,6 +3,3 @@
 
 # Vendored Pi extension sources. Semgrep scans the original Asis sources.
 apps/pi-extension/generated/
-
-# Generated mobile contracts. Semgrep scans the scripts in scripts/mobile/.
-apps/mobile/contract/generated/

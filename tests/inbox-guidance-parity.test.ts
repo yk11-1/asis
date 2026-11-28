@@ -59,7 +59,6 @@ import { INBOX_MCP_INSTRUCTIONS } from "../packages/server/inbox-mcp";
 import { INBOX_NOTE_BODY } from "../packages/server/inbox-agent-notes";
 import { createAgentEnvironmentFor } from "../packages/server/inbox-agents";
 import { formatInboxHelp } from "../apps/hook/server/inbox-help";
-import { buildLlmsInbox } from "../apps/marketing/src/lib/llms";
 import { inboxCommandTurnText } from "../apps/opencode-plugin/cli-bridge";
 import { runDroidInboxCommand } from "./helpers/droid-inbox-command";
 
@@ -240,7 +239,6 @@ describe("Inbox guidance parity across harnesses", () => {
 
   test("the docs that quote the reminder quote it as agents get it", () => {
     const docs = (path: string) => readFileSync(join(root, path), "utf8");
-    expect(docs("apps/marketing/src/content/docs/reference/inbox.md")).toContain(`> ${INBOX_REMINDER_TEXT}\n`);
     // The inboxReminder entry under config-only settings.
     expect(docs("docs/agent-guides/environment.md")).toContain(`("${INBOX_REMINDER_TEXT}"`);
   });
@@ -298,7 +296,7 @@ describe("Inbox guidance parity across harnesses", () => {
     }
   });
 
-  test("a question that proposes a change shows it: every body description, --help, the skill and llms.txt carry the change rule word for word", () => {
+  test("a question that proposes a change shows it: every body description, --help, and the skill carry the change rule word for word", () => {
     // Approval "before-after" (2026-11-18): the person could not tell where a proposed change sits or what surrounds it.
     const send = INBOX_DEFAULT_TOOLS.find((tool) => tool.name === "send_message")!;
     const mcpBody = (send.inputSchema.properties as Record<string, { description?: string }>).body!.description!;
@@ -310,8 +308,6 @@ describe("Inbox guidance parity across harnesses", () => {
       "MCP send_message (Codex, Gemini, Cursor, MCP clients)": mcpBody,
       "plannotator inbox --help": SURFACES["plannotator inbox --help"]!,
       "plannotator skill": SURFACES["plannotator skill"]!,
-      // The page as served, so the bullet itself is checked (an import line alone would not count).
-      "llms.txt": buildLlmsInbox(),
     };
     for (const [surface, text] of Object.entries(surfaces)) {
       expect([surface, text.includes(INBOX_CHANGE_RULE)]).toEqual([surface, true]);

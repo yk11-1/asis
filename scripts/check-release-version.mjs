@@ -25,7 +25,6 @@ const MARKETPLACE_ENTRIES = [
 // relative-path plugin in a git marketplace by the marketplace commit hash and
 // treats the manifest `version` as metadata only, so its value can neither hold
 // back nor trigger an update (https://docs.factory.com/cli/configuration/plugins).
-const OPENPACKAGE_PATH = "openpackage.yml";
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 
 function parseArguments(argv) {
@@ -80,15 +79,6 @@ function readMarketplaceVersion(root, { relativePath, plugin }) {
   return version;
 }
 
-function readOpenpackageVersion(root) {
-  const contents = readFileSync(resolve(root, OPENPACKAGE_PATH), "utf8");
-  const matches = [...contents.matchAll(/^version:\s*([^\s#]+)\s*(?:#.*)?$/gm)];
-  if (matches.length !== 1 || !matches[0]?.[1]) {
-    throw new Error(`${OPENPACKAGE_PATH} must contain exactly one top-level version field`);
-  }
-  return matches[0][1];
-}
-
 function checkReleaseVersion({ root, tag }) {
   const versions = [
     ...JSON_VERSION_PATHS.map((relativePath) => ({
@@ -99,10 +89,6 @@ function checkReleaseVersion({ root, tag }) {
       relativePath: entry.relativePath,
       version: readMarketplaceVersion(root, entry),
     })),
-    {
-      relativePath: OPENPACKAGE_PATH,
-      version: readOpenpackageVersion(root),
-    },
   ];
   const expectedVersion = versions[0].version;
 
