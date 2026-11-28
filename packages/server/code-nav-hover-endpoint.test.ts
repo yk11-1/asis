@@ -13,11 +13,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startReviewServer as startBunReviewServer } from './review';
-import { startReviewServer as startPiReviewServer } from '../../apps/pi-extension/server';
 import { getVcsContext } from './vcs';
 
 const originalDataDir = process.env.PLANNOTATOR_DATA_DIR;
@@ -70,18 +68,6 @@ function initRepo(): string {
   return repoDir;
 }
 
-async function reservePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
 const RAW_PATCH = [
   'diff --git a/pay.js b/pay.js',
   '--- a/pay.js',
@@ -111,11 +97,9 @@ afterEach(() => {
 describe('POST /api/code-nav/hover', () => {
   for (const [runtime, startServer] of [
     ['Bun', startBunReviewServer],
-    ['Pi', startPiReviewServer],
   ] as const) {
     test(`${runtime} answers the hover shape for a local git session`, async () => {
       process.env.PLANNOTATOR_DATA_DIR = makeTempDir('plannotator-hover-data-');
-      if (runtime === 'Pi') process.env.PLANNOTATOR_PORT = String(await reservePort());
       const repoDir = initRepo();
       const gitContext = await getVcsContext(repoDir, 'git');
 
@@ -125,7 +109,7 @@ describe('POST /api/code-nav/hover', () => {
         diffType: 'uncommitted',
         gitContext,
         agentCwd: repoDir,
-        origin: runtime === 'Pi' ? 'pi' : 'claude-code',
+        origin: 'claude-code',
         htmlContent: '<!doctype html><html><body>review</body></html>',
       });
       try {
@@ -189,13 +173,12 @@ describe('POST /api/code-nav/hover', () => {
 
     test(`${runtime} refuses a session with no local checkout`, async () => {
       process.env.PLANNOTATOR_DATA_DIR = makeTempDir('plannotator-hover-data-');
-      if (runtime === 'Pi') process.env.PLANNOTATOR_PORT = String(await reservePort());
 
       const server = await startServer({
         rawPatch: RAW_PATCH,
         gitRef: 'Piped diff',
         diffType: 'uncommitted',
-        origin: runtime === 'Pi' ? 'pi' : 'claude-code',
+        origin: 'claude-code',
         htmlContent: '<!doctype html><html><body>review</body></html>',
       });
       try {
@@ -212,7 +195,6 @@ describe('POST /api/code-nav/hover', () => {
 
     test(`${runtime} rejects a traversing filePath`, async () => {
       process.env.PLANNOTATOR_DATA_DIR = makeTempDir('plannotator-hover-data-');
-      if (runtime === 'Pi') process.env.PLANNOTATOR_PORT = String(await reservePort());
       const repoDir = initRepo();
       const gitContext = await getVcsContext(repoDir, 'git');
 
@@ -222,7 +204,7 @@ describe('POST /api/code-nav/hover', () => {
         diffType: 'uncommitted',
         gitContext,
         agentCwd: repoDir,
-        origin: runtime === 'Pi' ? 'pi' : 'claude-code',
+        origin: 'claude-code',
         htmlContent: '<!doctype html><html><body>review</body></html>',
       });
       try {

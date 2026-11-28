@@ -19,7 +19,6 @@ const perimeter = [
   "packages/server/inbox-updates.ts",
   "apps/hook/server/update-command.ts",
   "apps/hook/hooks/mod/plan.ts",
-  "apps/opencode-plugin/cli-bridge.ts",
 ];
 
 test("update and recovery fallbacks never advertise the upstream repository or installers", async () => {

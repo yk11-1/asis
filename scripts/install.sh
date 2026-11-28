@@ -3565,8 +3565,6 @@ fi
 
 KIRO_SKILLS_DIR="$HOME/.kiro/skills"
 VIBE_SKILLS_DIR="$VIBE_HOME/skills"
-OPENCODE_COMMANDS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands"
-GEMINI_COMMANDS_DIR="$HOME/.gemini/commands"
 skills_tmp=$(mktemp -d)
 
 # Derive an Asis-scoped file copy from a template without mutating the repo
@@ -3709,42 +3707,6 @@ install_asis_skill() {
     fi
 }
 
-install_asis_commands() {
-    local source_dir="$1"
-    local target_dir="$2"
-    local ext="$3"
-
-    [ -d "$source_dir" ] || return 0
-    mkdir -p "$target_dir"
-    local _src _base _asis_base _dest _tmp _sha
-    for _src in "$source_dir"/plannotator-*."$ext"; do
-        [ -f "$_src" ] || continue
-        _base=$(basename "$_src")
-        _asis_base="asis-${_base#plannotator-}"
-        _dest="${target_dir}/${_asis_base}"
-        if ! asis_ownership_run can-write "command:${_dest}" "command" "$_dest"; then
-            continue
-        fi
-        _tmp="${skills_tmp}/cmd-${_asis_base}.$$"
-        transform_asis_file "$_src" "$_tmp"
-        chmod 644 "$_tmp"
-        _sha=$(sha256_of "$_tmp")
-        if ! asis_ownership_run begin "install" "command:${_dest}" "command" "created" "$_dest" "$_sha" "644"; then
-            rm -f "$_tmp"
-            continue
-        fi
-        local _dest_stage="${target_dir}/.${_asis_base}.asis-new.$$"
-        if mv -f "$_tmp" "$_dest_stage" && mv -f "$_dest_stage" "$_dest"; then
-            if ! asis_ownership_run commit; then
-                echo "Warning: could not record command ${_dest} in Asis ownership manifest." >&2
-            fi
-        else
-            rm -f "$_tmp" "$_dest_stage"
-            asis_ownership_run discard || true
-        fi
-    done
-}
-
 # --- Qwen Code version (only when Qwen Code is detected) ---
 # Plan review needs extension hooks, which Qwen Code runs from 0.13.0 on.
 # Below that, nothing is installed for Qwen Code: no extension, no skills.
@@ -3835,7 +3797,7 @@ checkout_failed=0
         fi
         cd repo || exit 1
         if [ "$sparse_clone" -eq 1 ]; then
-            if ! git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands apps/qwen-code 2>"$git_err"; then
+            if ! git sparse-checkout set apps/skills 2>"$git_err"; then
                 surface_git_error
                 exit 1
             fi
@@ -3904,75 +3866,7 @@ checkout_failed=0
         echo "Tag ${latest_tag} predates the core/extra skill layout — skipping shared agent skill install"
     fi
 
-    if [ "$skip_opencode" -eq 0 ] && [ -d "apps/opencode-plugin/commands" ] && [ -n "$(ls -A apps/opencode-plugin/commands 2>/dev/null)" ]; then
-        install_asis_commands apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR" md
-        echo "Installed OpenCode commands to ${OPENCODE_COMMANDS_DIR}/"
-    fi
-
-    if [ -d "$HOME/.gemini" ] && [ "$skip_gemini" -eq 0 ] && [ -d "apps/gemini/commands" ] && [ -n "$(ls -A apps/gemini/commands 2>/dev/null)" ]; then
-        install_asis_commands apps/gemini/commands "$GEMINI_COMMANDS_DIR" toml
-        echo "Installed Gemini commands to ${GEMINI_COMMANDS_DIR}/"
-    fi
-
-    if [ "$kiro_available" -eq 1 ] && [ "$skip_kiro" -eq 0 ] && [ -d "apps/kiro-cli/skills" ] && [ -n "$(ls -A apps/kiro-cli/skills 2>/dev/null)" ]; then
-        mkdir -p "$KIRO_SKILLS_DIR"
-        install_asis_skill apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR" asis-review
-        install_asis_skill apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR" asis-annotate
-        install_asis_skill apps/skills/core/plannotator-inbox "$KIRO_SKILLS_DIR" asis-inbox
-        install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis
-        install_asis_skill apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR" asis-setup-goal
-        install_asis_skill apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR" asis-visual-explainer
-        # Asis custom agent — verified through ownership manifest; never touches plannotator.json.
-        _kiro_agent="$HOME/.kiro/agents/asis.json"
-        if [ -f "apps/kiro-cli/agents/plannotator.json" ] && asis_ownership_run can-write "agent:${_kiro_agent}" "agent" "$_kiro_agent"; then
-            mkdir -p "$HOME/.kiro/agents"
-            _ka_tmp="${skills_tmp}/asis-kiro-agent.json.$$"
-            transform_asis_file apps/kiro-cli/agents/plannotator.json "$_ka_tmp"
-            chmod 644 "$_ka_tmp"
-            _ka_sha=$(sha256_of "$_ka_tmp")
-            if asis_ownership_run begin "install" "agent:${_kiro_agent}" "agent" "created" "$_kiro_agent" "$_ka_sha" "644"; then
-                if mv -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$" && mv -f "$HOME/.kiro/agents/.asis.json.new.$$" "$_kiro_agent"; then
-                    if ! asis_ownership_run commit; then
-                        echo "Warning: could not record Kiro agent ${_kiro_agent} in Asis ownership manifest." >&2
-                    fi
-                else
-                    rm -f "$_ka_tmp" "$HOME/.kiro/agents/.asis.json.new.$$"
-                    asis_ownership_run discard || true
-                fi
-            else
-                rm -f "$_ka_tmp"
-            fi
-        fi
-        echo "Installed Kiro skills to ${KIRO_SKILLS_DIR}/ and agent to ~/.kiro/agents/asis.json"
-    fi
-
-    if [ "$qwen_available" -eq 1 ] && [ "$skip_qwen" -eq 0 ] && [ "$qwen_too_old" -eq 0 ] && [ -d "apps/qwen-code/skills" ] && [ -n "$(ls -A apps/qwen-code/skills 2>/dev/null)" ]; then
-        mkdir -p "$QWEN_SKILLS_DIR"
-        install_asis_skill apps/qwen-code/skills/plannotator-review "$QWEN_SKILLS_DIR" asis-review
-        install_asis_skill apps/qwen-code/skills/plannotator-annotate "$QWEN_SKILLS_DIR" asis-annotate
-        install_asis_skill apps/qwen-code/skills/plannotator-last "$QWEN_SKILLS_DIR" asis-last
-        echo "Installed Qwen Code skills to ${QWEN_SKILLS_DIR}/"
-        : > "$skills_tmp/qwen-skills-installed"
-    fi
-
-    if [ "$vibe_available" -eq 1 ] && [ "$skip_vibe" -eq 0 ] && [ -d "apps/vibe/skills" ] && [ -n "$(ls -A apps/vibe/skills 2>/dev/null)" ]; then
-        mkdir -p "$VIBE_SKILLS_DIR"
-        install_asis_skill apps/vibe/skills/plannotator-review "$VIBE_SKILLS_DIR" asis-review
-        install_asis_skill apps/vibe/skills/plannotator-annotate "$VIBE_SKILLS_DIR" asis-annotate
-        install_asis_skill apps/vibe/skills/plannotator-last "$VIBE_SKILLS_DIR" asis-last
-        install_asis_skill apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR" asis-inbox
-        install_asis_skill apps/skills/core/plannotator "$VIBE_SKILLS_DIR" asis
-        echo "Installed Vibe skills to ${VIBE_SKILLS_DIR}/"
-    fi
 ) || checkout_failed=$?
-
-qwen_extension_state="skipped"
-qwen_extension_off=0
-qwen_extension_source=""
-qwen_skills_installed=0
-if [ -f "$skills_tmp/qwen-skills-installed" ]; then
-    qwen_skills_installed=1
-fi
 
 if [ "$checkout_failed" -eq 2 ]; then
     rm -rf "$skills_tmp"
@@ -4313,7 +4207,7 @@ else
     echo ""
     echo '  "plugin": ["@plannotator/opencode@latest"]'
     echo ""
-    echo "Then restart OpenCode (OpenCode 2: run opencode2 reload). The /asis-review, /asis-annotate, and /asis-last commands are ready!"
+    echo "Then restart OpenCode (OpenCode 2: run opencode2 reload). This installer does not add OpenCode command files."
 fi
 pi_detected=0
 if command -v pi >/dev/null 2>&1; then
@@ -4407,15 +4301,12 @@ if [ "$kiro_available" -eq 1 ]; then
     echo ""
     if [ "$skip_kiro" -eq 1 ]; then
         echo "Kiro was detected, but the integration was skipped (${skip_kiro_source})."
-        echo "No files under ~/.kiro were written or removed. Re-run without the"
-        echo "opt-out to add Kiro skills."
+        echo "No files under ~/.kiro were written or removed."
     elif [ "$skip_skills" -eq 1 ]; then
         echo "Kiro was detected, but skills were skipped (${skip_skills_source}), so no"
-        echo "Kiro skills or agent were installed. Re-run without the opt-out to add them."
+        echo "Kiro skills or agent were installed."
     else
-        echo "Kiro skills are installed to ~/.kiro/skills/"
-        echo "The Asis agent is installed to ~/.kiro/agents/asis.json"
-        echo "Launch it: kiro-cli chat --agent asis"
+        echo "The installer does not add Kiro-specific skills or an agent."
     fi
 fi
 if [ "$vibe_available" -eq 1 ]; then
@@ -4427,16 +4318,15 @@ if [ "$vibe_available" -eq 1 ]; then
     if [ "$skip_vibe" -eq 1 ]; then
         echo "Vibe was detected, but the integration was skipped (${skip_vibe_source})."
         echo "No files under ${VIBE_HOME} were written or removed. Re-run without the"
-        echo "opt-out to add the plan-review hook and Vibe skills."
+        echo "opt-out to add the plan-review hook."
     elif [ "$skip_skills" -eq 1 ]; then
         echo "Vibe was detected, and the plan-review hook is installed at ${VIBE_HOME}/hooks.toml."
         echo "Skills were skipped (${skip_skills_source}), so no Vibe skills were installed."
-        echo "Re-run without the opt-out to add them."
     else
         echo "Plan review is configured through the Vibe pre_tool hook on exit_plan_mode"
         echo "in ${VIBE_HOME}/hooks.toml (requires Vibe 2.25 or newer)."
         echo ""
-        echo "Vibe skills are installed to ${VIBE_SKILLS_DIR}/"
+        echo "Vibe can use the shared skills in ~/.agents/skills."
         echo "Note: improve-context (plan-mode enrichment) is not wired for Vibe —"
         echo "only the plan-review gate runs."
     fi
@@ -4449,15 +4339,13 @@ if [ "$qwen_available" -eq 1 ]; then
     echo ""
     if [ "$skip_qwen" -eq 1 ]; then
         echo "Qwen Code was detected, but the integration was skipped (${skip_qwen_source})."
-        echo "No files under ${QWEN_DIR} were written. Re-run without the opt-out to add skills."
+        echo "No files under ${QWEN_DIR} were written."
     elif [ "$skip_skills" -eq 1 ]; then
         echo "Qwen Code was detected, but skills were skipped (${skip_skills_source})."
-        echo "Re-run without the opt-out to add Qwen Code skills."
     elif [ "$qwen_too_old" -eq 1 ]; then
         echo "Qwen Code ${qwen_version} is older than ${QWEN_MIN_VERSION}, so no Qwen Code skills were installed."
-    elif [ "$qwen_skills_installed" -eq 1 ]; then
-        echo "Skills are installed to ${QWEN_SKILLS_DIR}/:"
-        echo "  /asis-review, /asis-annotate, /asis-last"
+    else
+        echo "Qwen Code can use the shared skills in ~/.agents/skills."
     fi
 fi
 echo ""

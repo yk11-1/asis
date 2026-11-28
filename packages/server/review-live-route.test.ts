@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { reviewConversations } from "@plannotator/core/review-threads";
 import { INBOX_BRIDGE_POLL_PATH, parseInboxBridgeCommands } from "@plannotator/shared/inbox/connection";
 import { startReviewServer as startBunReviewServer } from "./review";
-import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 import { startInboxServer, type InboxServer } from "./inbox";
 import { getVcsContext } from "./vcs";
 import { postReviewLiveDecision, reviewLiveDecisionWords, reviewLiveSessionOf } from "@plannotator/shared/review-live";
@@ -59,7 +58,7 @@ function repo() {
   return dir;
 }
 
-for (const [runtime, start] of [["Bun", startBunReviewServer], ["Pi", startPiReviewServer]] as const) {
+for (const [runtime, start] of [["Bun", startBunReviewServer]] as const) {
   describe(`a review reaches its agents through the Inbox (${runtime})`, () => {
     test("send a comment, the agent is woken, state shows it; resolve it", async () => {
       setEnv("PLANNOTATOR_AI", "disabled");

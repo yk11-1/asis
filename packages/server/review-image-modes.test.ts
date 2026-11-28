@@ -9,7 +9,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CommandResult, PRMetadata } from '@plannotator/shared/pr-types';
@@ -17,8 +16,6 @@ import { NO_BROWSER } from '../../tests/helpers/no-browser';
 import { createFakePRRuntime, type FakePRCommand } from '../../tests/helpers/fake-pr-runtime';
 import { startReviewServer as startBunReviewServer } from './review';
 import { setPRCommandRuntimeForTests as setBunPRRuntime } from './pr';
-import { startReviewServer as startPiReviewServer } from '../../apps/pi-extension/server/serverReview';
-import { setPRCommandRuntimeForTests as setPiPRRuntime } from '../../apps/pi-extension/server/pr';
 import { getVcsContext, runVcsDiff } from './vcs';
 
 const SAVED_ENV = ['PLANNOTATOR_AI', 'PLANNOTATOR_DATA_DIR', 'PLANNOTATOR_PORT', 'PLANNOTATOR_REMOTE', 'PLANNOTATOR_BROWSER', 'HOME'] as const;
@@ -29,7 +26,6 @@ const stops: (() => void)[] = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
   setBunPRRuntime(null);
-  setPiPRRuntime(null);
   for (const k of SAVED_ENV) {
     if (original[k] === undefined) delete process.env[k];
     else process.env[k] = original[k];
@@ -47,18 +43,6 @@ function git(cwd: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd, encoding: 'utf-8' });
   if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(' ')} failed`);
   return result.stdout;
-}
-
-async function reservePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
 }
 
 function png(width: number, height: number, seed: number): Uint8Array {
@@ -118,7 +102,6 @@ function contentsFrom(repo: string) {
 describe('image diffs read both sides in each review mode', () => {
   for (const [runtime, start, setRuntime] of [
     ['Bun', startBunReviewServer, setBunPRRuntime],
-    ['Pi', startPiReviewServer, setPiPRRuntime],
   ] as const) {
     async function environment() {
       process.env.PLANNOTATOR_AI = 'disabled';
@@ -126,8 +109,6 @@ describe('image diffs read both sides in each review mode', () => {
       process.env.PLANNOTATOR_BROWSER = NO_BROWSER;
       process.env.PLANNOTATOR_DATA_DIR = tempDir('plannotator-image-modes-data-');
       process.env.HOME = tempDir('plannotator-image-modes-home-');
-      if (runtime === 'Pi') process.env.PLANNOTATOR_PORT = String(await reservePort());
-      else delete process.env.PLANNOTATOR_PORT;
     }
 
     const read = async (url: string, snapshot: string, side: 'old' | 'new') =>
@@ -142,7 +123,7 @@ describe('image diffs read both sides in each review mode', () => {
         gitRef: diff.label,
         diffType: 'staged',
         gitContext: await getVcsContext(repo, 'git'),
-        origin: runtime === 'Pi' ? 'pi' : 'claude-code',
+        origin: 'claude-code',
         htmlContent: '<html></html>',
       });
       stops.push(() => server.stop());

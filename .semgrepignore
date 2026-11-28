@@ -1,5 +1,2 @@
 # Apply Asis's Git exclusions to Semgrep scans.
 :include .gitignore
-
-# Vendored Pi extension sources. Semgrep scans the original Asis sources.
-apps/pi-extension/generated/

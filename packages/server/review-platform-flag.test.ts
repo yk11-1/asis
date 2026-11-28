@@ -20,7 +20,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startReviewServer as startBunReviewServer } from "./review";
-import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 
 const MINIMAL_HTML = "<html><body>Plannotator</body></html>";
 const PATCH = "diff --git a/src/parse.ts b/src/parse.ts\n@@ -1 +1 @@\n-a\n+b\n";
@@ -59,11 +58,6 @@ const runtimes: Array<{ name: string; start: () => Promise<RunningReview> }> = [
     name: "Bun review",
     start: () =>
       startBunReviewServer({ rawPatch: PATCH, gitRef: "HEAD", origin: "claude-code", htmlContent: MINIMAL_HTML }) as unknown as Promise<RunningReview>,
-  },
-  {
-    name: "Pi review",
-    start: () =>
-      startPiReviewServer({ rawPatch: PATCH, gitRef: "HEAD", origin: "pi", htmlContent: MINIMAL_HTML }) as unknown as Promise<RunningReview>,
   },
 ];
 

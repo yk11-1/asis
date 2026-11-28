@@ -468,9 +468,6 @@ describe('review entry assets', () => {
     'apps/inbox/dist/index.html',
     'apps/inbox/dist/surface.html',
     'apps/inbox/dist/shape.html',
-    'apps/opencode-plugin/plannotator.html',
-    'apps/opencode-plugin/review-editor.html',
-    'apps/opencode-plugin/diagram-engine/engine.js',
   ];
   for (const path of builtFiles) {
     test.skipIf(DIAGRAM_ENGINE_MODE !== 'mermaid' || !existsSync(resolve(root, path)))(`${path} carries none of Pele while the engine switch is 'mermaid'`, () => {

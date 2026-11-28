@@ -30,7 +30,6 @@ import { createTestEnvironment } from "../../tests/helpers/environment";
 import { closeServer, occupyConsecutivePorts } from "../../tests/helpers/ports";
 import { rawRequest } from "../../tests/helpers/app-html";
 import { startReviewServer as startBunReviewServer } from "./review";
-import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 
 const environment = createTestEnvironment(
   ["PLANNOTATOR_PORT", "PLANNOTATOR_REMOTE", "PLANNOTATOR_DATA_DIR", "PLANNOTATOR_BROWSER"],
@@ -115,7 +114,6 @@ describe("createDiagramEngineAssets", () => {
 type Start = (options: { rawPatch: string; gitRef: string; htmlContent: string; diagramEngine?: unknown }) => Promise<{ url: string; stop: () => unknown }>;
 const RUNTIMES: Array<[string, Start]> = [
   ["Bun", startBunReviewServer as unknown as Start],
-  ["Pi", startPiReviewServer as unknown as Start],
 ];
 
 for (const [runtime, start] of RUNTIMES) {

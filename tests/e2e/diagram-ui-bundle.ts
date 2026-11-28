@@ -1,9 +1,8 @@
 /**
  * The diagram engine Plannotator's apps use (`packages/ui/utils/diagram-render.ts`
  * with real Mermaid and DOMPurify), bundled for a page with no CSP, so a
- * navigation that got through would happen. Built with the VS Code Guides
- * webview's esbuild options (as vscode-guides-sanitize.spec.ts does), with this
- * entry. Used by diagram-label-scrub.spec.ts and diagram-label-scrub-webkit.spec.ts.
+ * navigation that got through would happen. The bundle runs the same renderer
+ * as Asis and supplies the test page entry below.
  *
  * The page's handle, `window.__d`:
  * - `render(source)`: `renderDiagram`, the drawn svg mounted in `#host`;
@@ -22,8 +21,7 @@
  *
  * `buildDiagramUiBundle({ splitPurify: true })` gives Mermaid its own copy of
  * DOMPurify, as a host bundle that does not dedupe it would.
- * `buildDiagramUiBundle({ realKatex: true })` keeps the real KaTeX (the webview
- * options stub it out) so a `$$...$$` label is typeset as in the apps
+ * `buildDiagramUiBundle({ realKatex: true })` keeps the real KaTeX (stubbed by default) so a `$$...$$` label is typeset as in the apps
  * (diagram-math-labels.spec.ts, with `katexCss()` on the page).
  */
 import type { Page } from '@playwright/test';
@@ -33,7 +31,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-const EXTENSION = resolve(__dirname, '../../apps/vscode-extension');
+const REVIEW = resolve(__dirname, '../../apps/review');
 const UI = resolve(__dirname, '../../packages/ui');
 
 export function buildDiagramUiBundle(options: { splitPurify?: boolean; realKatex?: boolean } = {}): string {
@@ -102,20 +100,34 @@ function describe(el: Element): string[] {
 `);
     const out = join(work, 'bundle.js');
     const build = join(work, 'build.ts');
+    const vite = createRequire(join(REVIEW, 'package.json')).resolve('vite');
+    const esbuild = createRequire(vite).resolve('esbuild');
+    const vizStub = join(work, 'viz.ts');
+    const mathStub = join(work, 'katex.ts');
+    writeFileSync(vizStub, "export async function instance() { throw new Error('Graphviz is unavailable in this test bundle'); }");
+    writeFileSync(mathStub, "export default { renderToString() { throw new Error('KaTeX is unavailable in this test bundle'); } };");
     writeFileSync(build, `
-import { build } from ${JSON.stringify(join(EXTENSION, 'node_modules/esbuild/lib/main.js'))};
-import { configs } from ${JSON.stringify(join(EXTENSION, 'scripts/esbuild.config.ts'))};
-const webview = configs.find((c) => String(c.outdir ?? '').endsWith('dist') && c.format === 'iife');
-if (!webview) throw new Error('no webview build config');
-const { entryPoints: _e, outdir: _o, ...options } = webview;
-// splitPurify: Mermaid's own import of dompurify resolves to a second copy.
+import { build } from ${JSON.stringify(esbuild)};
 const split = ${JSON.stringify(options.splitPurify ? purifyCopy : '')};
-const plugins = [...(options.plugins ?? []), ...(split ? [{ name: 'split-purify', setup(b) { b.onResolve({ filter: /^dompurify$/ }, (a) => (/[\\/\\\\]mermaid[\\/\\\\]dist[\\/\\\\]/.test(a.importer) ? { path: split } : undefined)); } }] : [])];
-// realKatex: Mermaid's math labels get the real KaTeX, not the webview's stub.
-const alias = ${JSON.stringify(!!options.realKatex)} ? Object.fromEntries(Object.entries(options.alias ?? {}).filter(([name]) => name !== 'katex')) : options.alias;
-await build({ ...options, alias, plugins, absWorkingDir: ${JSON.stringify(EXTENSION)}, entryPoints: [${JSON.stringify(entry)}], outfile: ${JSON.stringify(out)}, logLevel: 'silent' });
+const plugins = split ? [{ name: 'split-purify', setup(b) {
+  b.onResolve({ filter: /^dompurify$/ }, (a) => (/[\\/\\\\]mermaid[\\/\\\\]dist[\\/\\\\]/.test(a.importer) ? { path: split } : undefined));
+} }] : [];
+await build({
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  format: 'iife',
+  minify: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
+  alias: ${JSON.stringify({ '@viz-js/viz': vizStub, ...(options.realKatex ? {} : { katex: mathStub }) })},
+  plugins,
+  absWorkingDir: ${JSON.stringify(UI)},
+  entryPoints: [${JSON.stringify(entry)}],
+  outfile: ${JSON.stringify(out)},
+  logLevel: 'silent',
+});
 `);
-    execFileSync('bun', [build], { cwd: EXTENSION, stdio: 'pipe' });
+    execFileSync('bun', [build], { cwd: UI, stdio: 'pipe' });
     return asciiOnly(readFileSync(out, 'utf8'));
   } finally {
     rmSync(work, { recursive: true, force: true });

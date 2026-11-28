@@ -12,7 +12,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createReviewRepoWatch as createBunWatch } from "./review-repo-watch";
-import { createReviewRepoWatch as createPiWatch } from "../../apps/pi-extension/server/review-repo-watch";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -64,36 +63,6 @@ describe("review repo watch (Bun)", () => {
     await watch.stream(dir, options({ mode: "poll", pollMs: 60_000 }));
     expect(watch.stats()).toEqual({ lives: 1, subscribers: 2, heartbeats: 2 });
     controller.abort();
-    expect(watch.stats()).toEqual({ lives: 1, subscribers: 1, heartbeats: 1 });
-    watch.closeAll();
-    expect(watch.stats()).toEqual({ lives: 0, subscribers: 0, heartbeats: 0 });
-  });
-});
-
-describe("review repo watch (Pi)", () => {
-  test("responses closed during the ignore read attach nothing (20 of 20)", async () => {
-    const watch = createPiWatch();
-    const dir = root();
-    const pending: Promise<void>[] = [];
-    for (let i = 0; i < 20; i += 1) {
-      const res = new FakeResponse();
-      pending.push(watch.stream(res as never, dir, options()));
-      res.destroyed = true;
-      res.emit("close");
-    }
-    await Promise.all(pending);
-    expect(watch.stats()).toEqual({ lives: 0, subscribers: 0, heartbeats: 0 });
-    watch.closeAll();
-  });
-
-  test("an attached stream is released on close; closeAll stops every heartbeat", async () => {
-    const watch = createPiWatch();
-    const dir = root();
-    const first = new FakeResponse();
-    await watch.stream(first as never, dir, options({ mode: "poll", pollMs: 60_000 }));
-    await watch.stream(new FakeResponse() as never, dir, options({ mode: "poll", pollMs: 60_000 }));
-    expect(watch.stats()).toEqual({ lives: 1, subscribers: 2, heartbeats: 2 });
-    first.emit("close");
     expect(watch.stats()).toEqual({ lives: 1, subscribers: 1, heartbeats: 1 });
     watch.closeAll();
     expect(watch.stats()).toEqual({ lives: 0, subscribers: 0, heartbeats: 0 });

@@ -53,22 +53,7 @@ import {
 
 const repoRoot = resolve(import.meta.dir, "..");
 
-const ALLOWED: readonly FloorAllowance[] = [
-	{
-		package: "plannotator-webview",
-		field: "engines.vscode",
-		value: "^1.85.0",
-		reason:
-			"vsce requires engines.vscode. ^1.85.0 is the floor the extension has shipped with on the VS Code Marketplace and Open VSX; raising it silently stops updates for Cursor, Windsurf and older VS Code.",
-	},
-	{
-		package: "@plannotator/opencode",
-		field: "engines.bun",
-		value: ">=1.4.4",
-		reason:
-			"OpenCode's Arborist install ignores engines.bun, so it blocks no install today; pinned so a raise is reviewed.",
-	},
-];
+const ALLOWED: readonly FloorAllowance[] = [];
 
 const packages = findPublishablePackages(repoRoot);
 
@@ -81,18 +66,6 @@ describe("published packages carry no field that blocks updates", () => {
 
 	test("every allowance still matches a field exactly", () => {
 		expect(staleAllowances(packages, ALLOWED)).toEqual([]);
-	});
-
-	// The scan is only as good as its package list: if discovery missed a
-	// folder, the per-package tests above would silently not run for it.
-	test("the scan covers every package release.yml packs for npm", () => {
-		const workflow = readFileSync(join(repoRoot, ".github/workflows/release.yml"), "utf8");
-		const packed = [...workflow.matchAll(/working-directory:\s*(\S+)\s*\n\s*run:\s*bun pm pack\b/g)].map(
-			(match) => `${match[1]}/package.json`,
-		);
-		expect(packed.length).toBeGreaterThanOrEqual(2);
-		const scanned = packages.map((pkg) => pkg.path);
-		for (const path of packed) expect(scanned).toContain(path);
 	});
 
 	// The root manifest has a `bin` and the name `plannotator`, which nobody

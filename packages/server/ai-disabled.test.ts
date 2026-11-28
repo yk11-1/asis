@@ -63,20 +63,14 @@ async function verifyDisabledServers(): Promise<void> {
       { startAnnotateServer: startBunAnnotateServer },
       { startPlannotatorServer: startBunPlanServer },
       { startReviewServer: startBunReviewServer },
-      {
-        startAnnotateServer: startPiAnnotateServer,
-        startPlanReviewServer: startPiPlanServer,
-        startReviewServer: startPiReviewServer,
-      },
     ] = await Promise.all([
       import("./annotate"),
       import("./index"),
       import("./review"),
-      import("../../apps/pi-extension/server"),
     ]);
     // The PR-mode server below asks gh for the user, viewed files and PR
     // context at startup: a fake runtime answers, never the real gh.
-    const { setPRCommandRuntimeForTests } = await import("../../apps/pi-extension/server/pr");
+    const { setPRCommandRuntimeForTests } = await import("./pr");
     setPRCommandRuntimeForTests(createFakePRRuntime().runtime);
 
     servers.push(await startBunReviewServer({
@@ -85,13 +79,6 @@ async function verifyDisabledServers(): Promise<void> {
       origin: "claude-code",
       htmlContent: SPA_HTML,
     }));
-    servers.push(await startPiReviewServer({
-      rawPatch: "",
-      gitRef: "HEAD",
-      origin: "pi",
-      htmlContent: SPA_HTML,
-    }));
-
     for (const server of servers) {
       await verifyDisabledReviewServer(server);
     }
@@ -106,17 +93,6 @@ async function verifyDisabledServers(): Promise<void> {
         markdown: "# Test Document",
         filePath: "test.md",
         origin: "claude-code",
-        htmlContent: SPA_HTML,
-      }),
-      await startPiPlanServer({
-        plan: "# Test Plan",
-        origin: "pi",
-        htmlContent: SPA_HTML,
-      }),
-      await startPiAnnotateServer({
-        markdown: "# Test Document",
-        filePath: "test.md",
-        origin: "pi",
         htmlContent: SPA_HTML,
       }),
     ];
@@ -150,24 +126,24 @@ async function verifyDisabledServers(): Promise<void> {
       entries: function* () {},
       cleanup: async () => {},
     };
-    const piPRServer = await startPiReviewServer({
+    const prServer = await startBunReviewServer({
       rawPatch: "",
       gitRef: "HEAD",
-      origin: "pi",
+      origin: "claude-code",
       htmlContent: SPA_HTML,
       prMetadata,
       worktreePool,
     });
-    servers.push(piPRServer);
+    servers.push(prServer);
 
-    const disabledSessionResponse = await fetch(`${piPRServer.url}/api/ai/session`, {
+    const disabledSessionResponse = await fetch(`${prServer.url}/api/ai/session`, {
       method: "POST",
     });
     expect(disabledSessionResponse.status).toBe(503);
     expect(worktreeEnsureCalls).toBe(0);
   } finally {
     for (const server of servers) server.stop();
-    const { setPRCommandRuntimeForTests } = await import("../../apps/pi-extension/server/pr");
+    const { setPRCommandRuntimeForTests } = await import("./pr");
     setPRCommandRuntimeForTests(null);
   }
 }

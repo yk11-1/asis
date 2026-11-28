@@ -3,10 +3,10 @@
  *
  * The failure this catches: the rule lives in packages/shared/data-dir.ts and
  * is copied into the Claude Code mod (a hooks module imports only its own
- * files), the one-file Amp plugin and the three install scripts. If one copy
+ * files), and the three install scripts. If one copy
  * drifts, that host reads or writes a different folder than the binary, for
  * example the mod hands the Inbox a stray ~/.plannotator while the CLI uses
- * $XDG_DATA_HOME/plannotator. The shared resolver, the mod, the Amp plugin,
+ * $XDG_DATA_HOME/plannotator. The shared resolver, the mod,
  * install.sh's block and (where pwsh is installed) install.ps1's block run
  * here against the same folders. install.cmd's block runs on Windows only
  * (windows.yml, scripts/check-data-dir-windows.ps1), so here only its marker
@@ -23,7 +23,6 @@ import { DATA_DIR_MARKERS, getDefaultPlannotatorDataDir } from "../packages/shar
 import { DATA_DIR_MARKERS as MOD_MARKERS, activeSelectorArgv, resolveDataDir } from "../apps/hook/hooks/mod/launch";
 
 const REPO = resolve(import.meta.dir, "..");
-const AMP_PLUGIN = join(REPO, "apps", "amp-plugin", "plannotator.ts");
 const root = mkdtempSync(join(tmpdir(), "plannotator-data-dir-mirrors-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -139,13 +138,6 @@ describe("every copy of the data-dir rule picks the same folder", () => {
       const mod = await resolveDataDir({ home, xdgDataHome }, async (path) => existsSync(path));
       expect(mod).toBe(want);
 
-      const amp = Bun.spawnSync({
-        cmd: [process.execPath, "-e", `const m = await import(${JSON.stringify(AMP_PLUGIN)}); console.log(m.getPlannotatorDataDir());`],
-        env: childEnv(home, xdgDataHome),
-      });
-      expect(amp.stderr.toString()).toBe("");
-      expect(amp.stdout.toString().trim()).toBe(want);
-
       const sh = Bun.spawnSync({
         cmd: ["/bin/sh", "-c", `${installShBlock}\nprintf '%s' "$_config_dir"`],
         env: childEnv(home, xdgDataHome),
@@ -200,7 +192,6 @@ test.skipIf(process.platform === "win32")("Asis selector and override precedence
   const run = (cmd: string[], extras: Record<string, string> = {}) => Bun.spawnSync({
     cmd, cwd: home, env: { ...childEnv(home, xdgDataHome), XDG_STATE_HOME: stateHome, ...extras },
   });
-  const amp = [process.execPath, "-e", "console.log(require(" + JSON.stringify(AMP_PLUGIN) + ").getPlannotatorDataDir())"];
   const shell = ["/bin/sh", "-c", installShBlock + '\n' + 'printf "%s" "$_config_dir"'];
   const mod = (extras = {}) => resolveDataDir({ home, xdgDataHome, xdgStateHome: stateHome, cwd: home, ...extras },
     async (path) => existsSync(path), async (path) => {
@@ -208,17 +199,13 @@ test.skipIf(process.platform === "win32")("Asis selector and override precedence
       if (probe.exitCode !== 0) throw new Error(probe.stderr.toString());
       return probe.stdout.toString() || null;
     });
-  for (const cmd of [amp, shell]) {
-    expect(run(cmd).stdout.toString().trim()).toBe(data);
-    expect(run(cmd, { ASIS_DATA_DIR: "  override  ", PLANNOTATOR_DATA_DIR: "ignored" }).stdout.toString().trim()).toBe(join(home, "override"));
-  }
+  expect(run(shell).stdout.toString().trim()).toBe(data);
+  expect(run(shell, { ASIS_DATA_DIR: "  override  ", PLANNOTATOR_DATA_DIR: "ignored" }).stdout.toString().trim()).toBe(join(home, "override"));
   expect(await mod()).toBe(data);
   expect(await mod({ asisDataDir: "  override  ", dataDir: "ignored" })).toBe(join(home, "override"));
   writeFileSync(selector, "invalid");
-  for (const cmd of [amp, shell]) {
-    const failed = run(cmd);
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr.toString()).toContain("Invalid Asis data selector");
-  }
+  const failed = run(shell);
+  expect(failed.exitCode).not.toBe(0);
+  expect(failed.stderr.toString()).toContain("Invalid Asis data selector");
   await expect(mod()).rejects.toThrow("Invalid Asis data selector");
 });

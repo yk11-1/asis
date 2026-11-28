@@ -6,9 +6,6 @@ import { startAnnotateServer as startBunAnnotate } from "../packages/server/anno
 import { startPlannotatorServer as startBunPlan } from "../packages/server/index";
 import { startInboxServer } from "../packages/server/inbox";
 import { startReviewServer as startBunReview } from "../packages/server/review";
-import { startAnnotateServer as startPiAnnotate } from "../apps/pi-extension/server/serverAnnotate";
-import { startPlanReviewServer as startPiPlan } from "../apps/pi-extension/server/serverPlan";
-import { startReviewServer as startPiReview } from "../apps/pi-extension/server/serverReview";
 import { createAgentEnvironmentFor } from "../packages/server/inbox-agents";
 import { createTestEnvironment } from "./helpers/environment";
 import { NO_BROWSER } from "./helpers/no-browser";
@@ -22,9 +19,6 @@ test("the removed modules, executable references and Inbox reveal stay absent", 
   const listed = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "packages", "apps"], { cwd: repo });
   expect(listed.exitCode).toBe(0);
   const files = new Set(listed.stdout.toString().split("\0").filter(Boolean));
-  for (const file of new Bun.Glob("apps/pi-extension/generated/**/*").scanSync({ cwd: repo })) {
-    files.add(file);
-  }
 
   const references: string[] = [];
   for (const path of files) {
@@ -56,9 +50,6 @@ const starts: Record<string, (fixture: Fixture) => Promise<Server>> = {
   "Bun plan": ({ htmlContent }) => startBunPlan({ plan, htmlContent, origin: "claude-code" }),
   "Bun review": ({ htmlContent, root }) => startBunReview({ rawPatch, gitRef: "HEAD", htmlContent, agentCwd: root }),
   "Bun annotate": ({ htmlContent, docPath }) => startBunAnnotate({ markdown: "# Notes", filePath: docPath, htmlContent }),
-  "Pi plan": ({ htmlContent }) => startPiPlan({ plan, htmlContent, origin: "pi" }),
-  "Pi review": ({ htmlContent, root }) => startPiReview({ rawPatch, gitRef: "HEAD", htmlContent, agentCwd: root }),
-  "Pi annotate": ({ htmlContent, docPath }) => startPiAnnotate({ markdown: "# Notes", filePath: docPath, htmlContent }),
   "Bun Inbox": async ({ root }) => {
     const server = await startInboxServer({
       dataDir: root,

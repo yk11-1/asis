@@ -1799,7 +1799,6 @@ function Copy-SkillIfPresent {
 # Every qwen command runs with a time limit, no input, in an empty temporary
 # folder (so no project's .qwen/settings.json takes part), and its failure
 # never fails the install.
-$qwenSkillsInstalled = $false
 $qwenTooOld = $false
 $qwenVersion = ""
 $qwenMinVersion = "0.13.0"
@@ -1982,7 +1981,7 @@ try {
             # plain-clone fallback (#1238): that git has no sparse-checkout
             # subcommand, and the full checkout needs no narrowing.
             if ($sparseClone) {
-                & { $local:ErrorActionPreference = 'Continue'; git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands apps/qwen-code 2>$null }
+                & { $local:ErrorActionPreference = 'Continue'; git sparse-checkout set apps/skills 2>$null }
             }
 
             # Claude Code and Codex consume different skill bodies. Claude Code
@@ -2018,86 +2017,6 @@ try {
                 Write-Host "Tag $latestTag predates the core/extra skill layout - skipping shared agent skill install"
             }
 
-            # Kiro: hand-maintained skills (origin baked in) + two extras.
-            # A Kiro opt-out (#1178) leaves ~/.kiro entirely untouched.
-            if ($kiroAvailable -and -not $skipKiroResolved -and (Test-Path "apps\kiro-cli\skills")) {
-                $kiroSkillsDir = "$env:USERPROFILE\.kiro\skills"
-                New-Item -ItemType Directory -Force -Path $kiroSkillsDir | Out-Null
-                # Kiro-specific skills (origin baked in) come from apps/kiro-cli/skills.
-                Copy-SkillIfPresent "apps\kiro-cli\skills\plannotator-review" $kiroSkillsDir
-                Copy-SkillIfPresent "apps\kiro-cli\skills\plannotator-annotate" $kiroSkillsDir
-                # /plannotator-inbox needs no origin label: the shell-neutral core copy.
-                Copy-SkillIfPresent "apps\skills\core\plannotator-inbox" $kiroSkillsDir
-                # The plannotator knowledge skill (CLI reference) has no Kiro-specific
-                # form, so Kiro receives the single-sourced core copy like every other scope.
-                Copy-SkillIfPresent "apps\skills\core\plannotator" $kiroSkillsDir
-                # Two extras come from apps/skills/extra (not duplicated into apps/kiro-cli/skills).
-                Copy-SkillIfPresent "apps\skills\extra\plannotator-setup-goal" $kiroSkillsDir
-                Copy-SkillIfPresent "apps\skills\extra\plannotator-visual-explainer" $kiroSkillsDir
-                # Plannotator custom agent - don't clobber a user's existing one.
-                $kiroAgentsDir = "$env:USERPROFILE\.kiro\agents"
-                if (-not (Test-Path "$kiroAgentsDir\plannotator.json") -and (Test-Path "apps\kiro-cli\agents\plannotator.json")) {
-                    New-Item -ItemType Directory -Force -Path $kiroAgentsDir | Out-Null
-                    Copy-Item -Force "apps\kiro-cli\agents\plannotator.json" "$kiroAgentsDir\plannotator.json"
-                }
-                Write-Host "Installed Kiro skills to $kiroSkillsDir\ and agent to $kiroAgentsDir\plannotator.json"
-            }
-
-            # Qwen Code: its own copies of review, annotate and last (they run
-            # the command in the background, past the shell tool's time
-            # limit). Qwen reads $qwenDir\skills before ~/.agents/skills, so
-            # these take the place of the shared copies of the same name. The
-            # extension is copied out of the checkout here and installed after
-            # this block, so its failure never counts as a fetch failure. A
-            # Qwen opt-out, or a Qwen Code too old for plan review, leaves
-            # $qwenDir untouched.
-            if ($qwenAvailable -and -not $skipQwenResolved -and -not $qwenTooOld -and (Test-Path "apps\qwen-code\skills")) {
-                New-Item -ItemType Directory -Force -Path $qwenSkillsDir | Out-Null
-                foreach ($skill in @("plannotator-review", "plannotator-annotate", "plannotator-last")) {
-                    Copy-SkillIfPresent "apps\qwen-code\skills\$skill" $qwenSkillsDir
-                }
-                Write-Host "Installed Qwen Code skills to $qwenSkillsDir\"
-                $script:qwenSkillsInstalled = $true
-            }
-            if ($qwenAvailable -and -not $skipQwenResolved -and -not $qwenTooOld -and (Test-Path "apps\qwen-code\extension\qwen-extension.json")) {
-                try {
-                    Copy-Item -Recurse -Force "apps\qwen-code\extension" (Join-Path $skillsTmp "qwen-extension") -ErrorAction Stop
-                } catch {
-                    Remove-Item -Recurse -Force (Join-Path $skillsTmp "qwen-extension") -ErrorAction SilentlyContinue
-                }
-            }
-
-            # Vibe: no skills are copied to $VIBE_HOME on Windows. The
-            # apps/vibe skills use a POSIX env-prefix that Vibe's PowerShell
-            # fallback cannot run; Vibe reads the shell-neutral core skills
-            # from ~/.agents/skills instead (see the detection note above).
-
-            # OpenCode command stubs -> ~/.config/opencode/commands (always,
-            # unless opted out via -SkipOpencode: #1178). The plugin
-            # intercepts execution; these stubs just register the slash
-            # commands in OpenCode.
-            if ((-not $skipOpencodeResolved) -and (Test-Path "apps\opencode-plugin\commands")) {
-                $opencodeCommandsDir = "$env:USERPROFILE\.config\opencode\commands"
-                $opencodeCmds = Get-ChildItem "apps\opencode-plugin\commands\*.md" -ErrorAction SilentlyContinue
-                if ($opencodeCmds) {
-                    New-Item -ItemType Directory -Force -Path $opencodeCommandsDir | Out-Null
-                    Copy-Item -Force "apps\opencode-plugin\commands\*.md" $opencodeCommandsDir
-                    Write-Host "Installed OpenCode commands to $opencodeCommandsDir\"
-                }
-            }
-
-            # Gemini TOML commands -> ~/.gemini/commands (only when ~/.gemini exists).
-            # These are Gemini's native command format. A Gemini opt-out
-            # (#1178) leaves ~/.gemini entirely untouched.
-            if ((Test-Path "$env:USERPROFILE\.gemini") -and -not $skipGeminiResolved -and (Test-Path "apps\gemini\commands")) {
-                $geminiCommandsDir = "$env:USERPROFILE\.gemini\commands"
-                $geminiCmds = Get-ChildItem "apps\gemini\commands\*.toml" -ErrorAction SilentlyContinue
-                if ($geminiCmds) {
-                    New-Item -ItemType Directory -Force -Path $geminiCommandsDir | Out-Null
-                    Copy-Item -Force "apps\gemini\commands\*.toml" $geminiCommandsDir
-                    Write-Host "Installed Gemini slash commands to $geminiCommandsDir\"
-                }
-            }
         } finally {
             Pop-Location
         }
@@ -2109,176 +2028,6 @@ try {
     $checkoutFailed = $true
 }
 
-# --- Qwen Code extension (only when Qwen Code is detected) ---
-# Same steps and promises as install.sh: the extension (apps/qwen-code/extension,
-# copied out of the skills checkout above) is kept at
-# <data dir>\qwen-code\extension, a path that does not change, because Qwen
-# records it as the extension's source, derives the extension's id from it,
-# and reads it on update. Not installed: `qwen extensions install <that path>
-# --consent`. Installed from that path in another version: `qwen extensions
-# update plannotator`, which keeps the id and the user's on/off choices, so an
-# extension turned off stays off (never uninstalled here). The same version:
-# no extension command runs. Linked (`qwen extensions link`) or installed
-# from another source: left as it is.
-$qwenExtensionState = ""
-$qwenExtensionOff = $false
-$qwenExtensionSource = ""
-
-function Get-QwenManifestVersion {
-    param([string]$Path)
-    try { return [string]((Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json).version) } catch { return "" }
-}
-
-# True when the plannotator extension is turned off anywhere: its default or
-# one project in Qwen's extension store (extension-store\state.json), or a "!"
-# rule in the older extensions\extension-enablement.json. Only used to say
-# so: the update keeps those choices either way.
-function Test-QwenExtensionOff {
-    $off = $false
-    try {
-        $s = Get-Content -LiteralPath (Join-Path (Join-Path $qwenDir "extension-store") "state.json") -Raw -ErrorAction Stop | ConvertFrom-Json
-        foreach ($p in @($s.extensions.PSObject.Properties)) {
-            $v = $p.Value
-            if ($v.name -ne "plannotator") { continue }
-            if ($v.defaultActivation -eq "disabled") { $off = $true }
-            if ($v.workspaceOverrides) {
-                foreach ($o in @($v.workspaceOverrides.PSObject.Properties)) { if ($o.Value -eq "disabled") { $off = $true } }
-            }
-        }
-    } catch { }
-    try {
-        $l = Get-Content -LiteralPath (Join-Path (Join-Path $qwenDir "extensions") "extension-enablement.json") -Raw -ErrorAction Stop | ConvertFrom-Json
-        if ($l.plannotator -and $l.plannotator.overrides) {
-            foreach ($r in @($l.plannotator.overrides)) { if (([string]$r).StartsWith("!")) { $off = $true } }
-        }
-    } catch { }
-    return $off
-}
-
-function Test-SameQwenPath {
-    param([string]$A, [string]$B)
-    if (-not $A -or -not $B) { return $false }
-    try {
-        $x = [System.IO.Path]::GetFullPath($A).TrimEnd('\', '/')
-        $y = [System.IO.Path]::GetFullPath($B).TrimEnd('\', '/')
-    } catch { return $false }
-    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { return $x -ieq $y }
-    return $x -ceq $y
-}
-
-function Install-QwenExtensionIfPresent {
-    param([string]$Source)
-    $local:ErrorActionPreference = 'Continue'
-    if (-not $qwenAvailable) { return }
-    if ($skipQwenResolved) {
-        # HONEST reporting (#1178): skip is do-not-write. Nothing under
-        # $qwenDir is installed, updated or removed on this run.
-        Write-Host ""
-        Write-Host "Qwen Code: detected, skipped ($skipQwenSource)."
-        if (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $qwenDir "extensions") "plannotator") "qwen-extension.json") -PathType Leaf) {
-            Write-Host "The installed Qwen Code extension was left untouched."
-        }
-        return
-    }
-    if ($skipSkillsResolved) { return }
-    if ($qwenTooOld) { $script:qwenExtensionState = "too-old"; return }
-    if (-not (Test-Path -LiteralPath (Join-Path $Source "qwen-extension.json") -PathType Leaf) -or
-        -not (Test-Path -LiteralPath (Join-Path (Join-Path $Source "hooks") "hooks.json") -PathType Leaf)) {
-        # A pinned tag older than the Qwen Code integration.
-        $script:qwenExtensionState = "not-in-tag"
-        return
-    }
-    $dest = Join-Path (Join-Path $qwenDir "extensions") "plannotator"
-    $record = $null
-    try { $record = Get-Content -LiteralPath (Join-Path $dest ".qwen-extension-install.json") -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
-    if ($record -and $record.type -eq "link") {
-        # A developer's `qwen extensions link`: Qwen loads their checkout.
-        $script:qwenExtensionState = "linked"
-        Write-Host "Qwen Code extension: linked from a local folder (qwen extensions link), left as it is."
-        return
-    }
-    $qwen = Get-QwenPath
-    if (-not $qwen) {
-        $script:qwenExtensionState = "no-cli"
-        Write-Host "Qwen Code extension: not installed (the qwen command is not on PATH)."
-        return
-    }
-    $dataDir = if ([System.IO.Path]::IsPathRooted($configDir)) { $configDir } else { Join-Path (Get-Location).Path $configDir }
-    $stable = Join-Path (Join-Path $dataDir "qwen-code") "extension"
-    $newVersion = Get-QwenManifestVersion (Join-Path $Source "qwen-extension.json")
-    $had = Test-Path -LiteralPath (Join-Path $dest "qwen-extension.json") -PathType Leaf
-    if ($had) {
-        $from = if ($record) { [string]$record.source } else { "" }
-        if (-not (Test-SameQwenPath $from $stable)) {
-            # Installed by hand, from a fork or another folder: not ours to change.
-            $script:qwenExtensionState = "foreign"
-            $script:qwenExtensionSource = if ($from) { $from } else { "an unknown source" }
-            Write-Host "Qwen Code extension: installed from $($script:qwenExtensionSource), not by this installer, so it was left as it is."
-            return
-        }
-    }
-    # Keep the new source at the stable path (Plannotator's own folder; Qwen
-    # reads it only to install or update).
-    $staged = "$stable.new"
-    try {
-        if (Test-Path -LiteralPath $staged) { Remove-Item -Recurse -Force -LiteralPath $staged -ErrorAction Stop }
-        New-Item -ItemType Directory -Force -Path (Split-Path $stable) -ErrorAction Stop | Out-Null
-        Copy-Item -Recurse -Force -LiteralPath $Source -Destination $staged -ErrorAction Stop
-        if (Test-Path -LiteralPath $stable) { Remove-Item -Recurse -Force -LiteralPath $stable -ErrorAction Stop }
-        Move-Item -LiteralPath $staged -Destination $stable -ErrorAction Stop
-    } catch {
-        Remove-Item -Recurse -Force -LiteralPath $staged -ErrorAction SilentlyContinue
-        $script:qwenExtensionState = "failed"
-        Write-Host "Qwen Code extension: could not write its source to $stable. The installed one was left as it was."
-        return
-    }
-    if ($had) { $script:qwenExtensionOff = [bool](Test-QwenExtensionOff) }
-    if ($had -and ((Get-QwenManifestVersion (Join-Path $dest "qwen-extension.json")) -eq $newVersion)) {
-        $script:qwenExtensionState = "current"
-        Write-Host "Qwen Code extension: already up to date."
-        return
-    }
-    $tmp = New-QwenWorkDir
-    if (-not $tmp) {
-        $script:qwenExtensionState = "failed"
-        Write-Host "Qwen Code extension: could not install it (no temporary directory)."
-        return
-    }
-    try {
-        $work = Join-Path $tmp "cwd"
-        if ($had) {
-            Write-Host "Updating the Qwen Code extension..."
-            # Qwen's update exits 0 even when it fails: read the installed manifest.
-            $r = Invoke-QwenCommand -QwenPath $qwen -Arguments @("extensions", "update", "plannotator") -Seconds (Get-QwenSeconds) -WorkDir $work
-            if ((Get-QwenManifestVersion (Join-Path $dest "qwen-extension.json")) -eq $newVersion) {
-                $script:qwenExtensionState = "updated"
-                Write-Host "Qwen Code extension: updated (restart Qwen Code to load it)."
-                if ($script:qwenExtensionOff) { Write-Host "It stays turned off where you turned it off in Qwen Code." }
-            } else {
-                $why = if ($r.Why) { $r.Why } elseif ($r.Last) { $r.Last } else { "qwen did not update it" }
-                $script:qwenExtensionState = "failed"
-                Write-Host "Qwen Code extension: could not update it ($why). The installed one was left as it was."
-                Write-Host "To try again by hand: qwen extensions update plannotator"
-            }
-        } else {
-            Write-Host "Installing the Qwen Code extension..."
-            $r = Invoke-QwenCommand -QwenPath $qwen -Arguments @("extensions", "install", $stable, "--consent") -Seconds (Get-QwenSeconds) -WorkDir $work
-            if (-not $r.Why) {
-                $script:qwenExtensionState = "installed"
-                Write-Host "Qwen Code extension: installed (restart Qwen Code to load it)."
-            } else {
-                $script:qwenExtensionState = "failed"
-                Write-Host "Qwen Code extension: could not install it ($($r.Why))."
-                Write-Host "To try again by hand: qwen extensions install `"$stable`""
-            }
-        }
-    } finally {
-        Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
-    }
-}
-if (-not $checkoutFailed) {
-    try { Install-QwenExtensionIfPresent (Join-Path $skillsTmp "qwen-extension") } catch { }
-}
 
 Remove-Item -Recurse -Force $skillsTmp -ErrorAction SilentlyContinue
 
@@ -2468,7 +2217,6 @@ fs.writeFileSync('$($geminiSettings.Replace('\','/'))', JSON.stringify(settings,
     }
 
     # Gemini slash command TOMLs are copied from the sparse checkout
-    # (apps/gemini/commands) in the git-gated skills/commands install above.
 }
 
 Write-Host ""
@@ -2493,7 +2241,7 @@ if ($skipOpencodeResolved) {
     Write-Host ""
     Write-Host '  "plugin": ["@plannotator/opencode@latest"]'
     Write-Host ""
-    Write-Host "Then restart OpenCode (OpenCode 2: run opencode2 reload). The /plannotator-review, /plannotator-annotate, and /plannotator-last commands are ready!"
+    Write-Host "Then restart OpenCode (OpenCode 2: run opencode2 reload)."
 }
 # Agent-specific closing sections print only for agents this run detected,
 # reusing the detection the integration steps above already ran (Pi: `pi` on
@@ -2542,15 +2290,12 @@ if ($kiroAvailable) {
     Write-Host ""
     if ($skipKiroResolved) {
         Write-Host "Kiro was detected, but the integration was skipped ($skipKiroSource)."
-        Write-Host "No files under $env:USERPROFILE\.kiro were written or removed. Re-run"
-        Write-Host "without the opt-out to add Kiro skills."
+        Write-Host "No files under $env:USERPROFILE\.kiro were written or removed."
     } elseif ($skipSkillsResolved) {
         Write-Host "Kiro was detected, but skills were skipped ($skipSkillsSource), so no"
-        Write-Host "Kiro skills or agent were installed. Re-run without the opt-out to add them."
+        Write-Host "Kiro skills or agent were installed."
     } else {
-        Write-Host "Kiro skills are installed to $env:USERPROFILE\.kiro\skills\"
-        Write-Host "The Plannotator agent is installed to $env:USERPROFILE\.kiro\agents\plannotator.json"
-        Write-Host "Launch it: kiro-cli chat --agent plannotator"
+        Write-Host "The installer does not add Kiro-specific skills or an agent."
     }
 }
 # The Vibe section prints only when Vibe was detected; without a Vibe home
@@ -2582,61 +2327,15 @@ if ($qwenAvailable) {
     Write-Host ""
     if ($skipQwenResolved) {
         Write-Host "Qwen Code was detected, but the integration was skipped ($skipQwenSource)."
-        Write-Host "No extension was installed or removed, and no files under $qwenDir were"
-        Write-Host "written. Re-run without the opt-out to add plan review and the skills."
+        Write-Host "No files under $qwenDir were written."
     } elseif ($skipSkillsResolved) {
-        Write-Host "Qwen Code was detected, but skills were skipped ($skipSkillsSource). The"
-        Write-Host "Qwen Code extension and skills come from the same download, so neither was"
-        Write-Host "installed or changed. Re-run without the opt-out to add them."
+        Write-Host "Qwen Code was detected, but skills were skipped ($skipSkillsSource)."
     } elseif ($qwenTooOld) {
         Write-Host "Qwen Code $qwenVersion is older than $qwenMinVersion, the first release that runs"
         Write-Host "extension hooks, so nothing was installed for it. Update Qwen Code to use"
         Write-Host "plan review, then re-run this installer."
     } else {
-        switch ($qwenExtensionState) {
-            { $_ -in @("installed", "updated", "current") } {
-                if ($qwenExtensionOff) {
-                    Write-Host "The plannotator extension is turned off in Qwen Code (in some or all"
-                    Write-Host "projects), and it stays off. Where it is off, plan review is off. To"
-                    Write-Host "turn it on: qwen extensions enable plannotator"
-                } else {
-                    Write-Host "Plan review: when the agent calls exit_plan_mode, the plan opens in your"
-                    Write-Host "browser. After you approve it there, Qwen Code asks you to confirm the plan"
-                    Write-Host "once more in the terminal. Restart Qwen Code to load a new extension."
-                }
-                break
-            }
-            "linked" {
-                Write-Host "The plannotator extension is linked from a local folder (qwen extensions"
-                Write-Host "link), so this installer left it as it is."
-                break
-            }
-            "foreign" {
-                Write-Host "The plannotator extension was installed from $qwenExtensionSource,"
-                Write-Host "not by this installer, so it was left as it is. To let this installer"
-                Write-Host "manage it, run: qwen extensions uninstall plannotator"
-                Write-Host "and re-run this installer."
-                break
-            }
-            "no-cli" {
-                Write-Host "The qwen command was not found, so the plan-review extension was not"
-                Write-Host "installed. Put qwen on PATH and re-run this installer."
-                break
-            }
-            "not-in-tag" {
-                Write-Host "This release has no Qwen Code extension. Install a newer release for plan review."
-                break
-            }
-            default {
-                Write-Host "The plan-review extension could not be installed (see the message above)."
-                Write-Host "Re-run this installer to try again."
-            }
-        }
-        if ($qwenSkillsInstalled) {
-            Write-Host ""
-            Write-Host "Skills are installed to $qwenSkillsDir\:"
-            Write-Host "  /plannotator-review, /plannotator-annotate, /plannotator-last"
-        }
+        Write-Host "Qwen Code can use the shared skills in ~/.agents/skills."
     }
 }
 Write-Host ""

@@ -1143,7 +1143,6 @@ if "!QWEN_DIR:~0,2!"=="~\" set "QWEN_DIR=%USERPROFILE%\!QWEN_DIR:~2!"
 for %%P in ("!QWEN_DIR!") do set "QWEN_DIR=%%~fP"
 set "QWEN_SKILLS_DIR=!QWEN_DIR!\skills"
 set "QWEN_AVAILABLE=0"
-set "QWEN_SKILLS_INSTALLED=0"
 set "QWEN_TOO_OLD=0"
 if exist "!QWEN_DIR!\" (
     where $PATH:qwen >nul 2>&1
@@ -1263,9 +1262,6 @@ REM Install matrix (all copies verbatim, copy-if-present so older-tag pinned
 REM installs never fail when a source dir is absent):
 REM   %%USERPROFILE%%\.claude\skills            <- apps\skills\core\* (all 4)
 REM   %%USERPROFILE%%\.agents\skills            <- apps\skills\core\* (all 4)
-REM   %%USERPROFILE%%\.kiro\skills              <- apps\kiro-cli\skills\* (3) + 2 extras (when kiro detected)
-REM   %%USERPROFILE%%\.config\opencode\commands <- apps\opencode-plugin\commands\*.md (always)
-REM   %%USERPROFILE%%\.gemini\commands          <- apps\gemini\commands\*.toml (when ~/.gemini exists)
 REM Nothing goes to the Codex home (CODEX_DIR\skills) anymore.
 REM ----------------------------------------------------------------------
 
@@ -1445,7 +1441,6 @@ set "CHECKOUT_FAILED=0"
 set "KIRO_SKILLS_DIR=%USERPROFILE%\.kiro\skills"
 set "KIRO_AGENTS_DIR=%USERPROFILE%\.kiro\agents"
 set "OPENCODE_COMMANDS_DIR=%USERPROFILE%\.config\opencode\commands"
-set "GEMINI_COMMANDS_DIR=%USERPROFILE%\.gemini\commands"
 set "SKILLS_TMP=%TEMP%\plannotator-skills-%RANDOM%"
 REM git's stderr is captured OUTSIDE SKILLS_TMP (which is removed before the
 REM failure message prints) so a failed clone can show the real git error
@@ -1493,7 +1488,7 @@ if "!SPARSE_UNSUPPORTED!"=="1" (
 
 if "!CLONE_OK!"=="1" (
     pushd "!SKILLS_TMP!\repo"
-    if "!SPARSE_CLONE!"=="1" git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands apps/qwen-code >nul 2>&1
+    if "!SPARSE_CLONE!"=="1" git sparse-checkout set apps/skills >nul 2>&1
 
     REM Claude Code reads apps\skills\claude\* (injection `!`plannotator ... $ARGUMENTS``
     REM + allowed-tools, so /plannotator-* run with no permission prompt); Codex
@@ -1529,94 +1524,12 @@ if "!CLONE_OK!"=="1" (
         echo Tag !TAG! predates the core/extra skill layout - skipping core skill install
     )
 
-    REM OpenCode command stubs -> always (plugin intercepts execution),
-    REM unless opted out via --skip-opencode (#1178).
-    if "!SKIP_OPENCODE!"=="0" if exist "apps\opencode-plugin\commands" (
-        if not exist "!OPENCODE_COMMANDS_DIR!" mkdir "!OPENCODE_COMMANDS_DIR!"
-        xcopy /y /q "apps\opencode-plugin\commands\*.md" "!OPENCODE_COMMANDS_DIR!\" >nul 2>&1
-        echo Installed OpenCode commands to !OPENCODE_COMMANDS_DIR!\
-    )
-
-    REM Gemini TOML commands -> only when ~/.gemini exists (Gemini's native
-    REM format) and not opted out (#1178).
-    if exist "%USERPROFILE%\.gemini" if "!SKIP_GEMINI!"=="0" if exist "apps\gemini\commands" (
-        if not exist "!GEMINI_COMMANDS_DIR!" mkdir "!GEMINI_COMMANDS_DIR!"
-        xcopy /y /q "apps\gemini\commands\*.toml" "!GEMINI_COMMANDS_DIR!\" >nul 2>&1
-        echo Installed Gemini commands to !GEMINI_COMMANDS_DIR!\
-    )
-
-    REM Kiro -> hand-maintained kiro skills (3) + 2 extras, only when detected
-    REM and not opted out (#1178: a Kiro opt-out leaves ~/.kiro untouched).
-    if "!KIRO_AVAILABLE!"=="1" if "!SKIP_KIRO!"=="0" if exist "apps\kiro-cli\skills" (
-        if not exist "!KIRO_SKILLS_DIR!" mkdir "!KIRO_SKILLS_DIR!"
-        REM Kiro-specific skills with origin baked in come from apps\kiro-cli\skills.
-        for %%S in (plannotator-review plannotator-annotate) do (
-            if exist "apps\kiro-cli\skills\%%S" (
-                if exist "!KIRO_SKILLS_DIR!\%%S" rmdir /s /q "!KIRO_SKILLS_DIR!\%%S" >nul 2>&1
-                xcopy /s /i /y /q "apps\kiro-cli\skills\%%S" "!KIRO_SKILLS_DIR!\%%S\" >nul 2>&1
-            )
-        )
-        REM /plannotator-inbox needs no origin label: the shell-neutral core copy.
-        if exist "apps\skills\core\plannotator-inbox" (
-            if exist "!KIRO_SKILLS_DIR!\plannotator-inbox" rmdir /s /q "!KIRO_SKILLS_DIR!\plannotator-inbox" >nul 2>&1
-            xcopy /s /i /y /q "apps\skills\core\plannotator-inbox" "!KIRO_SKILLS_DIR!\plannotator-inbox\" >nul 2>&1
-        )
-        REM The plannotator knowledge skill (CLI reference) has no Kiro-specific
-        REM form, so Kiro receives the single-sourced core copy like every other scope.
-        if exist "apps\skills\core\plannotator" (
-            if exist "!KIRO_SKILLS_DIR!\plannotator" rmdir /s /q "!KIRO_SKILLS_DIR!\plannotator" >nul 2>&1
-            xcopy /s /i /y /q "apps\skills\core\plannotator" "!KIRO_SKILLS_DIR!\plannotator\" >nul 2>&1
-        )
-        REM The two extras Kiro keeps receiving come from apps\skills\extra.
-        if exist "apps\skills\extra\plannotator-setup-goal" (
-            if exist "!KIRO_SKILLS_DIR!\plannotator-setup-goal" rmdir /s /q "!KIRO_SKILLS_DIR!\plannotator-setup-goal" >nul 2>&1
-            xcopy /s /i /y /q "apps\skills\extra\plannotator-setup-goal" "!KIRO_SKILLS_DIR!\plannotator-setup-goal\" >nul 2>&1
-        )
-        if exist "apps\skills\extra\plannotator-visual-explainer" (
-            if exist "!KIRO_SKILLS_DIR!\plannotator-visual-explainer" rmdir /s /q "!KIRO_SKILLS_DIR!\plannotator-visual-explainer" >nul 2>&1
-            xcopy /s /i /y /q "apps\skills\extra\plannotator-visual-explainer" "!KIRO_SKILLS_DIR!\plannotator-visual-explainer\" >nul 2>&1
-        )
-        REM Plannotator custom agent - don't clobber a user's existing one.
-        if not exist "!KIRO_AGENTS_DIR!\plannotator.json" if exist "apps\kiro-cli\agents\plannotator.json" (
-            if not exist "!KIRO_AGENTS_DIR!" mkdir "!KIRO_AGENTS_DIR!"
-            copy /y "apps\kiro-cli\agents\plannotator.json" "!KIRO_AGENTS_DIR!\plannotator.json" >nul 2>&1
-        )
-        echo Installed Kiro skills to !KIRO_SKILLS_DIR!\ and agent to !KIRO_AGENTS_DIR!\plannotator.json
-    )
-
-    REM Qwen Code: its own copies of review, annotate and last ^(they run the
-    REM command in the background, past the shell tool's time limit^). Qwen
-    REM reads QWEN_DIR\skills before ~/.agents/skills, so these take the place
-    REM of the shared copies. The extension is copied out of the checkout here
-    REM and installed after this block ^(:InstallQwenExtension^). A Qwen opt-out,
-    REM or a Qwen Code too old for plan review, leaves QWEN_DIR untouched.
-    if "!QWEN_AVAILABLE!"=="1" if "!SKIP_QWEN!"=="0" if "!QWEN_TOO_OLD!"=="0" if exist "apps\qwen-code\skills" (
-        if not exist "!QWEN_SKILLS_DIR!" mkdir "!QWEN_SKILLS_DIR!"
-        for %%S in (plannotator-review plannotator-annotate plannotator-last) do (
-            if exist "apps\qwen-code\skills\%%S" (
-                if exist "!QWEN_SKILLS_DIR!\%%S" rmdir /s /q "!QWEN_SKILLS_DIR!\%%S" >nul 2>&1
-                xcopy /s /i /y /q "apps\qwen-code\skills\%%S" "!QWEN_SKILLS_DIR!\%%S\" >nul 2>&1
-            )
-        )
-        echo Installed Qwen Code skills to !QWEN_SKILLS_DIR!\
-        set "QWEN_SKILLS_INSTALLED=1"
-    )
-    if "!QWEN_AVAILABLE!"=="1" if "!SKIP_QWEN!"=="0" if "!QWEN_TOO_OLD!"=="0" if exist "apps\qwen-code\extension\qwen-extension.json" (
-        xcopy /s /i /y /q "apps\qwen-code\extension" "!SKILLS_TMP!\qwen-extension\" >nul 2>&1
-    )
-
-    REM Vibe - no skills are copied to !VIBE_HOME! on Windows. The apps\vibe
-    REM skills use a POSIX env-prefix that Vibe's PowerShell fallback cannot
-    REM run; Vibe reads the shell-neutral core skills from ~/.agents/skills.
-
     popd
 ) else (
     set "CHECKOUT_FAILED=1"
 )
 
 :skills_checkout_done
-REM The Qwen Code extension, outside any parenthesized block. See :InstallQwenExtension.
-if "!CHECKOUT_FAILED!"=="0" if "!QWEN_AVAILABLE!"=="1" call :InstallQwenExtension
 rmdir /s /q "!SKILLS_TMP!" >nul 2>&1
 
 if "!CHECKOUT_FAILED!"=="1" (
@@ -1819,15 +1732,12 @@ if "!KIRO_AVAILABLE!"=="1" (
     echo.
     if "!SKIP_KIRO!"=="1" (
         echo Kiro was detected, but the integration was skipped ^(!SKIP_KIRO_SOURCE!^).
-        echo No files under %USERPROFILE%\.kiro were written or removed. Re-run
-        echo without the opt-out to add Kiro skills.
+        echo No files under %USERPROFILE%\.kiro were written or removed.
     ) else if "!SKIP_SKILLS!"=="1" (
         echo Kiro was detected, but skills were skipped ^(!SKIP_SKILLS_SOURCE!^), so no
-        echo Kiro skills or agent were installed. Re-run without the opt-out to add them.
+        echo Kiro skills or agent were installed.
     ) else (
-        echo Kiro skills are installed to %USERPROFILE%\.kiro\skills\
-        echo The Plannotator agent is installed to %USERPROFILE%\.kiro\agents\plannotator.json
-        echo Launch it: kiro-cli chat --agent plannotator
+        echo The installer does not add Kiro-specific skills or an agent.
     )
 )
 
@@ -1861,47 +1771,15 @@ if "!QWEN_AVAILABLE!"=="1" (
     echo.
     if "!SKIP_QWEN!"=="1" (
         echo Qwen Code was detected, but the integration was skipped ^(!SKIP_QWEN_SOURCE!^).
-        echo No extension was installed or removed, and no files under !QWEN_DIR! were
-        echo written. Re-run without the opt-out to add plan review and the skills.
+        echo No files under !QWEN_DIR! were written.
     ) else if "!SKIP_SKILLS!"=="1" (
-        echo Qwen Code was detected, but skills were skipped ^(!SKIP_SKILLS_SOURCE!^). The
-        echo Qwen Code extension and skills come from the same download, so neither was
-        echo installed or changed. Re-run without the opt-out to add them.
+        echo Qwen Code was detected, but skills were skipped ^(!SKIP_SKILLS_SOURCE!^).
     ) else if "!QWEN_TOO_OLD!"=="1" (
         echo Qwen Code is older than 0.13.0, the first release that runs extension
         echo hooks, so nothing was installed for it. Update Qwen Code to use plan
         echo review, then re-run this installer.
     ) else (
-        if "!QWEN_EXTENSION_STATE!"=="ok" (
-            echo Plan review: when the agent calls exit_plan_mode, the plan opens in your
-            echo browser. After you approve it there, Qwen Code asks you to confirm the plan
-            echo once more in the terminal. Restart Qwen Code to load a new extension.
-        ) else if "!QWEN_EXTENSION_STATE!"=="ok-off" (
-            echo The plannotator extension is turned off in Qwen Code ^(in some or all
-            echo projects^), and it stays off. Where it is off, plan review is off. To
-            echo turn it on: qwen extensions enable plannotator
-        ) else if "!QWEN_EXTENSION_STATE!"=="linked" (
-            echo The plannotator extension is linked from a local folder ^(qwen extensions
-            echo link^), so this installer left it as it is.
-        ) else if "!QWEN_EXTENSION_STATE!"=="foreign" (
-            echo The plannotator extension was installed from another source ^(see above^),
-            echo not by this installer, so it was left as it is. To let this installer
-            echo manage it, run: qwen extensions uninstall plannotator
-            echo and re-run this installer.
-        ) else if "!QWEN_EXTENSION_STATE!"=="no-cli" (
-            echo The qwen command was not found, so the plan-review extension was not
-            echo installed. Put qwen on PATH and re-run this installer.
-        ) else if "!QWEN_EXTENSION_STATE!"=="not-in-tag" (
-            echo This release has no Qwen Code extension. Install a newer release for plan review.
-        ) else (
-            echo The plan-review extension could not be installed ^(see the message above^).
-            echo Re-run this installer to try again.
-        )
-        if "!QWEN_SKILLS_INSTALLED!"=="1" (
-            echo.
-            echo Skills are installed to !QWEN_SKILLS_DIR!\:
-            echo   /plannotator-review, /plannotator-annotate, /plannotator-last
-        )
+        echo Qwen Code can use the shared skills in ~/.agents/skills.
     )
 )
 
@@ -2280,52 +2158,8 @@ if not "!QWEN_AVAILABLE!"=="1" goto :eof
 if "!SKIP_QWEN!"=="1" goto :eof
 if "!SKIP_SKILLS!"=="1" goto :eof
 call :QwenPsDefs
-set "PLN_QX_MODE=version"
-set "PLN_QX_HOME=!QWEN_DIR!"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ((Get-ChildItem env: | Where-Object Name -like 'PLN_QX_P*' | Sort-Object Name | ForEach-Object Value) -join [char]10); exit $rc"
 if "!ERRORLEVEL!"=="36" set "QWEN_TOO_OLD=1"
-call :QwenPsClear
-goto :eof
-
-REM :InstallQwenExtension - install or update the plannotator Qwen Code
-REM extension with Qwen's own commands. Its source is kept at
-REM _CONFIG_DIR\qwen-code\extension, a path that does not change: Qwen
-REM records it as the source, derives the extension's id from it and reads
-REM it on update. Not installed: `qwen extensions install that path
-REM --consent`. Installed from that path in another version: `qwen extensions
-REM update plannotator`, which keeps the id and the user's on/off choices
-REM ^(never uninstalled here^). The same version: no extension command runs.
-REM Linked ^(`qwen extensions link`^) or installed from another source: left
-REM as it is.
-:InstallQwenExtension
-if "!SKIP_QWEN!"=="1" (
-    echo.
-    echo Qwen Code: detected, skipped ^(!SKIP_QWEN_SOURCE!^).
-    if exist "!QWEN_DIR!\extensions\plannotator\qwen-extension.json" echo The installed Qwen Code extension was left untouched.
-    goto :eof
-)
-if "!SKIP_SKILLS!"=="1" goto :eof
-if "!QWEN_TOO_OLD!"=="1" (
-    set "QWEN_EXTENSION_STATE=too-old"
-    goto :eof
-)
-call :QwenPsDefs
-set "PLN_QX_MODE=extension"
-set "PLN_QX_HOME=!QWEN_DIR!"
-set "PLN_QX_SRC=!SKILLS_TMP!\qwen-extension"
-set "PLN_QX_DATA=!_CONFIG_DIR!"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ((Get-ChildItem env: | Where-Object Name -like 'PLN_QX_P*' | Sort-Object Name | ForEach-Object Value) -join [char]10); exit $rc"
-set "PLN_QX_RC=!ERRORLEVEL!"
-set "QWEN_EXTENSION_STATE=failed"
-if "!PLN_QX_RC!"=="30" set "QWEN_EXTENSION_STATE=no-cli"
-if "!PLN_QX_RC!"=="31" set "QWEN_EXTENSION_STATE=ok"
-if "!PLN_QX_RC!"=="32" set "QWEN_EXTENSION_STATE=ok"
-if "!PLN_QX_RC!"=="33" set "QWEN_EXTENSION_STATE=ok"
-if "!PLN_QX_RC!"=="35" set "QWEN_EXTENSION_STATE=not-in-tag"
-if "!PLN_QX_RC!"=="37" set "QWEN_EXTENSION_STATE=linked"
-if "!PLN_QX_RC!"=="38" set "QWEN_EXTENSION_STATE=foreign"
-if "!PLN_QX_RC!"=="41" set "QWEN_EXTENSION_STATE=ok-off"
-if "!PLN_QX_RC!"=="43" set "QWEN_EXTENSION_STATE=ok-off"
 call :QwenPsClear
 goto :eof
 
@@ -2361,70 +2195,18 @@ set "PLN_QX_P023=    if ($l -and $l.Length -gt 200) { $l = $l.Substring(0, 200) 
 set "PLN_QX_P024=    $why = ''; if ($p.ExitCode -ne 0) { $why = 'qwen exited ' + $p.ExitCode; if ($l) { $why = $why + ': ' + $l } }"
 set "PLN_QX_P025=    return @{ Why = $why; Out = $texts[0]; Last = $l }"
 set "PLN_QX_P026=}"
-set "PLN_QX_P027=function Ver($path) { try { return [string]((Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json).version) } catch { return '' } }"
-set "PLN_QX_P028=function SamePath($a, $b) {"
-set "PLN_QX_P029=    if (-not $a -or -not $b) { return $false }"
-set "PLN_QX_P030=    try { $x = [System.IO.Path]::GetFullPath($a).TrimEnd('\', '/'); $y = [System.IO.Path]::GetFullPath($b).TrimEnd('\', '/') } catch { return $false }"
-set "PLN_QX_P031=    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { return $x -ieq $y }; return $x -ceq $y"
-set "PLN_QX_P032=}"
-set "PLN_QX_P033=function Off($qd) {"
-set "PLN_QX_P034=    $off = $false"
-set "PLN_QX_P035=    try { $s = Get-Content -LiteralPath (Join-Path (Join-Path $qd 'extension-store') 'state.json') -Raw -ErrorAction Stop | ConvertFrom-Json; foreach ($p in @($s.extensions.PSObject.Properties)) { $v = $p.Value; if ($v.name -ne 'plannotator') { continue }; if ($v.defaultActivation -eq 'disabled') { $off = $true }; if ($v.workspaceOverrides) { foreach ($o in @($v.workspaceOverrides.PSObject.Properties)) { if ($o.Value -eq 'disabled') { $off = $true } } } } } catch { }"
-set "PLN_QX_P036=    try { $l = Get-Content -LiteralPath (Join-Path (Join-Path $qd 'extensions') 'extension-enablement.json') -Raw -ErrorAction Stop | ConvertFrom-Json; if ($l.plannotator -and $l.plannotator.overrides) { foreach ($r in @($l.plannotator.overrides)) { if (([string]$r).StartsWith([string][char]33)) { $off = $true } } } } catch { }"
-set "PLN_QX_P037=    return $off"
-set "PLN_QX_P038=}"
-set "PLN_QX_P039=function Main {"
-set "PLN_QX_P040=    $qd = $env:PLN_QX_HOME"
-set "PLN_QX_P041=    $qwen = QwenPath"
-set "PLN_QX_P042=    if ($env:PLN_QX_MODE -eq 'version') {"
-set "PLN_QX_P043=        if (-not $qwen) { return 0 }"
-set "PLN_QX_P044=        $tmp = NewTmp; if (-not $tmp) { return 0 }"
-set "PLN_QX_P045=        try {"
-set "PLN_QX_P046=            $r = Run $qwen @('--version') (Join-Path $tmp 'cwd')"
-set "PLN_QX_P047=            $m = [regex]::Match([string]$r.Out, '[0-9]+\.[0-9]+\.[0-9]+')"
-set "PLN_QX_P048=            if ($m.Success -and ([version]$m.Value -lt [version]'0.13.0')) { Write-Host ''; Write-Host ('Qwen Code ' + $m.Value + ' is older than 0.13.0, so nothing was installed for it. Update Qwen Code to use plan review.'); return 36 }"
-set "PLN_QX_P049=        } catch { } finally { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }"
-set "PLN_QX_P050=        return 0"
-set "PLN_QX_P051=    }"
-set "PLN_QX_P052=    $src = $env:PLN_QX_SRC"
-set "PLN_QX_P053=    if (-not (Test-Path -LiteralPath (Join-Path $src 'qwen-extension.json') -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path (Join-Path $src 'hooks') 'hooks.json') -PathType Leaf)) { return 35 }"
-set "PLN_QX_P054=    $dest = Join-Path (Join-Path $qd 'extensions') 'plannotator'"
-set "PLN_QX_P055=    $rec = $null; try { $rec = Get-Content -LiteralPath (Join-Path $dest '.qwen-extension-install.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }"
-set "PLN_QX_P056=    if ($rec -and $rec.type -eq 'link') { Write-Host 'Qwen Code extension: linked from a local folder (qwen extensions link), left as it is.'; return 37 }"
-set "PLN_QX_P057=    if (-not $qwen) { Write-Host 'Qwen Code extension: not installed (the qwen command is not on PATH).'; return 30 }"
-set "PLN_QX_P058=    $data = $env:PLN_QX_DATA; if (-not [System.IO.Path]::IsPathRooted($data)) { $data = Join-Path (Get-Location).Path $data }"
-set "PLN_QX_P059=    $stable = Join-Path (Join-Path $data 'qwen-code') 'extension'"
-set "PLN_QX_P060=    $nv = Ver (Join-Path $src 'qwen-extension.json')"
-set "PLN_QX_P061=    $had = Test-Path -LiteralPath (Join-Path $dest 'qwen-extension.json') -PathType Leaf"
-set "PLN_QX_P062=    if ($had) { $from = ''; if ($rec) { $from = [string]$rec.source }; if (-not (SamePath $from $stable)) { if (-not $from) { $from = 'an unknown source' }; Write-Host ('Qwen Code extension: installed from ' + $from + ', not by this installer, so it was left as it is.'); return 38 } }"
-set "PLN_QX_P063=    $staged = $stable + '.new'"
-set "PLN_QX_P064=    try {"
-set "PLN_QX_P065=        if (Test-Path -LiteralPath $staged) { Remove-Item -Recurse -Force -LiteralPath $staged -ErrorAction Stop }"
-set "PLN_QX_P066=        New-Item -ItemType Directory -Force -Path (Split-Path $stable) -ErrorAction Stop | Out-Null"
-set "PLN_QX_P067=        Copy-Item -Recurse -Force -LiteralPath $src -Destination $staged -ErrorAction Stop"
-set "PLN_QX_P068=        if (Test-Path -LiteralPath $stable) { Remove-Item -Recurse -Force -LiteralPath $stable -ErrorAction Stop }"
-set "PLN_QX_P069=        Move-Item -LiteralPath $staged -Destination $stable -ErrorAction Stop"
-set "PLN_QX_P070=    } catch { Remove-Item -Recurse -Force -LiteralPath $staged -ErrorAction SilentlyContinue; Write-Host ('Qwen Code extension: could not write its source to ' + $stable + '. The installed one was left as it was.'); return 34 }"
-set "PLN_QX_P071=    $off = $false; if ($had) { $off = [bool](Off $qd) }"
-set "PLN_QX_P072=    if ($had -and ((Ver (Join-Path $dest 'qwen-extension.json')) -eq $nv)) { Write-Host 'Qwen Code extension: already up to date.'; if ($off) { return 41 }; return 31 }"
-set "PLN_QX_P073=    $tmp = NewTmp; if (-not $tmp) { Write-Host 'Qwen Code extension: could not install it (no temporary directory).'; return 34 }"
-set "PLN_QX_P074=    try {"
-set "PLN_QX_P075=        $work = Join-Path $tmp 'cwd'"
-set "PLN_QX_P076=        if ($had) {"
-set "PLN_QX_P077=            Write-Host 'Updating the Qwen Code extension...'"
-set "PLN_QX_P078=            $r = Run $qwen @('extensions', 'update', 'plannotator') $work"
-set "PLN_QX_P079=            if ((Ver (Join-Path $dest 'qwen-extension.json')) -eq $nv) { Write-Host 'Qwen Code extension: updated (restart Qwen Code to load it).'; if ($off) { Write-Host 'It stays turned off where you turned it off in Qwen Code.'; return 43 }; return 33 }"
-set "PLN_QX_P080=            $w = $r.Why; if (-not $w) { $w = $r.Last }; if (-not $w) { $w = 'qwen did not update it' }"
-set "PLN_QX_P081=            Write-Host ('Qwen Code extension: could not update it (' + $w + '). The installed one was left as it was.'); Write-Host 'To try again by hand: qwen extensions update plannotator'; return 34"
-set "PLN_QX_P082=        }"
-set "PLN_QX_P083=        Write-Host 'Installing the Qwen Code extension...'"
-set "PLN_QX_P084=        $r = Run $qwen @('extensions', 'install', $stable, '--consent') $work"
-set "PLN_QX_P085=        if (-not $r.Why) { Write-Host 'Qwen Code extension: installed (restart Qwen Code to load it).'; return 32 }"
-set "PLN_QX_P086=        Write-Host ('Qwen Code extension: could not install it (' + $r.Why + ').'); Write-Host ('To try again by hand: qwen extensions install ' + $q + $stable + $q); return 34"
-set "PLN_QX_P087=    } finally { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }"
-set "PLN_QX_P088=}"
-set "PLN_QX_P089=$rc = $(if ($env:PLN_QX_MODE -eq 'version') { 0 } else { 34 })"
-set "PLN_QX_P090=try { $rc = Main | Select-Object -Last 1 } catch { }"
+set "PLN_QX_P027=function Main {"
+set "PLN_QX_P028=$qwen = QwenPath"
+set "PLN_QX_P029=    if (-not $qwen) { return 0 }"
+set "PLN_QX_P030=    $tmp = NewTmp; if (-not $tmp) { return 0 }"
+set "PLN_QX_P031=    try {"
+set "PLN_QX_P032=        $r = Run $qwen @('--version') (Join-Path $tmp 'cwd')"
+set "PLN_QX_P033=        $m = [regex]::Match([string]$r.Out, '[0-9]+\.[0-9]+\.[0-9]+')"
+set "PLN_QX_P034=        if ($m.Success -and ([version]$m.Value -lt [version]'0.13.0')) { Write-Host ''; Write-Host ('Qwen Code ' + $m.Value + ' is older than 0.13.0, so nothing was installed for it. Update Qwen Code to use plan review.'); return 36 }"
+set "PLN_QX_P035=    } catch { } finally { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }"
+set "PLN_QX_P036=    return 0"
+set "PLN_QX_P037=}"
+set "PLN_QX_P038=$rc = 0; try { $rc = Main | Select-Object -Last 1 } catch { }"
 goto :eof
 REM END Qwen Code subroutines
 :AddInstallFlag

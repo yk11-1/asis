@@ -5,9 +5,7 @@ import { join } from "node:path";
 import { createHtmlAssetRegistry, framedDocumentNotFound, inlineHtmlLocalAssets } from "./html-assets";
 import { HTML_ASSET_SUBRESOURCE_CSP } from "@plannotator/shared/html-assets";
 import { startAnnotateServer } from "./annotate";
-import { startAnnotateServer as startPiAnnotateServer } from "../../apps/pi-extension/server/serverAnnotate";
 import { startPlannotatorServer } from "./index";
-import { startPlanReviewServer as startPiPlanReviewServer } from "../../apps/pi-extension/server/serverPlan";
 
 describe("annotate raw HTML assets", () => {
   test("rewrites raw HTML support assets and serves them from the source directory", async () => {
@@ -498,7 +496,7 @@ describe("annotate catch-all: framed requests", () => {
   });
 });
 
-for (const [runtime, startServer] of [["Bun", startAnnotateServer], ["Pi", startPiAnnotateServer]] as const) {
+for (const [runtime, startServer] of [["Bun", startAnnotateServer]] as const) {
   test(`${runtime} serves local Markdown videos only from beside or below the document`, async () => {
     const parent = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-markdown-video-")));
     const docDir = join(parent, "proof");
@@ -593,9 +591,7 @@ for (const [runtime, startServer] of [["Bun", startAnnotateServer], ["Pi", start
     const linked = join(docDir, "notes.md");
     writeFileSync(linked, '<video controls src="clip.webm"></video>');
     writeFileSync(join(docDir, "clip.webm"), "PLAN_VIDEO");
-    const server = runtime === "Bun"
-      ? await startPlannotatorServer({ plan: "# Plan\n\nSee notes.md", origin: "claude-code", htmlContent: "<html></html>" })
-      : await startPiPlanReviewServer({ plan: "# Plan\n\nSee notes.md", origin: "pi", htmlContent: "<html></html>" });
+    const server = await startPlannotatorServer({ plan: "# Plan\n\nSee notes.md", origin: "claude-code", htmlContent: "<html></html>" });
     const media = `${server.url}/api/annotate-media?path=clip.webm&base=${encodeURIComponent(docDir)}`;
     try {
       expect((await fetch(media)).status).toBe(403);

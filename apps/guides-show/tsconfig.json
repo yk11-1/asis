@@ -1,5 +1,5 @@
 {
-  // The Worker, the share handler and the build scripts: strict, no DOM.
+  // Viewer build scripts: strict, no DOM.
   // `bunx tsc --noEmit -p apps/guides-show` (package script `typecheck`).
   // The React viewer half has its own config, tsconfig.viewer.json.
   "compilerOptions": {
@@ -13,8 +13,8 @@
     "moduleDetection": "force",
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": ["@cloudflare/workers-types", "node", "bun-types"]
+    "types": ["node", "bun-types"]
   },
-  "include": ["worker/**/*.ts", "share/**/*.ts", "build/**/*.ts", "vite.viewer.config.ts", "vite.offline.config.ts"],
+  "include": ["build/**/*.ts", "vite.viewer.config.ts", "vite.offline.config.ts"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]
 }

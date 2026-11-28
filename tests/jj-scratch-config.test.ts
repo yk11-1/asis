@@ -17,7 +17,6 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { runtime as bunJjRuntime } from "../packages/server/jj";
-import { jjRuntime as piJjRuntime } from "../apps/pi-extension/server/vcs";
 import { useScratchJjConfig } from "./helpers/jj-scratch-config";
 import { stripComments } from "./helpers/real-inbox-scan";
 
@@ -44,7 +43,7 @@ describe("the scratch jj config folder", () => {
 
       const reposRoot = join(jjConfig.dir, "jj", "repos") + sep;
       expect(own.stdout.trim().startsWith(reposRoot)).toBe(true);
-      for (const runtime of [bunJjRuntime, piJjRuntime]) {
+      for (const runtime of [bunJjRuntime]) {
         const result = await runtime.runJj(["config", "path", "--repo"], { cwd: repo });
         expect(result.exitCode).toBe(0);
         expect(result.stdout.trim()).toBe(own.stdout.trim());

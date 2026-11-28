@@ -83,7 +83,7 @@ describe("install.sh", () => {
   test("installs derived Asis skills to claude + agents without mutating repo templates", () => {
     expect(script).toContain("git clone --depth 1 --filter=blob:none --sparse");
     expect(script).toContain(
-      "git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands",
+      "git sparse-checkout set apps/skills",
     );
     expect(script).toContain("CLAUDE_SKILLS_DIR");
     expect(script).toContain("AGENTS_SKILLS_DIR");
@@ -140,45 +140,14 @@ describe("install.sh", () => {
     expect(script).toContain("network or git error");
   });
 
-  test("installs transformed OpenCode and Gemini commands from checkout or local fixture, not heredocs", () => {
-    expect(script).toContain("install_asis_commands");
-    expect(script).toContain('install_asis_commands apps/opencode-plugin/commands "$OPENCODE_COMMANDS_DIR" md');
-    expect(script).toContain('install_asis_commands apps/gemini/commands "$GEMINI_COMMANDS_DIR" toml');
-    expect(script).toContain('if [ -d "$HOME/.gemini" ] && [ "$skip_gemini" -eq 0 ]');
-    expect(script).not.toContain("COMMAND_EOF");
-    expect(script).not.toContain("GEMINI_CMD_EOF");
-  });
-
-  test("auto-installs Kiro Asis skills and agent when ~/.kiro is detected (no flag)", () => {
-    expect(script).toContain("kiro_available=0");
-    expect(script).toContain('[ -d "$HOME/.kiro" ]');
-    expect(script).toContain("KIRO_SKILLS_DIR");
-    expect(script).toContain("$HOME/.kiro/skills");
-    expect(script).toContain('if [ "$kiro_available" -eq 1 ]');
-    expect(script).toContain('install_asis_skill apps/kiro-cli/skills/plannotator-review "$KIRO_SKILLS_DIR" asis-review');
-    expect(script).toContain('install_asis_skill apps/kiro-cli/skills/plannotator-annotate "$KIRO_SKILLS_DIR" asis-annotate');
-    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis');
-    expect(script).toContain('install_asis_skill apps/skills/extra/plannotator-setup-goal "$KIRO_SKILLS_DIR" asis-setup-goal');
-    expect(script).toContain('install_asis_skill apps/skills/extra/plannotator-visual-explainer "$KIRO_SKILLS_DIR" asis-visual-explainer');
-    expect(script).toContain("git sparse-checkout set apps/skills apps/kiro-cli apps/vibe");
-    expect(script).toContain('_kiro_agent="$HOME/.kiro/agents/asis.json"');
-    expect(script).not.toContain("--kiro");
-    expect(script).not.toContain("INSTALL_KIRO");
-  });
-
-  test("auto-installs Vibe Asis skills + managed hook when ~/.vibe is detected (no flag)", () => {
+  test("installs the Vibe managed hook when ~/.vibe is detected (no flag)", () => {
     expect(script).toContain("vibe_available=0");
     expect(script).toContain('[ -d "$VIBE_HOME" ]');
     expect(script).toContain('VIBE_HOME="${VIBE_HOME:-$HOME/.vibe}"');
     expect(script).toContain("VIBE_SKILLS_DIR");
     expect(script).toContain('$VIBE_HOME/skills');
     expect(script).toContain('if [ "$vibe_available" -eq 1 ]');
-    for (const skill of ["review", "annotate", "last"]) {
-      expect(script).toContain(`install_asis_skill apps/vibe/skills/plannotator-${skill} "$VIBE_SKILLS_DIR" asis-${skill}`);
-    }
-    expect(script).toContain('install_asis_skill apps/skills/core/plannotator "$VIBE_SKILLS_DIR" asis');
-    expect(script).toContain('install_asis_skill apps/skills/core/plannotator-inbox "$VIBE_SKILLS_DIR" asis-inbox');
-    expect(script).toContain("git sparse-checkout set apps/skills apps/kiro-cli apps/vibe");
+    expect(script).toContain("git sparse-checkout set apps/skills");
     expect(script).toContain('VIBE_MANAGED_START="# >>> asis-managed-vibe-hooks (managed; do not edit) >>>"');
     expect(script).toContain('VIBE_MANAGED_END="# <<< asis-managed-vibe-hooks <<<"');
     expect(script).toContain('command = "${ASIS_BIN}"');
@@ -438,7 +407,7 @@ describe("install.ps1", () => {
   test("installs core skills via git sparse-checkout to claude + agents", () => {
     expect(script).toContain("git clone --depth 1 --filter=blob:none --sparse");
     expect(script).toContain(
-      "git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands",
+      "git sparse-checkout set apps/skills",
     );
     expect(script).toContain("claudeSkillsDir");
     expect(script).toContain("agentsSkillsDir");
@@ -463,13 +432,6 @@ describe("install.ps1", () => {
     expect(script).toContain("Error: git is required to install Plannotator's skills and slash commands.");
     expect(script).toContain("Install git, then run this installer again.");
     expect(script).toContain("checkoutFailed");
-  });
-
-  test("installs OpenCode and Gemini commands from the checkout", () => {
-    expect(script).toContain('Copy-Item -Force "apps\\opencode-plugin\\commands\\*.md" $opencodeCommandsDir');
-    expect(script).toContain('Copy-Item -Force "apps\\gemini\\commands\\*.toml" $geminiCommandsDir');
-    // No Gemini command heredocs remain.
-    expect(script).not.toContain("GEMINI_CMD_EOF");
   });
 
   test("aggressively cleans up deprecated commands and stale skills on upgrade", () => {
@@ -609,9 +571,6 @@ describe("install.ps1", () => {
     // (A skills opt-out suspends the same sweep, hence the -or arm.)
     expect(script).toContain("if ($skipCodexResolved -or $skipSkillsResolved) { continue }");
     expect(script).toContain('if ($skipKiroResolved -and ($scope -eq "$env:USERPROFILE\\.kiro\\skills")) { continue }');
-    // Gated install sites for the mirrored opt-outs.
-    expect(script).toContain("-not $skipKiroResolved");
-    expect(script).toContain("-not $skipGeminiResolved");
   });
 
   test("-SkipSkills: switch, env var, config key, precedence (#1201)", () => {
@@ -709,7 +668,7 @@ describe("install.cmd", () => {
   test("installs core skills via git sparse-checkout to claude + agents", () => {
     expect(script).toContain("git clone --depth 1 --filter=blob:none --sparse");
     expect(script).toContain(
-      "git sparse-checkout set apps/skills apps/kiro-cli apps/vibe apps/opencode-plugin/commands apps/gemini/commands",
+      "git sparse-checkout set apps/skills",
     );
     expect(script).toContain("CLAUDE_SKILLS_DIR");
     expect(script).toContain("AGENTS_SKILLS_DIR");
@@ -728,11 +687,6 @@ describe("install.cmd", () => {
     expect(script).toContain("Error: git is required to install Plannotator's skills and slash commands.");
     expect(script).toContain("Install git, then run this installer again.");
     expect(script).toContain("CHECKOUT_FAILED");
-  });
-
-  test("installs OpenCode and Gemini commands from the checkout", () => {
-    expect(script).toContain('xcopy /y /q "apps\\opencode-plugin\\commands\\*.md" "!OPENCODE_COMMANDS_DIR!\\"');
-    expect(script).toContain('xcopy /y /q "apps\\gemini\\commands\\*.toml" "!GEMINI_COMMANDS_DIR!\\"');
   });
 
   test("aggressively cleans up deprecated commands and stale skills on upgrade", () => {
@@ -987,7 +941,6 @@ describe("install.cmd", () => {
     );
     expect(script).toContain('if /i "%%~D"=="!KIRO_SKILLS_DIR!" if "!SKIP_KIRO!"=="1" set "SCOPE_OK=0"');
     // Gated install sites for the mirrored opt-outs.
-    expect(script).toContain('if "!KIRO_AVAILABLE!"=="1" if "!SKIP_KIRO!"=="0" if exist "apps\\kiro-cli\\skills"');
     expect(script).toContain('if exist "%USERPROFILE%\\.gemini" if "!SKIP_GEMINI!"=="0"');
   });
 
@@ -1080,7 +1033,6 @@ describe("Core Plannotator skills", () => {
     const skillRoots = [
       join(scriptsDir, "..", "apps", "skills", "core"),
       join(scriptsDir, "..", "apps", "skills", "extra"),
-      join(scriptsDir, "..", "apps", "kiro-cli", "skills"),
     ];
     let checked = 0;
     let invocableSeen = 0;
@@ -1098,8 +1050,8 @@ describe("Core Plannotator skills", () => {
         checked++;
       }
     }
-    // 3 core + 3 extra + 2 kiro — bump when adding skills, never below.
-    expect(checked).toBeGreaterThanOrEqual(8);
+    // Four core skills and three extras are user-invoked.
+    expect(checked).toBeGreaterThanOrEqual(7);
     expect(invocableSeen).toBe(1);
   });
 
@@ -1127,17 +1079,6 @@ describe("install shared behavior", () => {
       expect(script, name).toContain(
         "To uninstall later: plannotator uninstall",
       );
-    }
-  });
-
-  test("every installer copies the knowledge skill into the Kiro scope", () => {
-    const kiroKnowledgeSkillCopy: ReadonlyArray<readonly [string, string]> = [
-      ["install.sh", 'install_asis_skill apps/skills/core/plannotator "$KIRO_SKILLS_DIR" asis'],
-      ["install.ps1", 'Copy-SkillIfPresent "apps\\skills\\core\\plannotator" $kiroSkillsDir'],
-      ["install.cmd", 'xcopy /s /i /y /q "apps\\skills\\core\\plannotator" "!KIRO_SKILLS_DIR!\\plannotator\\"'],
-    ];
-    for (const [name, expected] of kiroKnowledgeSkillCopy) {
-      expect(readScript(name), name).toContain(expected);
     }
   });
 
@@ -1615,10 +1556,7 @@ describe("install shared behavior", () => {
   });
 
   test("no installer generates slash command files via heredoc/echo", () => {
-    // Commands are now copied verbatim from the sparse checkout
-    // (apps/opencode-plugin/commands, apps/gemini/commands) instead of being
-    // emitted by heredocs/echoes. This retires the old `^^!` cmd-escaping
-    // regression entirely — the fragile echo lines no longer exist.
+    // Guard against the old cmd.exe escaping regression.
     const cmdScript = readScript("install.cmd");
     // install.cmd no longer echoes plannotator command bodies.
     expect(cmdScript).not.toContain("echo ^^!`plannotator");
@@ -2037,8 +1975,6 @@ if [ "$1" = "clone" ]; then
   # The knowledge skill exists only under core (no Claude injection variant).
   mkdir -p "$dest/apps/skills/core/plannotator"
   printf 'name: plannotator\\n' > "$dest/apps/skills/core/plannotator/SKILL.md"
-  mkdir -p "$dest/apps/opencode-plugin/commands"
-  printf 'stub\\n' > "$dest/apps/opencode-plugin/commands/plannotator-review.md"
   exit 0
 fi
 if [ "$1" = "sparse-checkout" ]; then
@@ -2048,10 +1984,8 @@ fi
 exit 0
 `;
 
-// git shim whose clone copies this checkout's real apps/skills and
-// apps/qwen-code (so the installer copies the files that ship), and whose
+// git shim whose clone copies this checkout's real apps/skills and whose
 // sparse-checkout succeeds and records its paths in $HOME/git-sparse.log.
-// GIT_SHIM_NO_QWEN=1 leaves apps/qwen-code out, like a tag from before it.
 const GIT_REPO_COPY_SHIM = `#!/bin/bash
 if [ "$1" = "clone" ]; then
   dest=""
@@ -2059,7 +1993,6 @@ if [ "$1" = "clone" ]; then
   dest="\${dest//\\\\//}"
   mkdir -p "$dest/apps"
   cp -R "${join(scriptsDir, "..", "apps", "skills")}" "$dest/apps/skills"
-  [ -n "$GIT_SHIM_NO_QWEN" ] || cp -R "${join(scriptsDir, "..", "apps", "qwen-code")}" "$dest/apps/qwen-code"
   exit 0
 fi
 if [ "$1" = "sparse-checkout" ]; then
@@ -2931,7 +2864,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
         out.indexOf(h),
       );
       expect([...order].sort((a, b) => a - b)).toEqual(order);
-      expect(out).toContain("Launch it: kiro-cli chat --agent asis");
+      expect(out).toContain("The installer does not add Kiro-specific skills or an agent.");
       expect(out).toContain("Plan review is configured through the Codex Stop hook.");
       expect(out).toContain("  omp plugin install @plannotator/pi-extension");
     });
@@ -3383,7 +3316,7 @@ describe.skipIf(!pwshBin || process.platform === "win32")(
       expect(out).toContain("  pi install npm:@plannotator/pi-extension\n");
       expect(out).toContain("  pi update npm:@plannotator/pi-extension\n");
       expect(out).toContain("  KIRO CLI USERS");
-      expect(out).toContain("Launch it: kiro-cli chat --agent plannotator");
+      expect(out).toContain("The installer does not add Kiro-specific skills or an agent.");
     }, PWSH_SCANNER_TIMEOUT_MS);
 
     test("omp detected: the OMP section names the plugin install command", () => {
@@ -4804,275 +4737,6 @@ describe("install.cmd's Pi step", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Qwen Code: the skills go to $QWEN_HOME/skills (default ~/.qwen/skills) and
-// the plannotator extension is installed and updated with Qwen's own
-// `qwen extensions` commands, from <data dir>/qwen-code/extension. A fake
-// `qwen` on PATH (scripts/fixtures/fake-qwen.ts, started by a shell shim, or
-// by a qwen.cmd on Windows like npm's) acts like Qwen's commands on
-// $QWEN_HOME, extension store included, and logs every call. The git shim
-// hands install.sh this checkout's real apps/skills and apps/qwen-code, so
-// the files that ship are the ones installed.
-// ---------------------------------------------------------------------------
-const FAKE_QWEN_SCRIPT = join(scriptsDir, "fixtures", "fake-qwen.ts");
-
-function writeFakeQwen(dir: string): void {
-  if (process.platform === "win32") {
-    writeFileSync(join(dir, "qwen.cmd"), `@echo off\r\n"${process.execPath}" "${FAKE_QWEN_SCRIPT}" %*\r\n`);
-  } else {
-    writeFileSync(join(dir, "qwen"), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_QWEN_SCRIPT}" "$@"\n`, { mode: 0o755 });
-  }
-}
-
-function removeFakeQwen(dir: string): void {
-  rmSync(join(dir, process.platform === "win32" ? "qwen.cmd" : "qwen"), { force: true });
-}
-
-const QWEN_SKILLS = ["plannotator-review", "plannotator-annotate", "plannotator-last"];
-const QWEN_ARGS = ["--version", "v99.9.9", "--non-interactive", "--no-extras"];
-
-// Helpers on a Qwen folder the fake qwen manages.
-function qwenFiles(qwenDir: string) {
-  const extension = join(qwenDir, "extensions", "plannotator");
-  const statePath = join(qwenDir, "extension-store", "state.json");
-  type Policy = { name: string; defaultActivation: string; workspaceOverrides: Record<string, string> };
-  const state = (): { extensions: Record<string, Policy> } => JSON.parse(readFileSync(statePath, "utf8"));
-  return {
-    extension,
-    record: () => JSON.parse(readFileSync(join(extension, ".qwen-extension-install.json"), "utf8")) as { source: string; type: string },
-    installedVersion: () => JSON.parse(readFileSync(join(extension, "qwen-extension.json"), "utf8")).version as string,
-    policies: () => Object.entries(state().extensions).filter(([, p]) => p.name === "plannotator"),
-    // An older version installed by the installer: what an update must replace.
-    makeOlder: () => {
-      const manifest = join(extension, "qwen-extension.json");
-      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), version: "0.0.1" }));
-      writeFileSync(join(extension, "hooks", "hooks.json"), '{"hooks":{}}\n');
-    },
-    turnOff: (how: "default" | "project") => {
-      const s = state();
-      for (const policy of Object.values(s.extensions)) {
-        if (policy.name !== "plannotator") continue;
-        if (how === "default") policy.defaultActivation = "disabled";
-        else policy.workspaceOverrides["/work/some project"] = "disabled";
-      }
-      writeFileSync(statePath, JSON.stringify(s, null, 2));
-    },
-    seedLink: () => {
-      mkdirSync(extension, { recursive: true });
-      writeFileSync(join(extension, ".qwen-extension-install.json"), JSON.stringify({ source: "/dev/plannotator/apps/qwen-code/extension", type: "link" }));
-    },
-    seedForeign: () => {
-      mkdirSync(join(extension, "hooks"), { recursive: true });
-      writeFileSync(join(extension, "qwen-extension.json"), '{"name":"plannotator","version":"0.0.1"}\n');
-      writeFileSync(join(extension, "hooks", "hooks.json"), '{"hooks":{}}\n');
-      writeFileSync(join(extension, ".qwen-extension-install.json"), JSON.stringify({ source: "/elsewhere/plannotator", type: "local" }));
-    },
-  };
-}
-
-const qwenSource = (file: string) => readFileSync(join(scriptsDir, "..", "apps", "qwen-code", "extension", file), "utf8");
-
-describe.skipIf(process.platform === "win32")("Qwen Code integration (install.sh, fake qwen)", () => {
-  const roots: string[] = [];
-  afterAll(() => {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
-  });
-
-  function qwenSandbox(opts: { qwenDir?: boolean; marker?: string | null; qwenCli?: boolean; config?: string } = {}) {
-    const sandbox = setupInstallSandbox({ gh: "pass-all", git: "repo-copy" });
-    roots.push(join(sandbox.home, ".."));
-    const data = join(sandbox.home, "plannotator data");
-    if (opts.config) {
-      mkdirSync(data, { recursive: true });
-      writeFileSync(join(data, "config.json"), opts.config);
-    }
-    const qwenDir = join(sandbox.home, ".qwen");
-    if (opts.qwenDir ?? true) {
-      mkdirSync(qwenDir, { recursive: true });
-      const marker = opts.marker === undefined ? "settings.json" : opts.marker;
-      if (marker) writeFileSync(join(qwenDir, marker), "{}\n");
-    }
-    if (opts.qwenCli ?? true) writeFakeQwen(sandbox.stub);
-    const log = join(sandbox.home, "qwen-calls.log");
-    const stateDir = join(sandbox.home, ".local", "state", "asis");
-    const run = (args: string[] = [], env: Record<string, string> = {}) =>
-      runInstallSh(sandbox, [...QWEN_ARGS, ...args], { FAKE_QWEN_LOG: log, FAKE_QWEN_HOME: sandbox.home, PLANNOTATOR_DATA_DIR: data, ASIS_STATE_DIR: stateDir, ...env });
-    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
-    const calls = () => lines().map((line) => line.slice(line.indexOf("|") + 1));
-    const extensionCalls = () => calls().filter((call) => call.startsWith("extensions "));
-    return {
-      home: sandbox.home,
-      stub: sandbox.stub,
-      data,
-      stateDir,
-      qwenDir,
-      run,
-      calls,
-      extensionCalls,
-      ...qwenFiles(qwenDir),
-    };
-  }
-
-  test("installs asis-* Qwen skills while preserving upstream Plannotator Qwen extension", () => {
-    const q = qwenSandbox();
-    q.seedForeign();
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(q.extensionCalls()).toEqual([]);
-    for (const skill of ["asis-review", "asis-annotate", "asis-last"]) {
-      expect(existsSync(join(q.qwenDir, "skills", skill, "SKILL.md"))).toBe(true);
-      expect(readFileSync(join(q.qwenDir, "skills", skill, "SKILL.md"), "utf8")).toContain(skill);
-    }
-    expect(readFileSync(join(q.extension, "hooks", "hooks.json"), "utf8")).toBe('{"hooks":{}}\n');
-    expect(r.out).toContain("  QWEN CODE USERS");
-    expect(r.out).toContain(`Skills are installed to ${q.qwenDir}/skills/:`);
-    expect(r.out).toContain("/asis-review, /asis-annotate, /asis-last");
-  });
-
-  for (const version of ["0.12.9", "0.6.0"]) {
-    test(`Qwen Code ${version} (before extension hooks): nothing installed, and it says to update`, () => {
-      const q = qwenSandbox();
-      const r = q.run([], { FAKE_QWEN_VERSION: version });
-      expect(r.code).toBe(0);
-      expect(q.calls()).toEqual(["--version"]);
-      expect(r.out).toContain(`Qwen Code ${version} is older than 0.13.0`);
-      expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-    });
-  }
-
-  for (const [label, args, env, config, sourceName] of [
-    ["--skip-qwen", ["--skip-qwen"], {}, undefined, "--skip-qwen"],
-    ["PLANNOTATOR_SKIP_QWEN_INSTALL", [], { PLANNOTATOR_SKIP_QWEN_INSTALL: "1" }, undefined, "PLANNOTATOR_SKIP_QWEN_INSTALL"],
-    ["skipInstall.qwen", [], {}, '{ "skipInstall": { "qwen": true } }\n', "config skipInstall.qwen"],
-  ] as const) {
-    test(`${label}: no qwen command, nothing written under ~/.qwen, an installed extension left alone`, () => {
-      const q = qwenSandbox({ config });
-      q.seedForeign();
-      const r = q.run([...args], env);
-      expect(r.code).toBe(0);
-      expect(r.out).toContain(`Qwen Code: detected, skipped (${sourceName}).`);
-      expect(q.calls()).toEqual([]);
-      expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-    });
-  }
-
-  test("--skip-qwen is remembered for auto-update", () => {
-    const q = qwenSandbox();
-    expect(q.run(["--skip-qwen"]).code).toBe(0);
-    const flags = JSON.parse(readFileSync(join(q.stateDir, "install-flags.json"), "utf8"));
-    expect(flags.flags).toContain("skip-qwen");
-  });
-
-  test("QWEN_HOME with a leading ~ is the Qwen folder itself", () => {
-    const q = qwenSandbox({ qwenDir: false });
-    mkdirSync(join(q.home, "qwen-home"), { recursive: true });
-    const r = q.run([], { QWEN_HOME: "~/qwen-home" });
-    expect(r.code).toBe(0);
-    expect(existsSync(join(q.home, "qwen-home", "skills", "asis-review", "SKILL.md"))).toBe(true);
-    expect(existsSync(q.qwenDir)).toBe(false);
-  });
-
-  test("--model-invocable unlocks the Qwen copy of a chosen skill too", () => {
-    const q = qwenSandbox();
-    const r = q.run(["--model-invocable", "asis-review"]);
-    expect(r.code).toBe(0);
-    expect(readFileSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"), "utf8")).not.toContain(
-      "disable-model-invocation: true",
-    );
-    expect(readFileSync(join(q.qwenDir, "skills", "asis-last", "SKILL.md"), "utf8")).toContain(
-      "disable-model-invocation: true",
-    );
-  });
-
-  test("no Qwen folder: nothing Qwen-related runs or prints, even with qwen on PATH", () => {
-    const q = qwenSandbox({ qwenDir: false });
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(q.calls()).toEqual([]);
-    expect(existsSync(q.qwenDir)).toBe(false);
-    expect(r.out).not.toContain("Qwen Code");
-    expect(r.out).not.toContain("QWEN CODE USERS");
-  });
-
-  test("a ~/.qwen the skills CLI made (skills/ only, no qwen command) is not Qwen Code: nothing written or printed", () => {
-    const q = qwenSandbox({ marker: null, qwenCli: false });
-    mkdirSync(join(q.home, ".agents", "skills", "other-skill"), { recursive: true });
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    symlinkSync(join(q.home, ".agents", "skills", "other-skill"), join(q.qwenDir, "skills", "other-skill"));
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(readdirSync(join(q.qwenDir, "skills"))).toEqual(["other-skill"]);
-    expect(readdirSync(q.qwenDir)).toEqual(["skills"]);
-    expect(r.out).not.toContain("Qwen Code");
-    expect(r.out).not.toContain("QWEN CODE USERS");
-  });
-
-  test("a ~/.qwen with only skills/ counts once the qwen command is on PATH", () => {
-    const q = qwenSandbox({ marker: null });
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    const r = q.run();
-    expect(r.code).toBe(0);
-    expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
-    expect(r.out).toContain("  QWEN CODE USERS");
-  });
-
-  for (const marker of ["settings.json", "installation_id", "projects", "extensions"]) {
-    test(`Qwen Code's ${marker} counts as Qwen Code without the qwen command: skills installed`, () => {
-      const q = qwenSandbox({ marker: null, qwenCli: false });
-      if (marker.includes(".") || marker === "installation_id") writeFileSync(join(q.qwenDir, marker), "x\n");
-      else mkdirSync(join(q.qwenDir, marker), { recursive: true });
-      const r = q.run();
-      expect(r.code).toBe(0);
-      expect(existsSync(join(q.qwenDir, "skills", "asis-last", "SKILL.md"))).toBe(true);
-      expect(existsSync(join(q.extension, "qwen-extension.json"))).toBe(false);
-    });
-  }
-
-  for (const version of ["0.13.0", "0.26.2-nightly.20261020", "not a version"]) {
-    test(`Qwen Code reporting "${version}" installs Asis skills`, () => {
-      const q = qwenSandbox();
-      const r = q.run([], { FAKE_QWEN_VERSION: version });
-      expect(r.code).toBe(0);
-      expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
-    });
-  }
-
-  test("--skip-skills: no qwen --version check and no Qwen skills", () => {
-    const q = qwenSandbox();
-    const r = q.run(["--skip-skills"]);
-    expect(r.code).toBe(0);
-    expect(q.calls()).toEqual([]);
-    expect(existsSync(join(q.qwenDir, "skills"))).toBe(false);
-    expect(r.out).toContain("Skills were skipped");
-  });
-
-  test("an unrecorded symlinked ~/.qwen/skills/asis-review is preserved along with what it points to", () => {
-    const q = qwenSandbox();
-    const shared = join(q.home, "elsewhere", "plannotator-review");
-    mkdirSync(shared, { recursive: true });
-    writeFileSync(join(shared, "SKILL.md"), "shared copy\n");
-    mkdirSync(join(q.qwenDir, "skills"), { recursive: true });
-    symlinkSync(shared, join(q.qwenDir, "skills", "asis-review"));
-    expect(q.run().code).toBe(0);
-    expect(lstatSync(join(q.qwenDir, "skills", "asis-review")).isSymbolicLink()).toBe(true);
-    expect(readFileSync(join(shared, "SKILL.md"), "utf8")).toBe("shared copy\n");
-  });
-
-  test("a hanging qwen --version stops at the time limit without blocking skill installation", () => {
-    const q = qwenSandbox();
-    const started = Date.now();
-    const r = q.run([], { FAKE_QWEN_HANG: "1", PLANNOTATOR_QWEN_EXTENSION_TIMEOUT: "1" });
-    expect(r.code).toBe(0);
-    expect(Date.now() - started).toBeLessThan(20_000);
-    expect(existsSync(join(q.qwenDir, "skills", "asis-review", "SKILL.md"))).toBe(true);
-  }, 30_000);
-});
-
-// The Windows installers' Qwen Code steps, driven with the same fake qwen:
-// install.ps1's regions (its functions and state), and install.cmd's
-// PowerShell program, both under PowerShell (pwsh on Linux and macOS; pwsh
-// and Windows PowerShell 5.1 on Windows). On Windows install.cmd's
-// subroutines also run under cmd.exe itself, and the fake is a qwen.cmd, as
-// npm installs it. Every folder name has a space in it.
 function extractRegion(text: string, start: string, end: string, what: string): string {
   const from = text.indexOf(start);
   const to = text.indexOf(end, from);
@@ -5081,371 +4745,11 @@ function extractRegion(text: string, start: string, end: string, what: string): 
 }
 
 const ps1Text = () => readScript("install.ps1").replace(/\r\n/g, "\n");
-const cmdText = () => readScript("install.cmd").replace(/\r\n/g, "\n");
 
-function extractPs1QwenRegions(): string {
-  const ps = ps1Text();
-  return [
-    extractRegion(ps, "# --- Qwen Code commands (only when Qwen Code is detected) ---", "# Captured tail of git's stderr", "the Qwen Code commands in install.ps1"),
-    extractRegion(ps, "# --- Qwen Code extension (only when Qwen Code is detected) ---", "\nif (-not $checkoutFailed) {\n    try { Install-QwenExtensionIfPresent", "the Qwen Code extension in install.ps1"),
-  ].join("\n");
-}
-
-function extractCmdQwenBlock(): string {
-  return extractRegion(cmdText(), "REM BEGIN Qwen Code subroutines", "REM END Qwen Code subroutines", "the Qwen Code subroutines in install.cmd");
-}
-
-// install.cmd's PowerShell program, put together as install.cmd does.
-function cmdQwenProgramLines(): string[] {
-  const lines = extractCmdQwenBlock().split("\n");
-  return lines.filter((line) => line.startsWith('set "PLN_QX_P')).map((line) => {
-    const m = /^set "PLN_QX_P(\d{3})=(.*)"$/.exec(line);
-    if (!m) throw new Error(`unexpected line: ${line}`);
-    return m[2];
-  });
-}
-
-describe("install.cmd's Qwen Code steps", () => {
-  test("its PowerShell lines carry nothing cmd.exe would reinterpret, and are numbered in order", () => {
-    const lines = extractCmdQwenBlock().split("\n").filter((line) => line.startsWith('set "PLN_QX_P'));
-    expect(lines.length).toBeGreaterThan(10);
-    lines.forEach((line, i) => expect(line.startsWith(`set "PLN_QX_P${String(i + 1).padStart(3, "0")}=`)).toBe(true));
-    for (const line of cmdQwenProgramLines()) expect(line).not.toMatch(/["%!^]/);
-  });
-
-  test("its commands stay well under cmd.exe's 8191-character line limit", () => {
-    for (const line of extractCmdQwenBlock().split("\n")) expect(line.length).toBeLessThan(2000);
-  });
-
-  test("runs as subroutines called outside any parenthesized block", () => {
-    const cmd = cmdText();
-    expect(cmd).toContain('\nif "!CHECKOUT_FAILED!"=="0" if "!QWEN_AVAILABLE!"=="1" call :InstallQwenExtension\n');
-    expect(cmd).toContain("\ncall :QwenVersionCheck\nset \"CHECKOUT_FAILED=0\"\n");
-  });
-});
-
-// Qwen state, as each runner reports it.
-type QwenRunResult = { out: string; state: string; off: boolean; tooOld: boolean };
-type QwenRunner = { name: string; run: (s: QwenPsSandbox, env?: Record<string, string>, skipSource?: string) => QwenRunResult };
-type QwenPsSandbox = ReturnType<typeof setupQwenPs>;
-
-const PS_SHELLS = (process.platform === "win32" ? ["pwsh", "powershell"] : ["pwsh"]).map((name) => Bun.which(name)).filter(
-  (path): path is string => !!path,
-);
-
-function setupQwenPs(roots: string[]) {
-  const root = mkdtempSync(join(tmpdir(), "plannotator-ps-qwen-test-"));
-  roots.push(root);
-  const stub = join(root, "stub bin");
-  const qwenDir = join(root, "qwen home");
-  const skillsTmp = join(root, "skills tmp");
-  const src = join(skillsTmp, "qwen-extension");
-  const data = join(root, "plannotator data");
-  for (const dir of [stub, qwenDir, join(root, "tmp")]) mkdirSync(dir, { recursive: true });
-  writeFakeQwen(stub);
-  cpSync(join(scriptsDir, "..", "apps", "qwen-code", "extension"), src, { recursive: true });
-  const log = join(root, "qwen-calls.log");
-  const calls = () =>
-    existsSync(log)
-      ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => line.slice(line.indexOf("|") + 1).trim())
-      : [];
-  return {
-    root,
-    stub,
-    qwenDir,
-    skillsTmp,
-    src,
-    data,
-    stable: join(data, "qwen-code", "extension"),
-    log,
-    calls,
-    extensionCalls: () => calls().filter((call) => call.startsWith("extensions ")),
-    ...qwenFiles(qwenDir),
-  };
-}
-
-function qwenPsEnv(s: QwenPsSandbox, env: Record<string, string>): Record<string, string> {
-  const base: Record<string, string> =
-    process.platform === "win32"
-      ? {
-          // Only the system folders, so no real qwen on this machine's PATH is found.
-          PATH: [
-            s.stub,
-            ...PS_SHELLS.map((shell) => join(shell, "..")),
-            join(process.env.SystemRoot ?? "C:\\Windows", "System32"),
-            process.env.SystemRoot ?? "C:\\Windows",
-            join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0"),
-          ].join(";"),
-          SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
-          ComSpec: process.env.ComSpec ?? "C:\\Windows\\System32\\cmd.exe",
-          PATHEXT: process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD",
-          USERPROFILE: s.root,
-          TEMP: join(s.root, "tmp"),
-          TMP: join(s.root, "tmp"),
-        }
-      : { PATH: `${s.stub}:/usr/bin:/bin`, HOME: s.root, TMPDIR: join(s.root, "tmp") };
-  return { ...base, QWEN_HOME: s.qwenDir, FAKE_QWEN_HOME: s.root, FAKE_QWEN_LOG: s.log, ...env };
-}
-
-function spawnPs(shell: string, s: QwenPsSandbox, body: string, env: Record<string, string>) {
-  const driver = join(s.root, `driver-${Math.random().toString(36).slice(2)}.ps1`);
-  writeFileSync(driver, body);
-  const r = Bun.spawnSync([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", driver], {
-    env: qwenPsEnv(s, env),
-    cwd: s.root,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-}
-
-const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
-
-function ps1Runner(shell: string): QwenRunner {
-  return {
-    name: `install.ps1 (${shell.split(/[\\/]/).pop()})`,
-    run: (s, env = {}, skipSource) => {
-      const body = [
-        `$ErrorActionPreference = "Stop"`,
-        `$qwenAvailable = $true`,
-        `$skipQwenResolved = $${skipSource ? "true" : "false"}`,
-        `$skipQwenSource = ${psQuote(skipSource ?? "")}`,
-        `$skipSkillsResolved = $false`,
-        `$qwenDir = ${psQuote(s.qwenDir)}`,
-        `$configDir = ${psQuote(s.data)}`,
-        extractPs1QwenRegions(),
-        `Install-QwenExtensionIfPresent ${psQuote(s.src)}`,
-        `Write-Host ("RESULT=" + $qwenExtensionState + ";" + $qwenExtensionOff + ";" + $qwenTooOld)`,
-        `exit 0`,
-      ].join("\n");
-      const r = spawnPs(shell, s, body, env);
-      const m = /RESULT=([^;]*);(\w+);(\w+)/.exec(r.out);
-      if (!m) throw new Error(`no result: ${r.out}`);
-      return { out: r.out, state: m[1], off: m[2] === "True", tooOld: m[3] === "True" };
-    },
-  };
-}
-
-// install.cmd's exit codes, as its :InstallQwenExtension reads them.
-const CMD_STATES: Record<number, [string, boolean]> = {
-  30: ["no-cli", false],
-  31: ["current", false],
-  32: ["installed", false],
-  33: ["updated", false],
-  34: ["failed", false],
-  35: ["not-in-tag", false],
-  37: ["linked", false],
-  38: ["foreign", false],
-  41: ["current", true],
-  43: ["updated", true],
-};
-
-function cmdPsRunner(shell: string): QwenRunner {
-  return {
-    name: `install.cmd's PowerShell (${shell.split(/[\\/]/).pop()})`,
-    run: (s, env = {}, skipSource) => {
-      if (skipSource) throw new Error("install.cmd handles the opt-out in cmd.exe");
-      const program = `${cmdQwenProgramLines().join("\n")}\nexit $rc\n`;
-      const common = { PLN_QX_HOME: s.qwenDir, ...env };
-      const version = spawnPs(shell, s, program, { ...common, PLN_QX_MODE: "version" });
-      if (version.code === 36) return { out: version.out, state: "too-old", off: false, tooOld: true };
-      expect(version.code).toBe(0);
-      const r = spawnPs(shell, s, program, { ...common, PLN_QX_MODE: "extension", PLN_QX_SRC: s.src, PLN_QX_DATA: s.data });
-      const [state, off] = CMD_STATES[r.code] ?? [`exit ${r.code}`, false];
-      return { out: version.out + r.out, state, off, tooOld: false };
-    },
-  };
-}
-
-// install.cmd's own subroutines under cmd.exe (Windows only).
-const cmdExeRunner: QwenRunner = {
-  name: "install.cmd (cmd.exe)",
-  run: (s, env = {}, skipSource) => {
-    const driver = join(s.root, `driver-${Math.random().toString(36).slice(2)}.cmd`);
-    const lines = [
-      "@echo off",
-      "setlocal EnableDelayedExpansion",
-      'set "QWEN_AVAILABLE=1"',
-      `set "SKIP_QWEN=${skipSource ? 1 : 0}"`,
-      `set "SKIP_QWEN_SOURCE=${skipSource ?? ""}"`,
-      'set "SKIP_SKILLS=0"',
-      'set "QWEN_DIR=%DRV_QWEN_DIR%"',
-      'set "SKILLS_TMP=%DRV_SKILLS_TMP%"',
-      'set "_CONFIG_DIR=%DRV_DATA%"',
-      'set "QWEN_EXTENSION_STATE="',
-      "call :QwenVersionCheck",
-      "call :InstallQwenExtension",
-      "echo RESULT=!QWEN_EXTENSION_STATE!;!QWEN_TOO_OLD!",
-      "exit /b 0",
-      extractCmdQwenBlock(),
-    ];
-    writeFileSync(driver, lines.join("\r\n") + "\r\n");
-    const r = Bun.spawnSync([process.env.ComSpec ?? "cmd.exe", "/d", "/c", driver], {
-      env: qwenPsEnv(s, { DRV_QWEN_DIR: s.qwenDir, DRV_SKILLS_TMP: s.skillsTmp, DRV_DATA: s.data, ...env }),
-      cwd: s.root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const out = r.stdout.toString() + r.stderr.toString();
-    const m = /RESULT=([^;\r\n]*);(\d)/.exec(out);
-    if (!m) throw new Error(`no result: ${out}`);
-    // cmd.exe keeps only ok / ok-off for a working extension.
-    const state = { ok: "ok", "ok-off": "ok", "too-old": "too-old" }[m[1]] ?? m[1];
-    return { out, state, off: m[1] === "ok-off", tooOld: m[2] === "1" };
-  },
-};
-
-// install.cmd's program runs under pwsh directly; on Windows the cmd.exe
-// runner covers it under Windows PowerShell 5.1 (what install.cmd starts),
-// so it is not run under 5.1 a second time.
-const QWEN_PS_RUNNERS: QwenRunner[] = [
-  ...PS_SHELLS.map(ps1Runner),
-  ...PS_SHELLS.filter((shell) => !/powershell(\.exe)?$/i.test(shell)).map(cmdPsRunner),
-  ...(process.platform === "win32" ? [cmdExeRunner] : []),
-];
-
-// Windows PowerShell 5.1 on a CI runner takes many seconds per start.
-const QWEN_PS_TIMEOUT_MS = process.platform === "win32" ? 300_000 : 120_000;
-
-describe.skipIf(QWEN_PS_RUNNERS.length === 0)("Windows installers' Qwen Code steps (PowerShell, fake qwen)", () => {
-  const roots: string[] = [];
-  afterAll(() => {
-    for (const root of roots) rmSync(root, { recursive: true, force: true });
-  });
-  const shipped = () => JSON.parse(qwenSource("qwen-extension.json")).version as string;
-
-  for (const runner of QWEN_PS_RUNNERS) {
-    // cmd.exe reports a working extension as "ok".
-    const expectState = (r: QwenRunResult, state: string) =>
-      expect(r.state).toBe(runner === cmdExeRunner && ["installed", "updated", "current"].includes(state) ? "ok" : state);
-
-    test(`${runner.name}: installs from the data folder, then a re-run runs no extension command`, () => {
-      const s = setupQwenPs(roots);
-      const first = runner.run(s);
-      expectState(first, "installed");
-      expect(first.out).toContain("Qwen Code extension: installed (restart Qwen Code to load it).");
-      expect(s.extensionCalls()).toEqual([`extensions install ${s.stable} --consent`]);
-      expect(s.record().source).toBe(s.stable);
-      expect(readFileSync(join(s.extension, "hooks", "hooks.json"), "utf8")).toBe(qwenSource("hooks/hooks.json"));
-      const second = runner.run(s);
-      expectState(second, "current");
-      expect(second.out).toContain("Qwen Code extension: already up to date.");
-      expect(s.extensionCalls()).toHaveLength(1);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: another version is updated in place, and one turned off stays off`, () => {
-      const s = setupQwenPs(roots);
-      runner.run(s);
-      s.turnOff("default");
-      const before = s.policies();
-      s.makeOlder();
-      const r = runner.run(s);
-      expectState(r, "updated");
-      expect(r.off).toBe(true);
-      expect(r.out).toContain("It stays turned off where you turned it off in Qwen Code.");
-      expect(s.extensionCalls().slice(1)).toEqual(["extensions update plannotator"]);
-      expect(s.installedVersion()).toBe(shipped());
-      expect(s.policies()).toEqual(before);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: an update qwen did not make is reported, the installed one kept`, () => {
-      const s = setupQwenPs(roots);
-      runner.run(s);
-      s.makeOlder();
-      const r = runner.run(s, { FAKE_QWEN_UPDATE_FAIL: "1" });
-      expectState(r, "failed");
-      expect(r.out).toContain("Qwen Code extension: could not update it (Update failed: disk full). The installed one was left as it was.");
-      expect(s.installedVersion()).toBe("0.0.1");
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: a linked or a foreign extension is left alone`, () => {
-      const linked = setupQwenPs(roots);
-      linked.seedLink();
-      const l = runner.run(linked);
-      expectState(l, "linked");
-      expect(linked.extensionCalls()).toEqual([]);
-      const foreign = setupQwenPs(roots);
-      foreign.seedForeign();
-      const f = runner.run(foreign);
-      expectState(f, "foreign");
-      expect(f.out).toContain("installed from /elsewhere/plannotator, not by this installer");
-      expect(foreign.extensionCalls()).toEqual([]);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: a Qwen Code before 0.13.0 gets nothing`, () => {
-      const s = setupQwenPs(roots);
-      const r = runner.run(s, { FAKE_QWEN_VERSION: "0.12.0" });
-      expect(r.tooOld).toBe(true);
-      expect(r.out).toContain("Qwen Code 0.12.0 is older than 0.13.0, so nothing was installed for it. Update Qwen Code to use plan review.");
-      expect(s.calls()).toEqual(["--version"]);
-      expect(existsSync(s.extension)).toBe(false);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: no qwen on PATH is reported, nothing runs`, () => {
-      const s = setupQwenPs(roots);
-      removeFakeQwen(s.stub);
-      const r = runner.run(s);
-      expectState(r, "no-cli");
-      expect(r.out).toContain("Qwen Code extension: not installed (the qwen command is not on PATH).");
-      expect(existsSync(s.extension)).toBe(false);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`${runner.name}: a qwen that hangs is stopped at the time limit`, () => {
-      const s = setupQwenPs(roots);
-      const r = runner.run(s, { FAKE_QWEN_HANG: "1", PLANNOTATOR_QWEN_EXTENSION_TIMEOUT: "2" });
-      expectState(r, "failed");
-      expect(r.out).toContain("could not install it (timed out after 2s)");
-    }, QWEN_PS_TIMEOUT_MS);
-
-    if (process.platform === "win32") {
-      test(`${runner.name}: qwen.cmd is not run with a path cmd.exe would change`, () => {
-        const odd = setupQwenPs(roots);
-        const data = join(odd.root, "data 100%");
-        const run = runner.run({ ...odd, data, stable: join(data, "qwen-code", "extension") });
-        expectState(run, "failed");
-        expect(run.out).toContain("a path has a character cmd.exe would change");
-        expect(existsSync(odd.extension)).toBe(false);
-      }, QWEN_PS_TIMEOUT_MS);
-    }
-  }
-
-  for (const shell of PS_SHELLS) {
-    test(`install.ps1 (${shell.split(/[\\/]/).pop()}): an opt-out runs nothing and says so`, () => {
-      const s = setupQwenPs(roots);
-      const r = ps1Runner(shell).run(s, {}, "-SkipQwen");
-      expect(r.out).toContain("Qwen Code: detected, skipped (-SkipQwen).");
-      expect(s.calls()).toEqual([]);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`install.ps1 (${shell.split(/[\\/]/).pop()}): the older enablement file's "!" rule counts as turned off`, () => {
-      const s = setupQwenPs(roots);
-      const runner = ps1Runner(shell);
-      runner.run(s);
-      s.makeOlder();
-      expect(runner.run(s).off).toBe(false);
-      s.makeOlder();
-      writeFileSync(join(s.qwenDir, "extensions", "extension-enablement.json"), JSON.stringify({ plannotator: { overrides: ["!/*"] } }));
-      expect(runner.run(s).off).toBe(true);
-    }, QWEN_PS_TIMEOUT_MS);
-
-    test(`install.ps1 (${shell.split(/[\\/]/).pop()}): Copy-SkillIfPresent replaces a linked skill and keeps what it pointed to`, () => {
-      const s = setupQwenPs(roots);
-      const shared = join(s.root, "agents skills", "plannotator-review");
-      mkdirSync(shared, { recursive: true });
-      writeFileSync(join(shared, "SKILL.md"), "shared copy\n");
-      const skills = join(s.qwenDir, "skills");
-      mkdirSync(skills, { recursive: true });
-      symlinkSync(shared, join(skills, "plannotator-review"), process.platform === "win32" ? "junction" : "dir");
-      const source = join(scriptsDir, "..", "apps", "qwen-code", "skills", "plannotator-review");
-      const fn = extractRegion(ps1Text(), "function Copy-SkillIfPresent {", "\n# Captured tail of git's stderr", "Copy-SkillIfPresent");
-      const body = `$ErrorActionPreference = "Stop"\n${fn.slice(0, fn.indexOf("\n}\n") + 3)}\nCopy-SkillIfPresent ${psQuote(source)} ${psQuote(skills)}\nexit 0\n`;
-      const r = spawnPs(shell, s, body, {});
-      expect(r.code).toBe(0);
-      expect(readFileSync(join(shared, "SKILL.md"), "utf8")).toBe("shared copy\n");
-      expect(readFileSync(join(skills, "plannotator-review", "SKILL.md"), "utf8")).toContain("is_background: true");
-    }, QWEN_PS_TIMEOUT_MS);
-  }
-});
+const PS_SHELLS = (process.platform === "win32" ? ["pwsh", "powershell"] : ["pwsh"])
+  .map((name) => Bun.which(name))
+  .filter((path): path is string => !!path);
+const psQuote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
 
 // F7 (#2338): install.ps1 under PowerShell. A run stopped between the swap's
 // two moves left no plannotator.exe until the person reinstalled by hand. The
@@ -5504,7 +4808,7 @@ describe.skipIf(PS_SHELLS.length === 0)("install.ps1 always leaves a plannotator
       const kept = installDirWith({ "plannotator.exe": "current", "plannotator.exe.old": "aside" });
       expect(runPs1Region(shell, recovery(), { installDir: kept }).code).toBe(0);
       expect(readFileSync(join(kept, "plannotator.exe"), "utf8")).toBe("current");
-    }, QWEN_PS_TIMEOUT_MS);
+    }, PWSH_SCANNER_TIMEOUT_MS);
 
     test(`install.ps1 (${name}): the swap puts the new binary in place and leaves no staged or aside copy`, () => {
       const dir = installDirWith({ "plannotator.exe": "old binary" });
@@ -5514,7 +4818,7 @@ describe.skipIf(PS_SHELLS.length === 0)("install.ps1 always leaves a plannotator
       expect(readFileSync(join(dir, "plannotator.exe"), "utf8")).toBe("new binary");
       expect(readdirSync(dir)).toEqual(["plannotator.exe"]);
       expect(existsSync(tmpFile)).toBe(false);
-    }, QWEN_PS_TIMEOUT_MS);
+    }, PWSH_SCANNER_TIMEOUT_MS);
   }
 });
 
@@ -5865,62 +5169,6 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
       expect(manifest.entries[`skill:${join(sandbox.home, ".claude", "skills", "asis-compound")}`]?.kind).toBe("skill");
       expect(manifest.entries[`skill:${join(sandbox.home, ".agents", "skills", "asis-visual-explainer")}`]?.kind).toBe("skill");
-    });
-
-    test("Kiro integration creates Asis-scoped asis.json with kind 'agent' and preserves plannotator.json", () => {
-      const sandbox = setupInstallSandbox();
-      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
-      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-review"), { recursive: true });
-      writeFileSync(
-        join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-review", "SKILL.md"),
-        "---\nname: plannotator-review\n---\nReview with plannotator.\n",
-      );
-      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-annotate"), { recursive: true });
-      writeFileSync(
-        join(skillsSourceDir, "apps", "kiro-cli", "skills", "plannotator-annotate", "SKILL.md"),
-        "---\nname: plannotator-annotate\n---\nAnnotate with plannotator.\n",
-      );
-      mkdirSync(join(skillsSourceDir, "apps", "kiro-cli", "agents"), { recursive: true });
-      cpSync(
-        join(scriptsDir, "..", "apps", "kiro-cli", "agents", "plannotator.json"),
-        join(skillsSourceDir, "apps", "kiro-cli", "agents", "plannotator.json"),
-      );
-      mkdirSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-setup-goal"), { recursive: true });
-      writeFileSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-setup-goal", "SKILL.md"), "# setup goal\n");
-      mkdirSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-visual-explainer"), { recursive: true });
-      writeFileSync(join(skillsSourceDir, "apps", "skills", "extra", "plannotator-visual-explainer", "SKILL.md"), "# visual\n");
-
-      mkdirSync(join(sandbox.home, ".kiro", "agents"), { recursive: true });
-      const upstreamAgent = join(sandbox.home, ".kiro", "agents", "plannotator.json");
-      writeFileSync(upstreamAgent, '{"name":"plannotator","custom":true}\n');
-
-      const { code, out } = runInstallSh(
-        sandbox,
-        ["--non-interactive", "--no-extras"],
-        {
-          ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
-          ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
-        },
-      );
-      expect(code, out).toBe(0);
-      expect(readFileSync(upstreamAgent, "utf8")).toBe('{"name":"plannotator","custom":true}\n');
-
-      const asisAgentPath = join(sandbox.home, ".kiro", "agents", "asis.json");
-      const asisAgent = JSON.parse(readFileSync(asisAgentPath, "utf8"));
-      expect(asisAgent.name).toBe("asis");
-      expect(asisAgent.description).toContain("for Asis");
-      expect(asisAgent.prompt).toContain("You run Asis");
-      expect(asisAgent.prompt).toContain("Each skill runs an `asis` shell command.");
-      expect(asisAgent.toolsSettings.shell.allowedCommands).toEqual(["asis .*"]);
-      expect(asisAgent.resources).toEqual([
-        "skill://.kiro/skills/asis-*/SKILL.md",
-        "skill://~/.kiro/skills/asis-*/SKILL.md",
-      ]);
-
-      const manifest = JSON.parse(readFileSync(join(sandbox.home, ".local", "state", "asis", "install-manifest.json"), "utf8"));
-      const agentEntry = manifest.entries[`agent:${asisAgentPath}`];
-      expect(agentEntry?.kind).toBe("agent");
-      expect(agentEntry?.mode).toBe(0o644);
     });
 
     test("Codex hooks.json preserves unquoted space-bearing Plannotator paths, preserves /opt/custom/bin/asis, and aborts on corrupt manifest", () => {

@@ -130,7 +130,6 @@
   "inbox-open-in-refs.spec.ts": 96,
   "inbox-open-questions.spec.ts": 21,
   "inbox-open-stays-put.spec.ts": 46,
-  "inbox-openclaw.spec.ts": 4,
   "inbox-option-card-desktop.spec.ts": 81,
   "inbox-option-card-phone.spec.ts": 308,
   "inbox-order.spec.ts": 4,
@@ -300,7 +299,5 @@
   "surface.spec.ts": 51,
   "theme-instant-switch.spec.ts": 16,
   "toolstrip-rtl.spec.ts": 9,
-  "toolstrip-stacking.spec.ts": 31,
-  "vscode-guides-answer.spec.ts": 3,
-  "vscode-guides-sanitize.spec.ts": 9
+  "toolstrip-stacking.spec.ts": 31
 }

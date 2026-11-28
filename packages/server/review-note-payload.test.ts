@@ -21,7 +21,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startReviewServer as startBunReviewServer } from "./review";
-import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 import { parseFeedbackIndex } from "@plannotator/shared/feedback-archive";
 
 const MINIMAL_HTML = "<html><body>Plannotator</body></html>";
@@ -102,16 +101,6 @@ const runtimes: Array<{ name: string; start: () => Promise<RunningReview> }> = [
         rawPatch: PATCH,
         gitRef: "HEAD",
         origin: "claude-code",
-        htmlContent: MINIMAL_HTML,
-      }) as unknown as Promise<RunningReview>,
-  },
-  {
-    name: "Pi review",
-    start: () =>
-      startPiReviewServer({
-        rawPatch: PATCH,
-        gitRef: "HEAD",
-        origin: "pi",
         htmlContent: MINIMAL_HTML,
       }) as unknown as Promise<RunningReview>,
   },

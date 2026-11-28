@@ -170,7 +170,7 @@ describe("Claude model discovery", () => {
 
   // Discovery spawns `claude`, so neither runtime may run it at startup — only
   // behind the deferred initializer (?activate= from a picker, or a session).
-  for (const relPath of ["packages/server/ai-runtime.ts", "apps/pi-extension/server/ai-runtime.ts"]) {
+  for (const relPath of ["packages/server/ai-runtime.ts"]) {
     test(`${relPath} defers Claude model discovery`, () => {
       const src = readFileSync(resolve(import.meta.dir, "../../..", relPath), "utf8");
       const start = src.indexOf('"claude-agent-sdk"');

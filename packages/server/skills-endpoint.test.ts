@@ -17,10 +17,6 @@ import { join } from "node:path";
 // real server (same pattern as api-404-guard.test.ts).
 import { startAnnotateServer as startBunAnnotateServer } from "./annotate.ts?skills-endpoint";
 import { startPlannotatorServer as startBunPlanServer } from "./index";
-import {
-  startAnnotateServer as startPiAnnotateServer,
-  startPlanReviewServer as startPiPlanServer,
-} from "../../apps/pi-extension/server";
 import { checkoutIsScratch, makeOutsideScratch } from "../../tests/helpers/outside-scratch";
 
 const SPA_HTML = "<!doctype html><html><body>SPA fallback</body></html>";
@@ -110,27 +106,6 @@ const serverCases = [
         origin: "claude-code",
         htmlContent: SPA_HTML,
       }) as Promise<RunningServer>,
-  },
-  {
-    name: "Pi plan",
-    start: () =>
-      startPiPlanServer({
-        plan: "# Test Plan",
-        origin: "pi",
-        htmlContent: SPA_HTML,
-        mode: "archive",
-        customPlanPath: archivePath,
-      }) as unknown as Promise<RunningServer>,
-  },
-  {
-    name: "Pi annotate",
-    start: () =>
-      startPiAnnotateServer({
-        markdown: "# Test Document",
-        filePath: join(tmpdir(), "test.md"),
-        origin: "pi",
-        htmlContent: SPA_HTML,
-      }) as unknown as Promise<RunningServer>,
   },
 ] as const;
 

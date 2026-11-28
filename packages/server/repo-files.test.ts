@@ -20,11 +20,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startReviewServer as startBunReviewServer } from "./review";
-import { startReviewServer as startPiReviewServer } from "../../apps/pi-extension/server";
 import { getVcsContext, runVcsDiff } from "./vcs";
 import { MAX_REPO_FILE_BYTES } from "@plannotator/shared/repo-files";
 import { useScratchJjConfig } from "../../tests/helpers/jj-scratch-config";
@@ -42,19 +40,6 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
-}
-
-async function reservePiPort() {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  saveEnv("PLANNOTATOR_PORT");
-  process.env.PLANNOTATOR_PORT = String(port);
 }
 
 function git(cwd: string, args: string[]): string {
@@ -123,13 +108,11 @@ interface FilesBody {
 
 for (const [runtime, startServer] of [
   ["Bun", startBunReviewServer],
-  ["Pi", startPiReviewServer],
 ] as const) {
   describe(`All files (${runtime})`, () => {
     async function start(repo: string, diffType: string, extra: Record<string, unknown> = {}) {
       saveEnv("PLANNOTATOR_DATA_DIR");
       process.env.PLANNOTATOR_DATA_DIR = makeTempDir("plannotator-repo-files-data-");
-      if (runtime === "Pi") await reservePiPort();
       const gitContext = await getVcsContext(repo, "git");
       const diff = await runVcsDiff(diffType as never, "main", repo);
       const server = await startServer({
@@ -137,7 +120,7 @@ for (const [runtime, startServer] of [
         gitRef: diff.label,
         diffType: diffType as never,
         gitContext,
-        origin: runtime === "Pi" ? "pi" : "claude-code",
+        origin: "claude-code",
         htmlContent: MINIMAL_HTML,
         ...extra,
       });
@@ -502,12 +485,11 @@ for (const [runtime, startServer] of [
     test("a static patch session advertises no All files and lists nothing", async () => {
       saveEnv("PLANNOTATOR_DATA_DIR");
       process.env.PLANNOTATOR_DATA_DIR = makeTempDir("plannotator-repo-files-data-");
-      if (runtime === "Pi") await reservePiPort();
       const server = await startServer({
         rawPatch: "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
         gitRef: "reading.diff",
         diffType: "static-patch",
-        origin: runtime === "Pi" ? "pi" : "claude-code",
+        origin: "claude-code",
         htmlContent: MINIMAL_HTML,
       });
       try {

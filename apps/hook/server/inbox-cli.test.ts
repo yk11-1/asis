@@ -23,9 +23,6 @@ import { runPlannotatorUninstall } from "@plannotator/server/uninstall";
 import { INBOX_MAX_REQUEST_BYTES, INBOX_REMOVED_ACTION_TEXT } from "@plannotator/shared/inbox/connection";
 import { INBOX_BRIDGE_POLL_PATH, parseInboxBridgeCommands } from "@plannotator/shared/inbox/connection";
 import { INBOX_AGENT_NAME, INBOX_HOST } from "../hooks/mod/inbox";
-import { OPENCODE_INBOX_AGENT_NAME, OPENCODE_INBOX_HOST } from "../../opencode-plugin/inbox";
-import { DSH_INBOX_AGENT_NAME, DSH_INBOX_HOST } from "../../dsh-plugin/inbox";
-import { CLINE_INBOX_AGENT_NAME, CLINE_INBOX_HOST } from "../../cline-plugin/inbox";
 import { detachedInboxEnv, inboxThreadRef } from "./inbox-command";
 import { fillInboxToolArguments, inboxCallHostSession, inboxHostSessionFromEnv, inboxQwenShimContext, INBOX_SESSION_HOST_NAMES, runInboxMcpShim } from "./inbox-mcp-shim";
 import { stubbedAgentClis } from "../../../tests/helpers/agent-cli-guard";
@@ -68,11 +65,11 @@ interface Sandbox {
   env: Record<string, string>;
 }
 
-function sandbox(): Sandbox {
+function sandbox(dataDirectory = ".plannotator"): Sandbox {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "plannotator-inbox-cli-")));
   roots.push(root);
   const home = join(root, "home");
-  const dataDir = join(home, ".plannotator");
+  const dataDir = join(home, dataDirectory);
   mkdirSync(home, { recursive: true });
   const browserMarker = join(root, "browser-opened");
   const browser = join(root, "fake-browser.sh");
@@ -451,16 +448,6 @@ describe("plannotator inbox mcp inside an agent session", () => {
 
   test("the names it fills are the ones each host's own plannotator_inbox tool sends", () => {
     expect(INBOX_SESSION_HOST_NAMES[INBOX_HOST]).toBe(INBOX_AGENT_NAME);
-    expect(INBOX_SESSION_HOST_NAMES[OPENCODE_INBOX_HOST]).toBe(OPENCODE_INBOX_AGENT_NAME);
-    expect(INBOX_SESSION_HOST_NAMES[DSH_INBOX_HOST]).toBe(DSH_INBOX_AGENT_NAME);
-    expect(INBOX_SESSION_HOST_NAMES[CLINE_INBOX_HOST]).toBe(CLINE_INBOX_AGENT_NAME);
-    // Pi's constants, read from source: apps/pi-extension/inbox.ts imports its generated/ folder, which exists only after vendor.sh.
-    const piSource = readFileSync(resolve(import.meta.dir, "../../pi-extension/inbox.ts"), "utf8");
-    const piHost = /export const PI_INBOX_HOST = "([^"]+)";/.exec(piSource)?.[1];
-    const piName = /export const PI_INBOX_AGENT_NAME = "([^"]+)";/.exec(piSource)?.[1];
-    expect(piHost).toBe("pi");
-    expect(piName).toBeDefined();
-    expect(INBOX_SESSION_HOST_NAMES[piHost!]).toBe(piName!);
     // Codex, Qwen Code, T3 Code and Antigravity have no plannotator_inbox tool: the Inbox wakes them itself (`codex queue`,
     // Qwen's cross-session messaging, T3's MCP API, Antigravity's agentapi), and the shim sends as their session.
     expect(Object.keys(INBOX_SESSION_HOST_NAMES).sort()).toEqual(["antigravity", "claude-code", "cline", "codex", "dsh", "hermes", "openclaw", "opencode", "pi", "qwen", "t3"]);
@@ -1138,17 +1125,17 @@ describe("plannotator inbox --open <thread> (issue #2506)", () => {
 
 describe("uninstall --purge and the Inbox", () => {
   test("--dry-run lists the inbox data and the running Inbox it would stop", async () => {
-    const box = sandbox();
+    const box = sandbox("asis-data");
     const registry = (await background(box)).registry!;
     const result = await cli(box, ["uninstall", "--purge", "--dry-run"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(join(box.dataDir, "inbox"));
-    expect(result.stdout).toContain(`Stop the running Plannotator Inbox (pid ${registry.pid})`);
+    expect(result.stdout).toContain(`Stop the running Asis Inbox (pid ${registry.pid})`);
     expect(isPidAlive(registry.pid)).toBe(true);
   }, 60_000);
 
   test("purge stops the running Inbox first, then removes inbox/", async () => {
-    const box = sandbox();
+    const box = sandbox("asis-data");
     const registry = (await background(box)).registry!;
     const result = await runPlannotatorUninstall(
       { purge: true, dryRun: false },
@@ -1165,14 +1152,14 @@ describe("uninstall --purge and the Inbox", () => {
       },
     );
     expect(result.errors).toEqual([]);
-    expect(result.removed).toContain(`Stopped the running Plannotator Inbox (pid ${registry.pid})`);
+    expect(result.removed).toContain(`Stopped the running Asis Inbox (pid ${registry.pid})`);
     await waitDead(registry.pid);
     expect(isPidAlive(registry.pid)).toBe(false);
     expect(existsSync(join(box.dataDir, "inbox"))).toBe(false);
   }, 60_000);
 
   test.skipIf(process.platform === "win32")("purge of a copied data dir removes the copy and leaves the original's Inbox and both its tailnet mappings up", async () => {
-    const original = sandbox();
+    const original = sandbox("asis-data");
     const registry = (await background(original)).registry!;
     // The two mappings a record can name: "Reach from my tailnet" (8443 → the door) and "Over your tailnet" (the window's port → its proxy).
     const DOOR = 47_001;
@@ -1222,7 +1209,7 @@ describe("uninstall --purge and the Inbox", () => {
     try {
       expect(Bun.which("tailscale", { PATH: process.env.PATH })).toBe(join(bin, "tailscale"));
 
-      const copy = sandbox();
+      const copy = sandbox("asis-data");
       mkdirSync(join(copy.dataDir, "inbox"), { recursive: true });
       const record = JSON.parse(readFileSync(join(original.dataDir, "inbox", "inbox.json"), "utf8"));
       writeFileSync(join(copy.dataDir, "inbox", "inbox.json"), JSON.stringify({ ...record, ...mappings }));
@@ -1237,7 +1224,7 @@ describe("uninstall --purge and the Inbox", () => {
 
       // The same record left by an Inbox that has exited (a crash): purge takes both mappings down,
       // so the fake answers what the take-downs read and the check above is not empty by accident.
-      const crashed = sandbox();
+      const crashed = sandbox("asis-data");
       const gone = Bun.spawn(["true"], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
       await gone.exited;
       writeInboxRegistry(crashed.dataDir, { ...readInboxRegistry(original.dataDir)!, pid: gone.pid, port: 1, ...mappings });

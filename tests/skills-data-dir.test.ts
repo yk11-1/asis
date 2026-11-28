@@ -17,16 +17,9 @@ import { formatTopLevelHelp, SUBCOMMAND_HELP } from "../apps/hook/server/cli";
 
 const REPO = resolve(import.meta.dir, "..");
 
-/** A home-relative data-dir path: `~/.plannotator`, `$HOME/.plannotator`, `${HOME}/...`, `%USERPROFILE%\.plannotator`. */
 const HARDCODED = /(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)[/\\]\.plannotator/;
 
-/**
- * Where agent instructions ship from: skills, slash commands and agent
- * definitions of every host. Tracked files only (`git ls-files`): builds copy
- * the skills into gitignored folders (apps/pi-extension/skills/,
- * apps/opencode-plugin/skills/), which are generated from these sources and
- * may be stale in a checkout.
- */
+/** Check shipped skills and agent guidance from their tracked sources. */
 function shippedFiles(): string[] {
   const listed = Bun.spawnSync({
     // `:(glob)`: `*` stops at a slash, so `apps/*/commands` is a host's
@@ -100,8 +93,6 @@ describe("shipped agent instructions never hardcode the data directory", () => {
     const files = shippedFiles();
     expect(files).toContain("apps/skills/extra/plannotator-compound/SKILL.md");
     expect(files).toContain("apps/skills/core/plannotator/SKILL.md");
-    expect(files).toContain("apps/kiro-cli/skills/plannotator-review/SKILL.md");
-    expect(files).toContain("apps/opencode-plugin/commands/plannotator-review.md");
   });
 
   test("every mention is an allowlisted description of the default", () => {

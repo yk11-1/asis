@@ -18,7 +18,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getJjFileBytesForDiff, getJjFileContentsForDiff, jjRootFileFileset } from "@plannotator/shared/jj-core";
 import { runtime as bunJjRuntime } from "./jj";
-import { jjRuntime as piJjRuntime } from "../../apps/pi-extension/server/vcs.ts";
 import { useScratchJjConfig } from "../../tests/helpers/jj-scratch-config";
 
 const jjConfig = useScratchJjConfig();
@@ -71,7 +70,6 @@ describe("jjRootFileFileset", () => {
 
 describe.each([
   ["Bun", bunJjRuntime],
-  ["Pi", piJjRuntime],
 ] as const)("%s jj runtime reads one literal path", (_name, runtime) => {
   const testIfJj = hasJj ? test : test.skip;
 

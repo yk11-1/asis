@@ -1,22 +1,40 @@
 /// <reference types="bun-types" />
 /**
- * Local stand-in for guides.show: serves dist/viewer under /v1/ with the same
- * headers the Worker sends (immutable cache, CORS for file:// documents).
+ * Serve the local viewer build under /v1/. CORS lets file:// exports use it.
  *   bun build/serve-local.ts [--port 8787]
  */
 import path from 'node:path';
-import { viewerAssetHeaders, viewerKeyFromPath } from '../worker/index';
+
 const args = process.argv.slice(2);
-const port = Number(args[args.indexOf('--port') + 1] || 8787);
+const portFlag = args.indexOf('--port');
+const port = portFlag < 0 ? 8787 : Number(args[portFlag + 1]);
 const root = path.resolve(import.meta.dirname, '../dist/viewer');
-Bun.serve({
+const server = Bun.serve({
+  hostname: '127.0.0.1',
   port,
   async fetch(req) {
-    const key = viewerKeyFromPath(new URL(req.url).pathname);
-    if (!key) return new Response('guides.show local', { status: 404 });
-    const file = Bun.file(path.join(root, key.slice('v1/'.length)));
+    const pathname = new URL(req.url).pathname;
+    const asset = pathname.slice('/v1/'.length);
+    if (!pathname.startsWith('/v1/') || asset.length > 509 ||
+        !/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(asset) || asset.includes('..')) {
+      return new Response('not found', { status: 404 });
+    }
+
+    const file = Bun.file(path.join(root, asset));
     if (!(await file.exists())) return new Response('not found', { status: 404 });
-    return new Response(file, { headers: viewerAssetHeaders(key) });
+    return new Response(file, {
+      headers: {
+        'Content-Type': file.type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'Range, Content-Type',
+        'Access-Control-Expose-Headers': 'Content-Length, Content-Range, ETag',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Timing-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
   },
 });
-console.log(`serving ${root} at http://localhost:${port}/v1/`);
+console.log(`serving ${root} at ${new URL('/v1/', server.url)}`);

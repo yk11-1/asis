@@ -116,7 +116,6 @@ describe("agent terminal runtime", () => {
     const manifests = [
       "packages/server/package.json",
       "packages/editor/package.json",
-      "apps/pi-extension/package.json",
     ];
 
     for (const manifest of manifests) {
@@ -125,10 +124,5 @@ describe("agent terminal runtime", () => {
       };
       expect(parsed.dependencies?.["@plannotator/webtui"]).toBe(AGENT_TERMINAL_WEBTUI_VERSION);
     }
-
-    const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
-    const workflowVersions = [...releaseWorkflow.matchAll(/webtui-(\d+\.\d+\.\d+)/g)].map((match) => match[1]);
-    expect(workflowVersions.length).toBeGreaterThanOrEqual(2);
-    expect(new Set(workflowVersions)).toEqual(new Set([AGENT_TERMINAL_WEBTUI_VERSION]));
   });
 });
