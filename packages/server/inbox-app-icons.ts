@@ -66,8 +66,8 @@ const styleOf = (style: unknown): FaviconStyle => (isFaviconStyle(style) ? style
  */
 export function inboxManifest(style: unknown): Record<string, unknown> {
   return {
-    name: "Plannotator Inbox",
-    short_name: "Plannotator",
+    name: "Asis",
+    short_name: "Asis",
     id: "/",
     start_url: "/",
     scope: "/",

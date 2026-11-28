@@ -58,7 +58,11 @@ describe("the Inbox's web app manifest", () => {
   test("the manifest is served as a manifest, and the touch icon is the style's", async () => {
     const manifest = inboxAppIconResponse("/manifest.webmanifest", "yellow")!;
     expect(manifest.headers.get("content-type")).toBe("application/manifest+json; charset=utf-8");
-    expect(await manifest.json()).toEqual(inboxManifest("yellow"));
+    expect(await manifest.json()).toMatchObject({
+      name: "Asis",
+      short_name: "Asis",
+      icons: [{ src: "/app-icon/yellow-192.png", sizes: "192x192" }],
+    });
     expect(pngSize((await served("/apple-touch-icon.png", "glass")).bytes)).toBe("180x180");
     expect(pngSize((await served("/apple-touch-icon.png", "totman")).bytes)).toBe("256x256");
   });
