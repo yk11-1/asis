@@ -417,11 +417,27 @@ describe("Pi and OpenCode with Plannotator's extension or plugin: the tool switc
     expect(fake.calls()).toEqual([]);
   });
 
+const HERMES_PLUGIN_YAML = [
+  "name: plannotator",
+  "version: 0.28.62",
+  "description: Plannotator Inbox for Hermes Agent.",
+  "author: Plannotator",
+  "license: MIT OR Apache-2.0",
+  "homepage: https://github.com/backnotprop/plannotator/tree/main/apps/hermes-plugin",
+  "provides_tools:",
+  "  - plannotator_inbox",
+  "provides_hooks:",
+  "  - pre_llm_call",
+  "  - on_session_end",
+  "  - on_session_finalize",
+  "",
+].join("\n");
+
   test("Hermes Agent with Plannotator's plugin: its tool on, and Hermes's own config set lets the plugin wake its sessions, once", async () => {
     fake.install("hermes");
     const plugin = join(fake.home, ".hermes", "plugins", "plannotator");
     mkdirSync(plugin, { recursive: true });
-    writeFileSync(join(plugin, "plugin.yaml"), readFileSync(join(import.meta.dir, "..", "..", "apps", "hermes-plugin", "plugin.yaml")));
+    writeFileSync(join(plugin, "plugin.yaml"), HERMES_PLUGIN_YAML);
     const report = await connect();
     expect(report.added).toEqual(["hermes"]);
     expect(loadConfig().inboxTool).toEqual({ hermes: true });
@@ -434,7 +450,7 @@ describe("Pi and OpenCode with Plannotator's extension or plugin: the tool switc
     fake.install("hermes");
     const plugin = join(fake.home, ".hermes", "plugins", "plannotator");
     mkdirSync(plugin, { recursive: true });
-    writeFileSync(join(plugin, "plugin.yaml"), readFileSync(join(import.meta.dir, "..", "..", "apps", "hermes-plugin", "plugin.yaml")));
+    writeFileSync(join(plugin, "plugin.yaml"), HERMES_PLUGIN_YAML);
     writeFileSync(join(fake.home, ".hermes", "config.yaml"), "plugins:\n  entries:\n    plannotator:\n      allow_gateway_injection: true\n");
     const already = await connect();
     expect(already.added).toEqual(["hermes"]);
@@ -464,7 +480,7 @@ describe("Pi and OpenCode with Plannotator's extension or plugin: the tool switc
     fake.install("hermes");
     const plugin = join(fake.home, ".hermes", "plugins", "plannotator");
     mkdirSync(plugin, { recursive: true });
-    writeFileSync(join(plugin, "plugin.yaml"), readFileSync(join(import.meta.dir, "..", "..", "apps", "hermes-plugin", "plugin.yaml")));
+    writeFileSync(join(plugin, "plugin.yaml"), HERMES_PLUGIN_YAML);
     const failed = await connect({ FAKE_AGENT_FAIL: "hermes" });
     expect(failed.failed.map((entry) => entry.agent)).toEqual(["hermes"]);
     expect(failed.failed[0]!.reason).toContain("hermes config set plugins.entries.plannotator.allow_gateway_injection true exited with code 3");

@@ -26,11 +26,11 @@ This file is a map. The full guidance lives in focused guides under [`docs/agent
 
 ## Topic guides
 
-- [`project-and-development.md`](docs/agent-guides/project-and-development.md): repository map, server runtime, installation, development, Testing Rules, build, marketing site.
+- [`project-and-development.md`](docs/agent-guides/project-and-development.md): repository map, server runtime, installation, development, Testing Rules, build.
 - [`environment.md`](docs/agent-guides/environment.md): every environment variable and config-only setting.
-- [`plan-review.md`](docs/agent-guides/plan-review.md): plan review flow, Guides in VS Code, Pi plan review and the Pi `plannotator` tool.
+- [`plan-review.md`](docs/agent-guides/plan-review.md): plan review flow, unified `/planner` workflow, and decision gates.
 - [`claude-code-mod.md`](docs/agent-guides/claude-code-mod.md): the Claude Code hooks module (non-blocking flows, the `plannotator` tool, its Ask this session client and Inbox wake, version skew).
-- [`opencode-t3-and-codex.md`](docs/agent-guides/opencode-t3-and-codex.md): OpenCode 2 tool, T3 Code, Codex Stop hook.
+- [`opencode-t3-and-codex.md`](docs/agent-guides/opencode-t3-and-codex.md): T3 Code integration and Codex Stop hook.
 - [`code-review.md`](docs/agent-guides/code-review.md): code review flow and UI, Ask AI provider defaults, "Ask this session" (the session bridge and pull bridge).
 - [`annotate.md`](docs/agent-guides/annotate.md): annotate flow, bundles, drafts, strict gates, live app annotation.
 - [`inbox.md`](docs/agent-guides/inbox.md): index to the Plannotator Inbox guides (`inbox-*.md`).
