@@ -258,6 +258,8 @@ describe("annotate CLI on an occupied fixed port", () => {
           PLANNOTATOR_REMOTE: "1",
           PLANNOTATOR_PORT: String(blocker.port),
           PLANNOTATOR_BROWSER: NO_BROWSER,
+          // Exercises the legacy ephemeral fixed-port bind under PLANNOTATOR_REMOTE=1.
+          ASIS_UNIFIED_PLANNER: "0",
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -277,7 +279,7 @@ describe("annotate CLI on an occupied fixed port", () => {
   test("exits 1 with one line naming the port and PLANNOTATOR_PORT, no stack", async () => {
     const result = await runOnOccupiedPort([]);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(`port ${result.port} (PLANNOTATOR_PORT) is already in use`);
+    expect(result.stderr).toContain(`port ${result.port} (ASIS_PORT/PLANNOTATOR_PORT) is already in use`);
     // Only the usual "Resolved:" note precedes it; the failure itself is one line.
     expect(result.stderr.trim().split("\n").filter((line) => !line.startsWith("Resolved:"))).toHaveLength(1);
     expect(result.stderr).not.toMatch(/\n\s+at /);
@@ -408,6 +410,8 @@ describe("annotate CLI keeps stdout clean while a session is live", () => {
         PLANNOTATOR_REMOTE: "0",
         PLANNOTATOR_BROWSER: NO_BROWSER,
         PLANNOTATOR_AI: "disabled",
+        // Exercises the legacy ephemeral ready-URL contract without spawning an Inbox daemon.
+        ASIS_UNIFIED_PLANNER: "0",
       },
       stdout: "pipe",
       stderr: "pipe",

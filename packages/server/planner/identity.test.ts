@@ -11,6 +11,7 @@ import {
   resolvePlanIdentity,
   resolveProjectIdentity,
   resolveSessionThread,
+  resolveVisualProvider,
   type ResolvePlanIdentityInput,
 } from "./identity.ts";
 import { resolveRelativePathInsideRoot } from "./path-guard.ts";
@@ -259,5 +260,15 @@ test("explicit slugs are project-scoped and reject traversal, separators and NUL
   }
   for (const explicitPlanId of ["../escape", "a/b", "a\\b", "\0", "a..b", "a b", "a".repeat(81)]) {
     expect(() => identify({ explicitPlanId })).toThrow();
+  }
+});
+
+test("Antigravity metadata identifies the visual provider independently of T3 transport", () => {
+  for (const metadata of [{ conversationId: "ag-thread" }, { tool: { conversationId: "ag-thread" } }]) {
+    const env = { ANTIGRAVITY_SOURCE_METADATA: JSON.stringify(metadata) };
+    expect(resolveSessionThread({}, env)).toEqual({ provider: "antigravity", threadId: "ag-thread" });
+    const inT3 = { ...env, T3CODE_THREAD_ID: "mcp:launch:fixture" };
+    expect(resolveSessionThread({}, inT3)).toEqual({ provider: "t3", threadId: "mcp:launch:fixture" });
+    expect(resolveVisualProvider(inT3, "claude-code")).toBe("antigravity");
   }
 });

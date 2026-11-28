@@ -19,10 +19,12 @@ export interface GateDecisionResult {
 
 type GateNotFound = { ok: false; status: 404; error: "gate_not_found" };
 type GateClosed = { ok: false; status: 409; error: "gate_closed"; gateStatus: GateStatus };
+type GateSupersededWait = { ok: false; status: 409; error: "gate_superseded"; gateStatus: "superseded" };
 type WaitResult =
   | { ok: true; result: GateDecisionResult }
   | GateNotFound
   | GateClosed
+  | GateSupersededWait
   | { ok: false; status: 409; error: "gate_waiter_active"; gateStatus: GateStatus }
   | { ok: false; status: 499; error: "gate_orphaned"; gateStatus: "orphaned" };
 type ResolveResult =
@@ -31,7 +33,8 @@ type ResolveResult =
   | GateClosed
   | { ok: false; status: 409; error: "decision_in_progress"; gateStatus: "waiting" }
   | { ok: false; status: 404; error: "plan_not_found" }
-  | { ok: false; status: 409; error: "version_conflict"; expectedVersion: number; currentVersion: number; plan: PlanRecord; currentRound: PlanRoundRecord };
+  | { ok: false; status: 409; error: "version_conflict"; expectedVersion: number; currentVersion: number; plan: PlanRecord; currentRound: PlanRoundRecord }
+  | { ok: false; status: 409; error: "gate_superseded"; gateStatus: "superseded"; expectedVersion: number; currentVersion?: number; plan?: PlanRecord; currentRound?: PlanRoundRecord };
 
 type OrphanHandler = (gate: GateRecord) => void | Promise<void>;
 
@@ -52,6 +55,7 @@ const snapshot = (record: GateRecord): GateRecord => Object.freeze({
 });
 const notFound = (): GateNotFound => ({ ok: false, status: 404, error: "gate_not_found" });
 const closed = (entry: Entry): GateClosed => ({ ok: false, status: 409, error: "gate_closed", gateStatus: entry.record.status });
+const superseded = (): GateSupersededWait => ({ ok: false, status: 409, error: "gate_superseded", gateStatus: "superseded" });
 
 export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTimeoutMs = 60_000 } = {}) {
   const gates = new Map<string, Entry>();
@@ -84,9 +88,17 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
   }
 
   return {
-    openGate(input: Pick<GateRecord, "planId" | "version" | "agentMeta">, onOrphaned?: OrphanHandler): GateRecord {
+    openGate(
+      input: Pick<GateRecord, "planId" | "version" | "agentMeta">,
+      onOrphaned?: OrphanHandler,
+      gateId = randomBytes(16).toString("hex"),
+    ): GateRecord {
       if (stopped) throw new Error("Planner gate hub is stopped");
-      const gateId = randomBytes(16).toString("hex");
+      for (const entry of gates.values()) {
+        if (entry.record.planId !== input.planId || entry.record.status !== "waiting") continue;
+        close(entry, "superseded");
+        entry.waiter?.(superseded());
+      }
       const record: GateRecord = {
         ...input,
         ...(input.agentMeta ? { agentMeta: { ...input.agentMeta } } : {}),
@@ -104,19 +116,42 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       return snapshot(record);
     },
 
-    cancelGate(gateId: string): void {
-      const entry = gates.get(gateId);
-      if (!entry || entry.record.status !== "waiting") return;
-      close(entry, "cancelled");
-      entry.waiter?.(closed(entry));
+    isOpen(gateId: string): boolean {
+      return gates.get(gateId)?.record.status === "waiting";
     },
 
-    async resolveGate(gateId: string, payload: GateDecisionPayload, store: Pick<PlannerStoreLike, "applyDecision">,
+    async resolveGate(
+      gateId: string,
+      payload: GateDecisionPayload,
+      store: Pick<PlannerStoreLike, "applyDecision"> & Partial<Pick<PlannerStoreLike, "getPlan">>,
       write: (action: () => Promise<ResolveResult>) => Promise<ResolveResult> = (action) => action(),
       onResolved?: (gate: GateRecord, plan: PlanRecord) => void,
     ): Promise<ResolveResult> {
+      const buildSuperseded = async (planId: string, expectedVersion: number): Promise<ResolveResult> => {
+        const current = store.getPlan ? await store.getPlan(planId) : null;
+        return current
+          ? {
+              ok: false,
+              status: 409,
+              error: "gate_superseded",
+              gateStatus: "superseded",
+              expectedVersion,
+              currentVersion: current.plan.version,
+              plan: current.plan,
+              currentRound: current.currentRound,
+            }
+          : {
+              ok: false,
+              status: 409,
+              error: "gate_superseded",
+              gateStatus: "superseded",
+              expectedVersion,
+            };
+      };
+
       const entry = gates.get(gateId);
       if (!entry) return notFound();
+      if (entry.record.status === "superseded") return buildSuperseded(entry.record.planId, payload.expectedVersion);
       if (entry.record.status !== "waiting") return closed(entry);
       if (entry.resolving) return { ok: false, status: 409, error: "decision_in_progress", gateStatus: "waiting" };
 
@@ -125,18 +160,55 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       const { expectedVersion, approved, feedback, annotations } = payload;
       try {
         return await write(async () => {
+          if (entry.record.status === "superseded") return buildSuperseded(planId, expectedVersion);
           if (entry.record.status !== "waiting") return closed(entry);
+          if (entry.record.version !== expectedVersion) {
+            const current = store.getPlan ? await store.getPlan(planId) : null;
+            if (!current) return { ok: false, status: 404, error: "plan_not_found" };
+            if (current.plan.activeGateId !== gateId) {
+              return {
+                ok: false,
+                status: 409,
+                error: "gate_superseded",
+                gateStatus: "superseded",
+                expectedVersion,
+                currentVersion: current.plan.version,
+                plan: current.plan,
+                currentRound: current.currentRound,
+              };
+            }
+            return {
+              ok: false,
+              status: 409,
+              error: "version_conflict",
+              expectedVersion,
+              currentVersion: current.plan.version,
+              plan: current.plan,
+              currentRound: current.currentRound,
+            };
+          }
           const applied = await store.applyDecision({ planId, expectedVersion, approved, gateId });
           if (!applied.ok) {
             if (applied.reason === "not_found") return { ok: false, status: 404, error: "plan_not_found" };
+            if (applied.reason === "gate_superseded") {
+              return {
+                ok: false,
+                status: 409,
+                error: "gate_superseded",
+                gateStatus: "superseded",
+                expectedVersion,
+                currentVersion: applied.currentVersion,
+                plan: applied.plan,
+                currentRound: applied.currentRound,
+              };
+            }
             return { ok: false, status: 409, error: "version_conflict", expectedVersion, currentVersion: applied.currentVersion, plan: applied.plan, currentRound: applied.currentRound };
           }
-          entry.record.version = expectedVersion;
           close(entry, approved ? "approved" : "feedback");
           const result: GateDecisionResult = {
             gateId,
             planId,
-            version: expectedVersion,
+            version: entry.record.version,
             approved,
             ...(feedback === undefined ? {} : { feedback }),
             ...(annotations === undefined ? {} : { annotations }),
@@ -157,6 +229,7 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       const entry = gates.get(gateId);
       if (!entry) return notFound();
       if (entry.result) return { ok: true, result: entry.result };
+      if (entry.record.status === "superseded") return superseded();
       if (entry.record.status !== "waiting") return closed(entry);
       if (entry.waiter) return { ok: false, status: 409, error: "gate_waiter_active", gateStatus: entry.record.status };
 

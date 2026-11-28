@@ -203,22 +203,23 @@ describe("3. Version conflict and atomic decision", () => {
       const invalid = await decide(target, v2, true, { expectedVersion: version });
       expect(invalid.status).toBe(code);
       if (code === 409) expect(invalid.json()).toMatchObject({ error: "version_conflict", currentVersion: 2 });
-      expect((await health(target)).openGates).toBe(2);
+      expect((await health(target)).openGates).toBe(1);
       expect(wait.settled()).toBe(false);
     }
     for (const expectedVersion of [undefined, 0, -1, 1.5]) {
       const invalid = await decide(target, v2, true, { expectedVersion });
       expect(invalid.status).toBe(400);
-      expect((await health(target)).openGates).toBe(2);
+      expect((await health(target)).openGates).toBe(1);
       expect(wait.settled()).toBe(false);
     }
-    expect(firstWait.settled()).toBe(false);
-    firstWait.abort();
-    await expect(firstWait.result).rejects.toThrow();
-    await sse.waitFor("gate.orphaned", (event) => event.data.gate?.gateId === v1.gateId);
-    const orphaned = await decide(target, v1, true);
-    expect(orphaned.status).toBe(409);
-    expect(orphaned.json()).toEqual({ error: "gate_closed", status: "orphaned" });
+    const superseded = await firstWait.result;
+    expect(superseded.status).toBe(409);
+    expect(superseded.json()).toEqual({ error: "gate_superseded", status: "superseded" });
+    const staleGate = await decide(target, v1, true);
+    expect(staleGate.status).toBe(409);
+    expect(staleGate.json()).toMatchObject({
+      error: "gate_superseded", expectedVersion: 1, currentVersion: 2, plan: { activeGateId: v2.gateId },
+    });
     expect((await health(target)).openGates).toBe(1);
     expect((await planDetails(target, v2.planId)).plan.activeGateId).toBe(v2.gateId);
     expect(wait.settled()).toBe(false);
@@ -458,7 +459,7 @@ describe("7. Plan continuity and early decision", () => {
       expect(v1.isNewVersion).toBe(true);
       expect((await decide(target, v1, false, { feedback: "Revise" })).status).toBe(200);
       if (method === "bindThread") {
-        const bind = await sendHttpRequest(target, planPath(v1.planId), { method: "PATCH", body: { bindThread: "ag_acct2" } });
+        const bind = await sendHttpRequest(target, planPath(v1.planId), { method: "PATCH", headers: gateAuth(target), body: { bindThread: "ag_acct2" } });
         expect(bind.status).toBe(200);
       }
       const options = {

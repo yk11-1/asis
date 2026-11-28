@@ -402,7 +402,7 @@ async function serveInbox(
   dataDir: string,
   open: boolean,
   htmlContent: string | undefined,
-  plannerHtmlContent: string | undefined,
+  plannerHtmlContent: string | (() => string | undefined) | undefined,
   tailscale: boolean,
   connect: boolean,
 ): Promise<never> {
@@ -984,11 +984,7 @@ export async function runInboxCommand(args: readonly string[], assets: InboxComm
     if (connect) await connectRunningInbox(entry);
     process.exit(0);
   }
-  const plannerHtmlContent =
-    typeof assets.plannerHtmlContent === "function"
-      ? assets.plannerHtmlContent()
-      : assets.plannerHtmlContent;
-  return serveInbox(dataDir, !noOpen, assets.htmlContent?.(), plannerHtmlContent, tailscale, connect);
+  return serveInbox(dataDir, !noOpen, assets.htmlContent?.(), assets.plannerHtmlContent, tailscale, connect);
 }
 
 /**

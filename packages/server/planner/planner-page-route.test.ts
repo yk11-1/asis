@@ -209,3 +209,37 @@ describe("unified planner page routes and dual PackedApp assets", () => {
     }
   });
 });
+
+test("the configured localhost origin serves Planner and loads its bundle only after the page is requested", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "asis-planner-page-route-"));
+  dirs.push(dataDir);
+  const previousHost = process.env.ASIS_URL_HOST;
+  process.env.ASIS_URL_HOST = "plannotator.localhost";
+  let loads = 0;
+  try {
+    const server = await startInboxServer({
+      dataDir, port: 0, binaryPath: null, phones: false, htmlContent: INBOX_BUNDLE,
+      plannerHtmlContent: () => { loads++; return PLANNER_BUNDLE; },
+    });
+    servers.push(server);
+    const address = `http://127.0.0.1:${server.port}`;
+    const host = `plannotator.localhost:${server.port}`;
+    expect((await fetch(`${address}/api/planner/health`, { headers: { Host: host } })).status).toBe(200);
+    expect((await fetch(`${address}/assets/missing.js`)).status).toBe(404);
+    const redirected = await fetch(`${address}/planner?plan=selected`, {
+      redirect: "manual", headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" },
+    });
+    expect(redirected.status).toBe(307);
+    expect(redirected.headers.get("Location")).toBe(`http://${host}/planner?plan=selected`);
+    expect(loads).toBe(0);
+    for (const path of ["/planner", "/?plan=selected"]) {
+      const page = await fetch(address + path, { headers: { Host: host } });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("PLANNER_APP");
+    }
+    expect(loads).toBe(1);
+  } finally {
+    if (previousHost === undefined) delete process.env.ASIS_URL_HOST;
+    else process.env.ASIS_URL_HOST = previousHost;
+  }
+});

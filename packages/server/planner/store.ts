@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import {
   computeSha256,
+  effectiveLatestThreadBinding,
   extractPlanTitle,
   formatThreadBinding,
   isValidCanonicalPlanId,
@@ -11,9 +12,10 @@ import {
   resolvePlanIdentity,
   resolveProjectIdentity,
   resolveSessionThread,
+  resolveVisualProvider,
 } from "./identity.ts";
 import { assertNotSecretFilePath, isSecretPlanPath, readGuardedPlanDoc, resolveExternalPlanPath, resolveRelativePathInsideRoot } from "./path-guard.ts";
-import type { PlannerAgentMeta, PlannerProject, PlannerStoreLike, PlanRecord, PlanRoundRecord } from "./types.ts";
+import type { PlanFeedbackRecord, PlannerAgentMeta, PlannerProject, PlannerStoreLike, PlanRecord, PlanRoundRecord } from "./types.ts";
 
 function readJson(path: string): unknown {
   let content: string;
@@ -63,8 +65,20 @@ function isPlanRecord(value: unknown, planId: string): value is PlanRecord {
       || value.identitySource === "thread-binding" || value.identitySource === "path-fallback")
     && (value.relativePath === null || typeof value.relativePath === "string")
     && Array.isArray(value.threadBindings) && value.threadBindings.every((binding) => typeof binding === "string")
+    && (value.latestThreadBinding === undefined || value.latestThreadBinding === null || typeof value.latestThreadBinding === "string")
     && (value.activeGateId === null || typeof value.activeGateId === "string")
     && isAgentMeta(value.agentMeta) && typeof value.updatedAt === "string";
+}
+
+function isFeedbackRecord(value: unknown, planId: string): value is PlanFeedbackRecord {
+  return isObject(value)
+    && typeof value.id === "string" && value.id.length > 0
+    && value.planId === planId
+    && typeof value.version === "number" && Number.isSafeInteger(value.version) && value.version > 0
+    && typeof value.idempotencyKey === "string" && value.idempotencyKey.length > 0
+    && typeof value.feedback === "string"
+    && (value.delivery === "gate" || value.delivery === "t3_thread" || value.delivery === "inbox" || value.delivery === "stored")
+    && typeof value.createdAt === "string";
 }
 
 function isRoundRecord(value: unknown, version: number): value is PlanRoundRecord {
@@ -79,7 +93,7 @@ function privateDir(path: string): void {
   chmodSync(path, 0o700);
 }
 
-function writeJson(path: string, record: PlanRecord | PlanRoundRecord): void {
+function writeJson(path: string, record: PlanRecord | PlanRoundRecord | PlanFeedbackRecord[]): void {
   const tmp = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, JSON.stringify(record), { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -124,6 +138,37 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
 
   function roundPath(planId: string, version: number): string {
     return join(plansDir, planId, "rounds", `v${version}.json`);
+  }
+
+  function feedbackPath(planId: string): string {
+    return join(plansDir, planId, "feedback.json");
+  }
+
+  function readFeedbackRecords(planId: string): PlanFeedbackRecord[] {
+    if (!isValidCanonicalPlanId(planId)) return [];
+    const raw = readJson(feedbackPath(planId));
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw) || !raw.every((item) => isFeedbackRecord(item, planId))) {
+      throw new InvalidPlannerRecord(`Invalid feedback history for ${planId}`);
+    }
+    return raw;
+  }
+
+  function releaseBindingFromOtherPlans(projectId: string, keepPlanId: string, binding: string | null): void {
+    if (!binding) return;
+    for (const other of listPlansOnDisk()) {
+      if (other.projectId !== projectId || other.id === keepPlanId) continue;
+      const hasInList = other.threadBindings.includes(binding);
+      const isLatest = effectiveLatestThreadBinding(other) === binding;
+      if (!hasInList && !isLatest) continue;
+      const nextBindings = hasInList ? other.threadBindings.filter((b) => b !== binding) : other.threadBindings;
+      const nextLatest = isLatest ? null : other.latestThreadBinding;
+      writeJson(planPath(other.id), {
+        ...other,
+        threadBindings: nextBindings,
+        ...(nextLatest !== undefined ? { latestThreadBinding: nextLatest } : {}),
+      });
+    }
   }
 
   function readPlan(planId: string): PlanRecord | null {
@@ -212,9 +257,14 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
           relativePath,
           resolvedExternalPath,
           thread,
-          findThreadPlanId: (bindings) => listPlansOnDisk()
-            .filter((plan) => plan.projectId === projectId && bindings.some((binding) => plan.threadBindings.includes(binding)))
-            .sort(compareRecent)[0]?.id,
+          findThreadPlanId: (bindings) => {
+            const plans = listPlansOnDisk().filter((plan) => plan.projectId === projectId).sort(compareRecent);
+            for (const binding of bindings) {
+              const match = plans.find((plan) => effectiveLatestThreadBinding(plan) === binding) ??
+                plans.find((plan) => plan.threadBindings.includes(binding));
+              if (match) return match.id;
+            }
+          },
           contentSha256,
         });
         const existing = readPlan(id);
@@ -222,7 +272,11 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         const updatedAt = nowIso();
         const binding = thread ? formatThreadBinding(thread.threadId, thread.provider) : null;
         const threadBindings = addBinding(existing?.threadBindings ?? [], binding);
-        const provider = thread?.provider ?? input.provider?.trim().toLowerCase();
+        const latestThreadBinding = binding ?? (existing ? effectiveLatestThreadBinding(existing) : null);
+        const explicitVisualProvider = input.provider?.trim().toLowerCase() || undefined;
+        const provider = explicitVisualProvider
+          ?? (thread?.provider === "t3" && input.threadId === undefined ? resolveVisualProvider(process.env) : undefined)
+          ?? thread?.provider;
         const agentMeta: PlannerAgentMeta = {
           worktreePath,
           ...(provider && { provider }),
@@ -238,9 +292,11 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
             relativePath: relativePath ?? existing.relativePath,
             title: title || existing.title,
             threadBindings,
+            latestThreadBinding,
             agentMeta,
             updatedAt,
           };
+          releaseBindingFromOtherPlans(projectId, id, binding);
           writeJson(planPath(id), plan);
           return { plan, round, isNewVersion: false };
         }
@@ -261,6 +317,7 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
           identitySource,
           relativePath: relativePath ?? existing?.relativePath ?? null,
           threadBindings,
+          latestThreadBinding,
           activeGateId,
           agentMeta,
           createdAt: existing?.createdAt ?? updatedAt,
@@ -280,6 +337,7 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         privateDir(join(plansDir, id));
         privateDir(dirname(roundPath(id, version)));
         writeJson(roundPath(id, version), round);
+        releaseBindingFromOtherPlans(projectId, id, binding);
         writeJson(planPath(id), plan);
         return { plan, round, isNewVersion: true };
       });
@@ -332,15 +390,24 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     },
 
     updatePlan(planId, patch) {
-      return patchPlan(planId, (plan) => {
+      if (!isValidCanonicalPlanId(planId)) return Promise.resolve(null);
+      return withMutationLock(() => {
+        const plan = readPlan(planId);
+        if (!plan) return null;
         const binding = normalizeThreadId(patch.bindThread);
         if (patch.bindThread !== undefined && binding === null) throw new Error("Invalid thread binding");
-        return {
+        const updated: PlanRecord = {
+          ...plan,
           title: patch.title?.trim() || plan.title,
           pinned: patch.pinned ?? plan.pinned,
           status: patch.status ?? plan.status,
           threadBindings: addBinding(plan.threadBindings, binding),
+          latestThreadBinding: binding ?? effectiveLatestThreadBinding(plan),
+          updatedAt: nowIso(),
         };
+        releaseBindingFromOtherPlans(plan.projectId, plan.id, binding);
+        writeJson(planPath(planId), updated);
+        return updated;
       });
     },
 
@@ -354,6 +421,9 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         const plan = readPlan(planId);
         if (!plan) return { ok: false, reason: "not_found" };
         const currentRound = readRound(planId, plan.version);
+        if (plan.activeGateId !== gateId) {
+          return { ok: false, reason: "gate_superseded", currentVersion: plan.version, plan, currentRound };
+        }
         if (expectedVersion !== plan.version) {
           return { ok: false, reason: "version_conflict", currentVersion: plan.version, plan, currentRound };
         }
@@ -361,7 +431,7 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         const updated: PlanRecord = {
           ...plan,
           status: approved ? "approved" : "active",
-          activeGateId: plan.activeGateId === gateId ? null : plan.activeGateId,
+          activeGateId: null,
           updatedAt: nowIso(),
         };
         writeJson(planPath(planId), updated);
@@ -373,6 +443,30 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
       const plan = readPlan(planId);
       if (!plan) return { ok: false, status: 404, error: "Plan not found" };
       return readGuardedPlanDoc(plan.allowedRoot, requestedPath);
+    },
+
+    async listPlanFeedback(planId) {
+      return readFeedbackRecords(planId);
+    },
+
+    async recordPlanFeedback(planId, record, options) {
+      if (!isValidCanonicalPlanId(planId)) throw new Error("Invalid plan id");
+      return withMutationLock(() => {
+        const existing = readFeedbackRecords(planId);
+        const index = existing.findIndex((entry) => entry.idempotencyKey === record.idempotencyKey);
+        if (index !== -1) {
+          const previous = existing[index]!;
+          if (!options?.finalize || previous.delivery !== "stored") return { record: previous, replayed: true };
+          existing[index] = record;
+        } else {
+          existing.push(record);
+        }
+        privateDir(plannerDir);
+        privateDir(plansDir);
+        privateDir(join(plansDir, planId));
+        writeJson(feedbackPath(planId), existing);
+        return { record, replayed: false };
+      });
     },
   };
 }

@@ -3,6 +3,7 @@ export * from "./identity.ts";
 export * from "./path-guard.ts";
 export { createPlannerStore } from "./store.ts";
 export * from "./gate-hub.ts";
+export * from "./feedback.ts";
 export * from "./sse.ts";
 export * from "./router.ts";
 export * from "./client.ts";

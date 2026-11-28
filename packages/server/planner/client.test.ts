@@ -2,12 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
+import { readInboxRegistry, writeInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { inboxTurnedOnPath } from "@plannotator/shared/inbox/turned-on";
 import { removeStubbedHtml, stubHookDistHtml } from "../../../tests/helpers/hook-dist-stub";
 import { NO_BROWSER } from "../../../tests/helpers/no-browser";
 import { startInboxServer, type InboxServer } from "../inbox";
-import { acquireSingleInstanceLock, createPlannerClient, ensureUnifiedServer } from "./client";
+import { acquireSingleInstanceLock, createPlannerClient, ensureUnifiedServer, resolveDetachedSpawnArgs } from "./client";
 import type { PlanRecord } from "./types";
 
 const roots: string[] = [];
@@ -234,7 +234,7 @@ test("client opens a gate, receives an external HTTP decision and keeps its Inbo
   expect(await client.health()).toMatchObject({ ok: true, openGates: 0, port: instance.port });
 });
 
-for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT", "SIGTERM"] as const) {
+for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT", "SIGTERM", "superseded gate"] as const) {
   test(`unified annotate handles ${scenario}`, async () => {
     const cold = scenario === "detached cold start";
     const dataDir = makeRoot();
@@ -257,7 +257,7 @@ for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT",
     const cliPath = new URL("../../../apps/hook/server/index.ts", import.meta.url).pathname;
     const planId = "pln_0123456789abcdef01234567";
     const child = Bun.spawn([
-      process.execPath, cliPath, "annotate", cold ? "--unified" : `--plan=${planId}`, planPath,
+      process.execPath, cliPath, "annotate", ...(cold ? [] : [`--plan=${planId}`]), planPath,
       "--gate", "--json", "--require-approval", "--result-file", resultPath,
     ], {
       cwd: dataDir,
@@ -269,7 +269,7 @@ for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT",
         ASIS_PLANNER_PORT: "0",
         ASIS_BROWSER: NO_BROWSER,
         PLANNOTATOR_BROWSER: NO_BROWSER,
-        ASIS_UNIFIED_PLANNER: "0",
+        ASIS_UNIFIED_PLANNER: undefined,
         PLANNOTATOR_TEST_INBOX_ON: cold ? "0" : process.env.PLANNOTATOR_TEST_INBOX_ON,
         PLANNOTATOR_INBOX_CONNECT: undefined,
         T3CODE_THREAD_ID: cold ? "  " : "  t3-thread  ",
@@ -315,7 +315,10 @@ ${startup}`);
         expect(agents.status).toBe(200);
         expect(await agents.json()).toMatchObject({ connect_env_off: false });
       }
-      expect(plan).toMatchObject({ agentMeta: { threadId: cold ? "codex-thread" : "t3-thread", branch: "planner-branch" } });
+      expect(plan).toMatchObject({
+        latestThreadBinding: cold ? "codex:codex-thread" : "t3:t3-thread",
+        agentMeta: { provider: "codex", threadId: cold ? "codex-thread" : "t3-thread", branch: "planner-branch" },
+      });
       const base = `http://127.0.0.1:${port}/api/planner`;
       if (scenario === "SIGINT" || scenario === "SIGTERM") {
         // Let the CLI's HTTP waiter attach before interrupting the process.
@@ -334,6 +337,20 @@ ${startup}`);
         expect(current).toMatchObject({ status: "active", activeGateId: null });
         return;
       }
+      if (scenario === "superseded gate") {
+        const replacement = await createPlannerClient({ dataDir }).openGate({
+          cwd: dataDir, markdown: "# A newer revision", explicitPlanId: plan.id,
+        });
+        expect(replacement.version).toBe(2);
+        expect(await child.exited).toBe(1);
+        expect(JSON.parse(await stdout)).toMatchObject({
+          approved: false, planId: plan.id, gateId: plan.activeGateId, reason: "gate_superseded",
+        });
+        expect(JSON.parse(readFileSync(resultPath, "utf8"))).toMatchObject({ decision: "dismissed", approved: false });
+        expect(await stderr).toContain("was superseded by a newer gate");
+        expect((await (await fetch(`${base}/plans/${plan.id}`)).json()).plan.activeGateId).toBe(replacement.gateId);
+        return;
+      }
       const decision = await fetch(`${base}/gates/${plan.activeGateId}/decision`, {
         method: "POST",
         body: JSON.stringify({ approved: true, expectedVersion: plan.version, feedback: "Approved by HTTP test" }),
@@ -341,8 +358,8 @@ ${startup}`);
       expect(decision.status).toBe(200);
       expect(await child.exited).toBe(0);
       expect(await stderr).toContain(`  Plannotator session ready: http://localhost:${port}/planner?plan=${plan.id}`);
-      expect(JSON.parse(await stdout)).toEqual({ decision: "approved", feedback: "Approved by HTTP test" });
-      expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({ decision: "approved", feedback: "Approved by HTTP test" });
+      expect(JSON.parse(await stdout)).toEqual({ decision: "approved", feedback: "Approved by HTTP test", planId: plan.id });
+      expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({ decision: "approved", feedback: "Approved by HTTP test", planId: plan.id });
       expect((await fetch(`${base}/health`)).status).toBe(200);
     } finally {
       child.kill("SIGKILL");
@@ -393,4 +410,29 @@ test("annotate parses --plan before removing --gate and refuses incompatible exp
   } finally {
     removeStubbedHtml(stubs);
   }
+});
+
+test("a registered old Inbox fails fast without trying another process", async () => {
+  const dataDir = makeRoot();
+  const old = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 404 }) });
+  try {
+    writeInboxRegistry(dataDir, {
+      v: 1, pid: process.pid, port: old.port, url: `http://localhost:${old.port}/`,
+      version: "0.0.1", token: "a".repeat(64), serverSession: "legacy", startedAt: new Date().toISOString(),
+    });
+    let starts = 0;
+    const began = performance.now();
+    await expect(ensureUnifiedServer({ dataDir, startTimeoutMs: 700, spawnServer: async () => { starts++; } }))
+      .rejects.toThrow(`Asis Inbox on :${old.port} predates unified planner; run 'asis inbox restart'`);
+    expect(starts).toBe(0);
+    expect(performance.now() - began).toBeLessThan(1000);
+  } finally {
+    old.stop(true);
+  }
+});
+
+test("the detached Inbox command does not pass compiled Bun's virtual entry as an argument", () => {
+  expect(resolveDetachedSpawnArgs("/$bunfs/root/cli.ts", () => true)).toEqual([]);
+  expect(resolveDetachedSpawnArgs("C:\\~BUN\\root\\cli.ts", () => true)).toEqual([]);
+  expect(resolveDetachedSpawnArgs("/project/cli.ts", () => true)).toEqual(["/project/cli.ts"]);
 });

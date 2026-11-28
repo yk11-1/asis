@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startInboxServer, type InboxServer } from "../inbox";
+import type { PlannerT3LocalLike } from "./feedback.ts";
 import type { PlannerStoreLike } from "./types.ts";
 import type { OpenedPlannerGate } from "./client";
 import { createGateHub } from "./gate-hub";
@@ -26,8 +27,15 @@ function makeRoot() {
   return root;
 }
 
-async function fixture(root = makeRoot(), plannerStore?: PlannerStoreLike) {
-  const inbox = await startInboxServer({ dataDir: root, port: 0, binaryPath: null, phones: false, plannerStore });
+async function fixture(root = makeRoot(), plannerStore?: PlannerStoreLike, plannerT3Local?: PlannerT3LocalLike) {
+  const inbox = await startInboxServer({
+    dataDir: root,
+    port: 0,
+    binaryPath: null,
+    phones: false,
+    plannerStore,
+    plannerT3Local,
+  });
   servers.push(inbox);
   const origin = `http://127.0.0.1:${inbox.port}`;
   const request = (path: string, options?: RequestInit) => fetch(origin + "/api/planner" + path, options);
@@ -129,14 +137,23 @@ test("all planner reads and writes round-trip a real Markdown document with matc
   expect((await request(`${planPath}/doc`)).status).toBe(400);
   expect((await request(`${planPath}/doc?path=../outside`)).status).toBe(403);
   expect((await request(`${planPath}/doc?path=missing.md`)).status).toBe(404);
+  const optional = await request(`${planPath}/doc?path=missing.md&optional=1`);
+  expect(optional.status).toBe(200);
+  expect(await optional.json()).toEqual({ exists: false, content: null });
+  expect((await request(`${planPath}/doc?path=../outside&optional=1`)).status).toBe(403);
 
   sent = performance.now();
-  const patch = await request(planPath, {
+  const unauthBind = await request(planPath, {
     method: "PATCH", headers: { Origin: origin, "Sec-Fetch-Site": "same-origin" },
+    body: JSON.stringify({ bindThread: "thread_42" }),
+  });
+  expect(unauthBind.status).toBe(401);
+  const patch = await request(planPath, {
+    method: "PATCH", headers: { Origin: origin, "Sec-Fetch-Site": "same-origin", Authorization: `Bearer ${inbox.registry.token}` },
     body: JSON.stringify({ title: "Renamed", pinned: true, bindThread: "thread_42" }),
   });
   expect(patch.status).toBe(200);
-  expect(await patch.json()).toMatchObject({ plan: { title: "Renamed", pinned: true, threadBindings: expect.arrayContaining(["thread_42"]) } });
+  expect(await patch.json()).toMatchObject({ plan: { title: "Renamed", pinned: true, threadBindings: expect.arrayContaining(["thread_42"]), latestThreadBinding: "thread_42" } });
   expect(await sse.next("plan.updated")).toMatchObject({ plan: { title: "Renamed" } });
   expect(performance.now() - sent).toBeLessThan(100);
 
@@ -216,7 +233,7 @@ test("invalid gate and patch inputs from the real store return 400", async () =>
   }
   const gate = await open("invalid-binding");
   const patch = await request(`/plans/${gate.planId}`, {
-    method: "PATCH", body: JSON.stringify({ bindThread: "invalid\0binding" }),
+    method: "PATCH", headers: token, body: JSON.stringify({ bindThread: "invalid\0binding" }),
   });
   expect(patch.status).toBe(400);
   expect(await patch.json()).toEqual({ error: "Invalid thread binding" });
@@ -338,7 +355,7 @@ test("body cap and schema reject malformed inputs without mutating state", async
     const open = await post("/gates", { markdown: "", cwd: root, explicitPlanId: value }, token);
     expect(await open.json()).toEqual({ error: "invalid_plan" });
     expect(open.status).toBe(400);
-    const patch = await request("/plans/id", { method: "PATCH", body: JSON.stringify({ bindThread: value }) });
+    const patch = await request("/plans/id", { method: "PATCH", headers: token, body: JSON.stringify({ bindThread: value }) });
     expect(await patch.json()).toEqual({ error: "invalid_patch" });
     expect(patch.status).toBe(400);
   }
@@ -376,48 +393,54 @@ test("closing a real SSE connection leaves the CLI lease alive", async () => {
   expect(await (await waiting).json()).toMatchObject({ gateId: gate.gateId, approved: true });
 });
 
-test("aborting the HTTP wait orphans its gate and preserves the newer gate and both rounds", async () => {
+test("supersedes the old waiter, then orphans only the current gate if its waiter aborts", async () => {
   const { request, open, wait, decide, health } = await fixture();
   const first = await open("revisions", "# First");
+  const previousWait = wait(first.gateId, AbortSignal.timeout(1000));
   const second = await open("revisions", "# Second");
+  const superseded = await previousWait;
+  expect(superseded.status).toBe(409);
+  expect(await superseded.json()).toEqual({ error: "gate_superseded", status: "superseded" });
+  expect((await health()).openGates).toBe(1);
   const sse = await connectSse(request);
   await sse.next("ready");
 
-  for (const gate of [first, second]) {
-    const controller = new AbortController();
-    const waiting = wait(gate.gateId, controller.signal);
-    void waiting.catch(() => {});
-    await Bun.sleep(30);
-    const sent = performance.now();
-    controller.abort();
-    await expect(waiting).rejects.toThrow();
-    expect(await sse.next("gate.orphaned")).toMatchObject({ gate: { gateId: gate.gateId, status: "orphaned" } });
-    expect(performance.now() - sent).toBeLessThan(100);
-    const activeGateId = gate === first ? second.gateId : null;
-    expect(await (await request(`/plans/${first.planId}`)).json()).toMatchObject({
-      plan: { status: activeGateId ? "waiting" : "active", version: 2, activeGateId },
-      currentRound: { content: "# Second" },
-      rounds: [{ version: 1 }, { version: 2 }],
-    });
-    const decision = await decide(gate.gateId, { approved: true, expectedVersion: 2 });
-    expect(decision.status).toBe(409);
-    expect(await decision.json()).toEqual({ error: "gate_closed", status: "orphaned" });
-  }
-  expect(await health()).toMatchObject({ openGates: 0 });
+  const controller = new AbortController();
+  const waiting = wait(second.gateId, controller.signal);
+  void waiting.catch(() => {});
+  await Bun.sleep(30);
+  controller.abort();
+  await expect(waiting).rejects.toThrow();
+  expect(await sse.next("gate.orphaned")).toMatchObject({ gate: { gateId: second.gateId, status: "orphaned" } });
+  expect(await (await request(`/plans/${first.planId}`)).json()).toMatchObject({
+    plan: { status: "active", version: 2, activeGateId: null },
+    currentRound: { content: "# Second" },
+    rounds: [{ version: 1 }, { version: 2 }],
+  });
+  const decision = await decide(second.gateId, { approved: true, expectedVersion: 2 });
+  expect(decision.status).toBe(409);
+  expect(await decision.json()).toEqual({ error: "gate_closed", status: "orphaned" });
+  expect((await health()).openGates).toBe(0);
   await sse.reader.cancel();
 });
 
-test("HTTP stale decisions expose the current round and a matching retry succeeds", async () => {
+test("HTTP distinguishes stale versions from superseded gates and accepts the current gate", async () => {
   const { open, decide, wait } = await fixture();
   const first = await open("retry", "# v1");
-  await open("retry", "# v2");
-  const stale = await decide(first.gateId, { approved: true, expectedVersion: 1 });
+  const second = await open("retry", "# v2");
+  const stale = await decide(second.gateId, { approved: true, expectedVersion: 1 });
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({
     error: "version_conflict", expectedVersion: 1, currentVersion: 2, currentRound: { content: "# v2" },
   });
-  expect((await decide(first.gateId, { approved: true, expectedVersion: 2 })).status).toBe(200);
-  expect(await (await wait(first.gateId)).json()).toMatchObject({ approved: true, version: 2 });
+  const superseded = await decide(first.gateId, { approved: true, expectedVersion: 2 });
+  expect(superseded.status).toBe(409);
+  expect(await superseded.json()).toMatchObject({
+    error: "gate_superseded", expectedVersion: 2, currentVersion: 2,
+    plan: { activeGateId: second.gateId }, currentRound: { content: "# v2" },
+  });
+  expect((await decide(second.gateId, { approved: true, expectedVersion: 2 })).status).toBe(200);
+  expect(await (await wait(second.gateId)).json()).toMatchObject({ approved: true, version: 2 });
 });
 
 test("a planner store exception leaves Inbox health available", async () => {
@@ -484,4 +507,126 @@ test("SSE pre-abort, peer abort, heartbeat and hub teardown own their subscripti
   hub.closeAll();
   expect(hub.clientCount()).toBe(0);
   expect(await second.read()).toMatchObject({ done: true });
+});
+
+test("feedback prefers the waiter, then sends to the one exact T3 thread and persists replays", async () => {
+  const sends: Array<[string, string]> = [];
+  const t3Local: PlannerT3LocalLike = {
+    running: () => true,
+    async send(thread, body) { sends.push([thread, body]); return { sent: true }; },
+  };
+  const { inbox, root, request, post, token, wait } = await fixture(makeRoot(), undefined, t3Local);
+  const open = await post("/gates", {
+    cwd: root, markdown: "# T3 feedback", threadId: "thread-a", threadProvider: "t3", provider: "codex",
+  }, token);
+  expect(open.status).toBe(201);
+  const gate = await open.json() as OpenedPlannerGate;
+  const path = `/plans/${gate.planId}`;
+  const feedback = (idempotencyKey: string, extra = {}) =>
+    post(`${path}/feedback`, { idempotencyKey, expectedVersion: 1, feedback: "Revise step 2", ...extra });
+
+  expect(await (await request(path)).json()).toMatchObject({
+    plan: { latestThreadBinding: "t3:thread-a", agentMeta: { provider: "codex" } },
+    feedbackTarget: { kind: "gate", gateId: gate.gateId, version: 1 },
+  });
+  expect((await feedback("injection", { targetInboxThreadId: "other" })).status).toBe(400);
+  const stale = await feedback("stale", { expectedVersion: 2 });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: "version_conflict", currentVersion: 1, currentRound: { content: "# T3 feedback" } });
+  const throughGate = await feedback("first");
+  expect(throughGate.status).toBe(200);
+  expect(await throughGate.json()).toMatchObject({ delivery: "gate", gateId: gate.gateId });
+  expect(await (await wait(gate.gateId)).json()).toMatchObject({ approved: false, feedback: "Revise step 2" });
+  expect(sends).toEqual([]);
+  expect(await (await feedback("first")).json()).toMatchObject({ delivery: "gate", replayed: true });
+
+  const attempts = await Promise.all(Array.from({ length: 6 }, () => feedback("second", {
+    annotations: [{ type: "COMMENT", text: "Use the old schema", originalText: "step 2" }],
+  })));
+  const receipts = await Promise.all(attempts.map(async (response) => {
+    expect(response.status).toBe(200);
+    return await response.json();
+  }));
+  expect(receipts.filter((entry) => !entry.replayed)).toHaveLength(1);
+  expect(receipts.every((entry) => entry.delivery === "t3_thread" && entry.threadId === "thread-a")).toBe(true);
+  expect(sends).toHaveLength(1);
+  expect(sends[0]![0]).toBe("thread-a");
+  expect(sends[0]![1].startsWith(`[Asis Feedback · Plan "T3 feedback" · ${gate.planId} · v1]`)).toBe(true);
+  expect(sends[0]![1]).toContain("Use the old schema");
+
+  inbox.stop();
+  const restarted = await fixture(root, undefined, t3Local);
+  const replay = await restarted.post(`${path}/feedback`, {
+    idempotencyKey: "second", expectedVersion: 1, feedback: "Different body on retry",
+  });
+  expect(await replay.json()).toMatchObject({
+    delivery: "t3_thread", persistedFeedbackId: receipts[0].persistedFeedbackId, replayed: true,
+  });
+  const details = await (await restarted.request(path)).json();
+  expect(details.feedbackHistory.map((entry: { idempotencyKey: string }) => entry.idempotencyKey)).toEqual(["first", "second"]);
+  expect(sends).toHaveLength(1);
+});
+
+test("feedback stores an ambiguous T3 result without also sending to an Inbox thread", async () => {
+  const t3Local: PlannerT3LocalLike = {
+    running: () => true,
+    async send() { return { unknown: "no answer" }; },
+  };
+  const { inbox, root, open, decide, token, request, post } = await fixture(makeRoot(), undefined, t3Local);
+  const gate = await open("ambiguous");
+  await decide(gate.gateId, { approved: true, expectedVersion: 1 });
+  const project = inbox.store.ensureProject({ name: "planner", root });
+  const thread = inbox.store.sendMessage({ project_id: project.id, subject: "Matching T3", body: "Initial",
+    author: { kind: "agent", host: "t3", session: "thread-a" }, idempotency_key: "initial",
+  }).message;
+  const path = `/plans/${gate.planId}`;
+  expect((await request(path, { method: "PATCH", headers: token, body: JSON.stringify({ bindThread: "t3:thread-a" }) })).status).toBe(200);
+  const response = await post(`${path}/feedback`, { idempotencyKey: "ambiguous", expectedVersion: 1, feedback: "Keep me" });
+  expect(await response.json()).toMatchObject({ delivery: "stored", deliveryNote: "t3_unreachable" });
+  expect(inbox.store.thread(thread.thread_id)?.messages).toHaveLength(1);
+  expect(await (await request(path)).json()).toMatchObject({ pendingFeedback: [{ feedback: "Keep me" }] });
+  expect(existsSync(join(root, "planner", "plans", gate.planId, "feedback.json"))).toBe(true);
+});
+
+test("Inbox feedback goes only to the exact owner session, with no project fallback", async () => {
+  const { inbox, root, open, decide, request, post, token } = await fixture();
+  const gate = await open("inbox-recipient");
+  expect((await decide(gate.gateId, { approved: true, expectedVersion: 1 })).status).toBe(200);
+  const project = inbox.store.ensureProject({ name: "planner", root });
+  const makeThread = (subject: string, session: string) => inbox.store.sendMessage({
+    project_id: project.id, subject, body: "Initial",
+    author: { kind: "agent", host: "codex", session },
+  }).message;
+  const owner = makeThread("Recipient", "owner-session");
+  const neighbor = makeThread("Neighbor", "other-session");
+  inbox.store.sendReply(owner.id, {
+    words: "Add a participant",
+    idempotency_key: "join-neighbor",
+    tags: [{ host: "codex", session: "other-session", wakes: true, joined: true }],
+  });
+  expect(inbox.store.addedSessions(owner.thread_id).map((tag) => tag.session)).toEqual(["other-session"]);
+  const path = `/plans/${gate.planId}`;
+  const postFeedback = (idempotencyKey: string) => post(`${path}/feedback`, {
+    idempotencyKey, expectedVersion: 1, feedback: "Only for this plan",
+  });
+  expect(await (await postFeedback("unbound")).json()).toMatchObject({ delivery: "stored" });
+  expect((await request(path, {
+    method: "PATCH", headers: token, body: JSON.stringify({ bindThread: "codex:owner-session" }),
+  })).status).toBe(200);
+  expect(await (await request(path)).json()).toMatchObject({
+    feedbackTarget: { kind: "inbox", inboxThreadId: owner.thread_id, session: "owner-session", host: "codex", wakes: false },
+  });
+  const receipt = await postFeedback("exact");
+  expect(receipt.status).toBe(200);
+  expect(await receipt.json()).toMatchObject({ delivery: "inbox", inboxThreadId: owner.thread_id, wakes: false });
+  expect(await (await postFeedback("exact")).json()).toMatchObject({ delivery: "inbox", replayed: true });
+  const ownerMessages = inbox.store.thread(owner.thread_id)!.messages;
+  expect(ownerMessages).toHaveLength(3);
+  expect(ownerMessages[2]).toMatchObject({
+    to: { host: "codex", session: "owner-session" },
+    idempotency_key: `planner-feedback:${gate.planId}:exact`,
+  });
+  expect(ownerMessages[2]?.body).toContain("Only for this plan");
+  expect(ownerMessages[2]?.tags).toBeUndefined();
+  expect(inbox.store.thread(neighbor.thread_id)?.messages).toHaveLength(1);
 });

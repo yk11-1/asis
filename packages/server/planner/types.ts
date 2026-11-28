@@ -36,6 +36,7 @@ export interface PlanRecord {
   identitySource: PlanIdentitySource;
   relativePath: string | null;
   threadBindings: string[];
+  latestThreadBinding?: string | null;
   activeGateId: string | null;
   agentMeta: PlannerAgentMeta | null;
   createdAt: string;
@@ -51,7 +52,34 @@ export interface PlanRoundRecord {
   agentMeta?: PlannerAgentMeta | null;
 }
 
-export type GateStatus = "waiting" | "approved" | "feedback" | "orphaned" | "cancelled";
+export type GateStatus = "waiting" | "approved" | "feedback" | "orphaned" | "cancelled" | "superseded";
+
+export type PlanFeedbackTarget =
+  | { kind: "gate"; gateId: string; version: number }
+  | { kind: "t3_thread"; threadId: string; label: string; reachable: boolean }
+  | { kind: "inbox"; inboxThreadId: string; label: string; session: string | null; host: string | null; wakes: boolean }
+  | { kind: "stored" };
+
+export type PlanFeedbackDelivery = "gate" | "t3_thread" | "inbox" | "stored";
+export type PlanFeedbackDeliveryNote = "t3_unreachable" | "t3_thread_gone";
+
+export interface PlanFeedbackRecord {
+  id: string;
+  planId: string;
+  version: number;
+  idempotencyKey: string;
+  feedback: string;
+  annotations?: unknown[];
+  delivery: PlanFeedbackDelivery;
+  deliveryNote?: PlanFeedbackDeliveryNote;
+  gateId?: string;
+  threadId?: string;
+  inboxThreadId?: string;
+  messageId?: string;
+  label?: string;
+  wakes?: boolean;
+  createdAt: string;
+}
 
 export interface GateRecord {
   gateId: string;
@@ -78,6 +106,7 @@ export interface UpsertPlanRoundInput {
   explicitPlanId?: string;
   title?: string;
   threadId?: string;
+  threadProvider?: string;
   provider?: string;
   branch?: string;
   appliedFeedbackRef?: string | null;
@@ -114,7 +143,7 @@ export interface PlannerStoreLike {
     | { ok: false; reason: "not_found" }
     | {
         ok: false;
-        reason: "version_conflict";
+        reason: "version_conflict" | "gate_superseded";
         currentVersion: number;
         plan: PlanRecord;
         currentRound: PlanRoundRecord;
@@ -127,4 +156,10 @@ export interface PlannerStoreLike {
     | { ok: true; resolvedPath: string; content: string }
     | { ok: false; status: 400 | 403 | 404; error: string }
   >;
+  listPlanFeedback(planId: string): Promise<PlanFeedbackRecord[]>;
+  recordPlanFeedback(
+    planId: string,
+    record: PlanFeedbackRecord,
+    options?: { finalize: true },
+  ): Promise<{ record: PlanFeedbackRecord; replayed: boolean }>;
 }

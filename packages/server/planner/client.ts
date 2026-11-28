@@ -7,8 +7,30 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { withoutRexPane } from "../inbox-launch-env";
 import { INBOX_REX_SERVER_ENV, inboxRexServerSocket } from "../inbox-rex-where";
-import type { UpsertPlanRoundInput } from "./types.ts";
+import type { PlanFeedbackTarget, PlanRecord, PlanRoundRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
 import type { GateDecisionResult } from "./gate-hub";
+
+export class LegacyInboxDaemonError extends Error {
+  readonly port: number;
+  constructor(port: number) {
+    super(`Asis Inbox on :${port} predates unified planner; run 'asis inbox restart'`);
+    this.name = "LegacyInboxDaemonError";
+    this.port = port;
+  }
+}
+
+export class PlannerRequestError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly body: unknown;
+  constructor(message: string, status: number, code: string, body: unknown) {
+    super(message);
+    this.name = "PlannerRequestError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
 
 interface LockOwner {
   pid: number;
@@ -213,21 +235,52 @@ async function probe(dataDir: string, timeout: number, signal?: AbortSignal): Pr
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, probeTimeout]) : probeTimeout,
     });
+    if (response.status === 404) {
+      let legacyLive = typeof entry.pid === "number" && entry.pid > 0 && isPidAlive(entry.pid);
+      if (!legacyLive) {
+        const healthTimeout = AbortSignal.timeout(Math.min(300, timeout));
+        try {
+          const inboxHealth = await fetch(`http://127.0.0.1:${entry.port}/api/inbox/health`, {
+            redirect: "error",
+            signal: signal ? AbortSignal.any([signal, healthTimeout]) : healthTimeout,
+          });
+          legacyLive = inboxHealth.status === 200;
+        } catch {
+          signal?.throwIfAborted();
+        }
+      }
+      if (legacyLive) throw new LegacyInboxDaemonError(entry.port);
+      return null;
+    }
     const health = await response.json() as Partial<PlannerHealth> | null;
     if (response.status !== 200 || health?.ok !== true || health.mode !== "unified" ||
         health.port !== entry.port || health.pid !== entry.pid) return null;
     // A replacement may have published a fresh token at the same address.
     if (readInboxRegistry(dataDir)?.token !== entry.token) return null;
     return { port: entry.port, url: entry.url, token: entry.token, pid: entry.pid };
-  } catch {
+  } catch (error) {
+    if (error instanceof LegacyInboxDaemonError) throw error;
     signal?.throwIfAborted();
     return null;
   }
 }
 
+export function isBunfsScriptPath(script: string | undefined): boolean {
+  if (!script) return false;
+  const normalized = script.replace(/\\/g, "/");
+  return normalized.startsWith("/$bunfs/") || /^\/?[A-Za-z]:\/(?:\$bunfs|~BUN)\//i.test(normalized);
+}
+
+export function resolveDetachedSpawnArgs(
+  script: string | undefined = process.argv[1],
+  pathExists: (path: string) => boolean = existsSync,
+): string[] {
+  if (!script || isBunfsScriptPath(script)) return [];
+  return /\.(?:[cm]?[jt]s)$/.test(script) && pathExists(script) ? [resolve(script)] : [];
+}
+
 function spawnDetached({ dataDir, env }: SpawnOptions): Promise<void> {
-  const script = process.argv[1];
-  const args = script && /\.(?:[cm]?[jt]s)$/.test(script) && existsSync(script) ? [resolve(script)] : [];
+  const args = resolveDetachedSpawnArgs(process.argv[1]);
   const cwd = join(dataDir, "inbox");
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const log = openSync(join(cwd, "planner-start.log"), "a", 0o600);
@@ -374,7 +427,8 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: string } | null;
       if (response.status === 401 && server === instance) server = undefined;
-      throw new Error(`Asis planner: ${body?.error ?? "request_failed"} (HTTP ${response.status})`);
+      const code = body?.error ?? "request_failed";
+      throw new PlannerRequestError(`Asis planner: ${code} (HTTP ${response.status})`, response.status, code, body);
     }
     return await response.json() as T;
   }
@@ -389,12 +443,35 @@ export function createPlannerClient(options: EnsureOptions = {}) {
   }
   const waitGate = (gateId: string, { signal }: WaitOptions = {}) =>
     request<GateDecisionResult>(`/gates/${encodeURIComponent(gateId)}/wait`, { signal }, true);
+  const getPlan = (planId: string, { signal }: WaitOptions = {}) =>
+    request<{
+      plan: PlanRecord;
+      currentRound: PlanRoundRecord;
+      rounds: Array<Omit<PlanRoundRecord, "content">>;
+      feedbackTarget: PlanFeedbackTarget;
+    }>(`/plans/${encodeURIComponent(planId)}`, { signal });
+  const updatePlan = (
+    planId: string,
+    patch: { title?: string; pinned?: boolean; status?: PlanStatus; bindThread?: string },
+    { signal }: WaitOptions = {},
+  ) =>
+    request<{ plan: PlanRecord }>(`/plans/${encodeURIComponent(planId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+      signal,
+    }, true);
+  const bindPlanThread = (planId: string, bindThread: string, waitOptions?: WaitOptions) =>
+    updatePlan(planId, { bindThread }, waitOptions);
 
   return {
     ensureServer,
     health: () => request<PlannerHealth>("/health", { signal: AbortSignal.timeout(1000) }),
     openGate,
     waitGate,
+    getPlan,
+    updatePlan,
+    bindPlanThread,
     async openAndWaitGate(input: UpsertPlanRoundInput, { signal, onOpened }: OpenAndWaitOptions = {}) {
       signal?.throwIfAborted();
       const opened = await openGate(input, { signal });

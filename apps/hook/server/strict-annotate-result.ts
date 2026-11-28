@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 export interface AnnotateOutcome {
   feedback: string;
+  planId?: string;
   exit?: boolean;
   approved?: boolean;
   /** The editor's Done with nothing to send. Read only by the host result
@@ -70,16 +71,19 @@ export function annotateStartupFailureExitCode(
 export function serializeStrictAnnotateResult(
   result: AnnotateOutcome,
 ): string {
+  const plan = result.planId ? { planId: result.planId } : {};
   if (result.approved) {
     return JSON.stringify({
       decision: "approved",
       ...(result.feedback ? { feedback: result.feedback } : {}),
+      ...plan,
     });
   }
-  if (result.exit) return JSON.stringify({ decision: "dismissed" });
+  if (result.exit) return JSON.stringify({ decision: "dismissed", ...plan });
   return JSON.stringify({
     decision: "annotated",
     feedback: result.feedback || "",
+    ...plan,
   });
 }
 

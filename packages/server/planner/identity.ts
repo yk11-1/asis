@@ -7,7 +7,7 @@ import {
   resolveInboxProjectRoot,
   type InboxGitRunner,
 } from "../inbox-project-root.ts";
-import type { PlanIdentitySource, UpsertPlanRoundInput } from "./types.ts";
+import type { PlanRecord, PlanIdentitySource, UpsertPlanRoundInput } from "./types.ts";
 
 export function computeSha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -121,19 +121,60 @@ export interface SessionThread {
   provider?: string;
 }
 
+export const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+export function isValidProviderName(value: string): boolean {
+  return PROVIDER_NAME_RE.test(value);
+}
+
 export function normalizeThreadId(value: string | undefined): string | null {
   if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) return null;
   const id = value.trim();
   return id.length > 0 && id.length <= 256 ? id : null;
 }
 
+export function extractAntigravityMetadataConversationId(raw: string | undefined): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const metadata = parsed as { conversationId?: unknown; tool?: { conversationId?: unknown } };
+  for (const value of [metadata.tool?.conversationId, metadata.conversationId]) {
+    const conversationId = normalizeThreadId(typeof value === "string" ? value : undefined);
+    if (conversationId) return conversationId;
+  }
+  return null;
+}
+
+export function resolveVisualProvider(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  fallbackOrigin?: string,
+): string | undefined {
+  const override = env.ASIS_ORIGIN?.trim() || env.PLANNOTATOR_ORIGIN?.trim();
+  if (override) return override.toLowerCase();
+  if (normalizeThreadId(env.CODEX_THREAD_ID)) return "codex";
+  if (
+    normalizeThreadId(env.ANTIGRAVITY_CONVERSATION_ID) ||
+    extractAntigravityMetadataConversationId(env.ANTIGRAVITY_SOURCE_METADATA)
+  ) {
+    return "antigravity";
+  }
+  const fallback = fallbackOrigin?.trim().toLowerCase();
+  return fallback || undefined;
+}
+
 export function resolveSessionThread(
-  input: Pick<UpsertPlanRoundInput, "threadId" | "provider">,
+  input: Pick<UpsertPlanRoundInput, "threadId" | "threadProvider" | "provider">,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): SessionThread | null {
   if (input.threadId !== undefined) {
     const threadId = normalizeThreadId(input.threadId);
-    return threadId ? { threadId, provider: input.provider?.trim().toLowerCase() || undefined } : null;
+    const bindingProvider = input.threadProvider?.trim().toLowerCase() || input.provider?.trim().toLowerCase() || undefined;
+    return threadId ? { threadId, provider: bindingProvider } : null;
   }
 
   const candidates = [
@@ -145,15 +186,25 @@ export function resolveSessionThread(
     const threadId = normalizeThreadId(env[variable]);
     if (threadId) return { threadId, provider };
   }
+
+  const antigravityConversationId = extractAntigravityMetadataConversationId(env.ANTIGRAVITY_SOURCE_METADATA);
+  if (antigravityConversationId) {
+    return { threadId: antigravityConversationId, provider: "antigravity" };
+  }
   return null;
 }
 
 export function formatThreadBinding(threadId: string, provider?: string): string {
-  return provider ? `${provider}:${threadId}` : threadId;
+  if (!provider) return threadId;
+  return threadId.startsWith(`${provider}:`) ? threadId : `${provider}:${threadId}`;
 }
 
 export function threadBindingCandidates(threadId: string, provider?: string): string[] {
   return provider ? [formatThreadBinding(threadId, provider), threadId] : [threadId];
+}
+
+export function effectiveLatestThreadBinding(plan: Pick<PlanRecord, "latestThreadBinding" | "threadBindings">): string | null {
+  return plan.latestThreadBinding === undefined ? plan.threadBindings.at(-1) ?? null : plan.latestThreadBinding;
 }
 
 export function isValidCanonicalPlanId(value: string): boolean {

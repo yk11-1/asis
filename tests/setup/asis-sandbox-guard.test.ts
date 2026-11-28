@@ -44,6 +44,7 @@ describe("ASIS_* test sandbox guards", () => {
               ASIS_SPACES_URL: process.env.ASIS_SPACES_URL ?? null,
               ASIS_TAILSCALE: process.env.ASIS_TAILSCALE ?? null,
               ASIS_INBOX_TAILSCALE: process.env.ASIS_INBOX_TAILSCALE ?? null,
+              ASIS_UNIFIED_PLANNER: process.env.ASIS_UNIFIED_PLANNER ?? null,
             };
             process.env.PLANNOTATOR_DATA_DIR = ${JSON.stringify(customScratch)};
             const overriddenDir = getPlannotatorDataDir();
@@ -76,6 +77,7 @@ describe("ASIS_* test sandbox guards", () => {
             ASIS_SPACES_URL: "https://spaces.example.com",
             ASIS_TAILSCALE: "1",
             ASIS_INBOX_TAILSCALE: "1",
+            ASIS_UNIFIED_PLANNER: "0",
           },
           stdout: "pipe",
           stderr: "pipe",

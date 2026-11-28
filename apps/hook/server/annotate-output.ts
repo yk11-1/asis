@@ -71,6 +71,7 @@ export function supportsAnnotateClientLease(
  */
 export interface AnnotateOutcomeExtra {
   target?: string | readonly string[];
+  planId?: string;
 }
 
 export function formatAnnotateOutcome(
@@ -94,15 +95,17 @@ export function formatAnnotateOutcome(
     const target = extra.target === undefined || extra.target.length === 0
       ? {}
       : { target: typeof extra.target === "string" ? extra.target : [...extra.target] };
+    const plan = extra.planId ? { planId: extra.planId } : {};
     if (result.approved) {
       return JSON.stringify({
         decision: "approved",
         ...(result.feedback ? { feedback: result.feedback } : {}),
         ...count,
         ...target,
+        ...plan,
       });
     }
-    if (result.exit) return JSON.stringify({ decision: "dismissed", ...target });
+    if (result.exit) return JSON.stringify({ decision: "dismissed", ...target, ...plan });
     return JSON.stringify({
       decision: "annotated",
       feedback: result.feedback || "",
@@ -114,6 +117,7 @@ export function formatAnnotateOutcome(
       ...(result.feedbackRef && result.nothingToSend !== true ? { feedbackRef: result.feedbackRef } : {}),
       ...count,
       ...target,
+      ...plan,
     });
   }
 

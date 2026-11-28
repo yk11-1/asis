@@ -61,20 +61,44 @@ test("three live waiters get only their own outcomes and a duplicate waiter cann
   expect(await waiters[2]).toMatchObject({ error: "gate_closed", gateStatus: "cancelled" });
 });
 
-test("a version conflict preserves the waiter and exposes the version needed for retry", async () => {
+test("a version conflict preserves the waiter and refuses cross-version resolution on an old gate", async () => {
   const { hub, store, open, addPlan } = await setup();
-  const gate = await open("revision");
-  const wait = hub.waitForGate(gate.gateId, new AbortController().signal, () => {});
-  await addPlan("revision", "# Revision two");
-  expect(await hub.resolveGate(gate.gateId, { approved: true, expectedVersion: 1 }, store)).toMatchObject({
+  const v1Gate = await open("revision");
+  const v1Wait = hub.waitForGate(v1Gate.gateId, new AbortController().signal, () => {});
+  const { plan: v2Plan } = await addPlan("revision", "# Revision two");
+  expect(await hub.resolveGate(v1Gate.gateId, { approved: true, expectedVersion: 1 }, store)).toMatchObject({
     ok: false, status: 409, error: "version_conflict", expectedVersion: 1,
     currentVersion: 2, currentRound: { content: "# Revision two" },
   });
+  // A v1 gate must never be resolved with expectedVersion: 2.
+  expect(await hub.resolveGate(v1Gate.gateId, { approved: true, expectedVersion: 2 }, store)).toMatchObject({
+    ok: false, status: 409, error: "version_conflict", expectedVersion: 2,
+    currentVersion: 2, currentRound: { content: "# Revision two" },
+  });
   expect(hub.openCount()).toBe(1);
-  expect(await hub.resolveGate(gate.gateId, { approved: true, expectedVersion: 2 }, store)).toMatchObject({
+
+  // Opening a v2 gate supersedes the v1 gate atomically so |openGates(planId)| <= 1.
+  const v2Gate = hub.openGate({ planId: v2Plan.id, version: v2Plan.version });
+  await store.setActiveGate(v2Plan.id, v2Gate.gateId, "waiting");
+  expect(hub.openCount()).toBe(1);
+  expect(await v1Wait).toEqual({ ok: false, status: 409, error: "gate_superseded", gateStatus: "superseded" });
+  expect(hub.openCount()).toBe(1);
+
+  // Deciding on the superseded v1 gate returns gate_superseded with current plan & round.
+  expect(await hub.resolveGate(v1Gate.gateId, { approved: true, expectedVersion: 1 }, store)).toMatchObject({
+    ok: false, status: 409, error: "gate_superseded", gateStatus: "superseded",
+    expectedVersion: 1, currentVersion: 2, currentRound: { content: "# Revision two" },
+  });
+
+  const v2Wait = hub.waitForGate(v2Gate.gateId, new AbortController().signal, () => {});
+  expect(await hub.resolveGate(v2Gate.gateId, { approved: true, expectedVersion: 1 }, store)).toMatchObject({
+    ok: false, status: 409, error: "version_conflict", expectedVersion: 1,
+    currentVersion: 2, currentRound: { content: "# Revision two" },
+  });
+  expect(await hub.resolveGate(v2Gate.gateId, { approved: true, expectedVersion: 2 }, store)).toMatchObject({
     ok: true, gate: { version: 2, status: "approved" },
   });
-  expect(await wait).toMatchObject({ ok: true, result: { version: 2, approved: true } });
+  expect(await v2Wait).toMatchObject({ ok: true, result: { version: 2, approved: true } });
 });
 
 test("concurrent decisions call applyDecision exactly once", async () => {
@@ -132,6 +156,13 @@ for (const expectedVersion of [1, 2]) {
       orphaned.push(gate.gateId);
     });
     const decision = await hub.resolveGate(gateId, { approved: true, expectedVersion }, {
+      async getPlan(id) {
+        if (expectedVersion !== 1) {
+          controller.abort();
+          expect(orphaned).toEqual([]);
+        }
+        return store.getPlan(id);
+      },
       async applyDecision(input) {
         controller.abort();
         expect(orphaned).toEqual([]);

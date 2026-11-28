@@ -41,6 +41,7 @@
  */
 
 import type { PlannerStoreLike } from "./planner/types";
+import { createPlannerInboxBridge, type PlannerT3LocalLike } from "./planner/feedback";
 import { isPlannerPath } from "./planner/router";
 import { createUnifiedPlannerHook, resolveUnifiedPreferredPort } from "./planner/unified-hook";
 import { INBOX_LINKED_MARKS, INBOX_PROMPT_HOSTS, inboxMachineTags, inboxRowsBy, inboxTagColoursOf, isInboxCombineRun, type InboxRowsBy } from "@plannotator/core/inbox-types";
@@ -525,6 +526,7 @@ function isPageOrigin(value: string): boolean {
 export interface InboxServerOptions {
   port?: number | null;
   plannerStore?: PlannerStoreLike;
+  plannerT3Local?: PlannerT3LocalLike;
   /** Default: `getPlannotatorDataDir()`. */
   dataDir?: string;
   /** This computer's Rex (inbox-rex.ts). Default: where Rex's server listens on this system (inbox-rex-where.ts; under a sandboxed test, only the socket it names). */
@@ -578,8 +580,9 @@ export interface InboxServerOptions {
   /**
    * The unified planner UI: the built editor app (`apps/hook/dist/index.html`),
    * served at `/planner` and `/?plan=<id>` along with its packed `/assets/*` chunks.
+   * Accepts a lazy loader thunk so startup avoids loading the ~25 MB bundle until requested.
    */
-  plannerHtmlContent?: string;
+  plannerHtmlContent?: string | (() => string | undefined);
   /** The live bridge's sources for live sites (`inbox-live.ts`), passed by the CLI as annotate's are, so the server never imports ui. Absent: sites are listed but do not open. */
   liveBridge?: InboxLiveBridgeSources;
   semDiff?: SemDiffSource;
@@ -1343,7 +1346,6 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const home = inboxHome(dataDir);
   const follows = inboxSessionLineage(previous, home);
   let port = 0;
-  const plannerHook = createUnifiedPlannerHook({ dataDir, store: options.plannerStore, getPort: () => port, getToken: () => token });
   let baseUrl = "";
   let portChanged = false;
   const statusListeners = new Set<(restartAgents: InboxRestartAgents) => void>();
@@ -5815,10 +5817,39 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
    * `/assets/`, so the page loads its entry script up front and the rest (the guided and code review, the
    * diagram runtimes, the syntax grammars) on first use. An unpacked page (the not-built line) serves whole.
    */
+  const plannerInboxBridge = createPlannerInboxBridge(
+    store, (host, session) => mcpContext.sessionWakes!(host, session, undefined),
+  );
+  const plannerHook = createUnifiedPlannerHook({
+    dataDir,
+    store: options.plannerStore,
+    getPort: () => port,
+    getToken: () => token,
+    getLocalName: () => (baseUrl ? new URL(baseUrl).hostname : null),
+    t3Local: options.plannerT3Local ?? t3Local,
+    inboxBridge: plannerInboxBridge,
+  });
+
   const windowApp = openPackedApp(options.htmlContent ?? NOT_BUILT_PAGE, { page: (html) => pageWithCustomThemes(html, dataDir) });
-  const plannerApp = options.plannerHtmlContent
-    ? openPackedApp(options.plannerHtmlContent, { page: (html) => pageWithCustomThemes(html, dataDir) })
-    : null;
+  let plannerAppLoaded = false;
+  let plannerAppCache: ReturnType<typeof openPackedApp> | null = null;
+  const getPlannerApp = (): ReturnType<typeof openPackedApp> | null => {
+    if (plannerAppLoaded) return plannerAppCache;
+    plannerAppLoaded = true;
+    const raw = typeof options.plannerHtmlContent === "function"
+      ? options.plannerHtmlContent()
+      : options.plannerHtmlContent;
+    plannerAppCache = raw
+      ? openPackedApp(raw, { page: (html) => pageWithCustomThemes(html, dataDir) })
+      : null;
+    return plannerAppCache;
+  };
+  const plannerCanonicalRedirect = (req: Request, url: URL, via: "local" | "tailnet"): Response | null => {
+    const redirected = inboxCanonicalRedirect(req, new URL("/", url.origin), baseUrl, via);
+    if (!redirected) return null;
+    redirected.headers.set("Location", new URL(url.pathname + url.search, baseUrl).href);
+    return redirected;
+  };
   // The page as it goes out (the person's themes written in), and a number that changes with it: a compressed
   // body made for one page is ready only for that page.
   let windowPageNow = "";
@@ -8190,6 +8221,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
 
       if ((path === "/planner" || path === "/planner/") && (req.method === "GET" || req.method === "HEAD")) {
         if (!isLocalPlannerCaller) return localOnly();
+        const canonical = plannerCanonicalRedirect(req, url, via);
+        if (canonical) return canonical;
+        const plannerApp = getPlannerApp();
         if (!plannerApp) {
           return new Response(req.method === "HEAD" ? null : "Planner UI not built", {
             status: 404,
@@ -8199,12 +8233,15 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
       }
       if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
-        if (plannerApp !== null && isLocalPlannerCaller && url.searchParams.has("plan")) {
-          return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
-        }
-        // One origin: notification permission is per origin (inbox-canonical.ts).
+        // One origin: notification permission and storage are per origin (inbox-canonical.ts).
         const canonical = inboxCanonicalRedirect(req, url, baseUrl, via);
         if (canonical) return canonical;
+        if (isLocalPlannerCaller && url.searchParams.has("plan")) {
+          const plannerApp = getPlannerApp();
+          if (plannerApp !== null) {
+            return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
+          }
+        }
         const page = currentWindowPage();
         // A page load (or a refresh) asks for a new release when the answer is
         // over a minute old: fire-and-forget, the button follows on the event stream.
@@ -8218,8 +8255,11 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       // The window's scripts, by exact name from the pack (404 for any other), compressed on every listener as the page is.
       if (path.startsWith(PACKED_ASSET_ROUTE_PREFIX)) {
         const windowAsset = await packedAppResponse(windowApp, req, path, compressWindowAsset(req, via, path));
-        if (windowAsset.status === 404 && plannerApp !== null && isLocalPlannerCaller) {
-          return packedAppResponse(plannerApp, req, path, req.headers.has("x-forwarded-for"));
+        if (windowAsset.status === 404 && isLocalPlannerCaller) {
+          const plannerApp = plannerAppCache;
+          if (plannerApp !== null) {
+            return packedAppResponse(plannerApp, req, path, req.headers.has("x-forwarded-for"));
+          }
         }
         return windowAsset;
       }

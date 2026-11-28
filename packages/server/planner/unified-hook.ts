@@ -1,6 +1,7 @@
 import { INBOX_FORBIDDEN_PORT } from "../inbox-ports";
 import { isDoorTailnetPort } from "../inbox-tailscale";
 import type { PlannerStoreLike } from "./types.ts";
+import type { PlannerInboxBridgeLike, PlannerT3LocalLike } from "./feedback.ts";
 import { createGateHub } from "./gate-hub";
 import { createPlannerRouter } from "./router";
 import { createPlannerSseHub } from "./sse";
@@ -38,12 +39,33 @@ interface UnifiedPlannerHookOptions {
   store?: PlannerStoreLike;
   getPort(): number;
   getToken(): string;
+  getLocalName?: () => string | null | undefined;
+  t3Local?: PlannerT3LocalLike;
+  inboxBridge?: PlannerInboxBridgeLike;
 }
 
-export function createUnifiedPlannerHook({ dataDir, store = createPlannerStore({ dataDir, resetActiveGates: true }), getPort, getToken }: UnifiedPlannerHookOptions) {
+export function createUnifiedPlannerHook({
+  dataDir,
+  store = createPlannerStore({ dataDir, resetActiveGates: true }),
+  getPort,
+  getToken,
+  getLocalName,
+  t3Local,
+  inboxBridge,
+}: UnifiedPlannerHookOptions) {
   const gateHub = createGateHub();
   const sse = createPlannerSseHub();
-  const router = createPlannerRouter({ store, gateHub, sse, getPort, getToken });
+  const router = createPlannerRouter({
+    store,
+    gateHub,
+    sse,
+    getPort,
+    getToken,
+    getLocalName,
+    dataDir,
+    t3Local,
+    inboxBridge,
+  });
 
   return {
     async handle(req: Request, url: URL): Promise<Response> {

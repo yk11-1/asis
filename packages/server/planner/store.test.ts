@@ -15,7 +15,7 @@ import { devNull, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { computeSha256, createPlannerStore, plannerGitEnv, type PlannerStoreLike } from "./index.ts";
 
-const SESSION_KEYS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"] as const;
+const SESSION_KEYS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_SOURCE_METADATA"] as const;
 let saved: (string | undefined)[];
 let scratch: string;
 let dataDir: string;
@@ -441,4 +441,22 @@ test("reads docs from the active worktree root and rejects bad plan ids, travers
     expect(await store.readPlanDoc(plan.id, path)).toMatchObject({ ok: false, status: 403 });
   }
   expect(await store.readPlanDoc(plan.id, "doc.md")).toEqual({ ok: true, resolvedPath: path, content: "# Document" });
+});
+
+test("moving a binding to a different plan leaves a renamed legacy plan unable to take it back", async () => {
+  const thread = { threadId: "thread-a", threadProvider: "t3", provider: "codex" };
+  const binding = "t3:thread-a";
+  const first = (await store.upsertPlanRound({ ...thread, cwd: project, markdown: "# Original" })).plan;
+  const firstFile = join(dataDir, "planner", "plans", first.id, "plan.json");
+  const { latestThreadBinding: _, ...legacy } = first;
+  writeFileSync(firstFile, JSON.stringify(legacy));
+  expect(await store.updatePlan(first.id, { pinned: true })).toMatchObject({ latestThreadBinding: binding });
+  const second = (await store.upsertPlanRound({
+    ...thread, cwd: project, markdown: "# New", explicitPlanId: "new",
+  })).plan;
+  expect(second.id).not.toBe(first.id);
+  expect(await store.updatePlan(first.id, { title: "Renamed" })).toMatchObject({ threadBindings: [], latestThreadBinding: null });
+  expect((await store.upsertPlanRound({ ...thread, cwd: project, markdown: "# Revised" })).plan.id).toBe(second.id);
+  expect(await store.updatePlan(first.id, { bindThread: binding })).toMatchObject({ latestThreadBinding: binding });
+  expect((await store.getPlan(second.id))?.plan).toMatchObject({ latestThreadBinding: null, threadBindings: [] });
 });

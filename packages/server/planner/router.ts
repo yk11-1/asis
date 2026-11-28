@@ -1,9 +1,22 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
-import type { GateRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
+import type { GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
+import {
+  buildFeedbackResponsePayload,
+  createPlannerT3Claims,
+  deliverFeedbackViaT3,
+  extractT3ThreadId,
+  formatPlanFeedbackMessage,
+  formatT3ThreadLabel,
+  makeFeedbackId,
+  resolveFeedbackTarget,
+  type PlannerInboxBridgeLike,
+  type PlannerT3LocalLike,
+} from "./feedback.ts";
+import { effectiveLatestThreadBinding } from "./identity.ts";
 import type { createGateHub } from "./gate-hub";
 import { PlanPathForbidden } from "./path-guard.ts";
 import type { createPlannerSseHub } from "./sse";
@@ -14,7 +27,7 @@ const REMOTE_HEADERS = [
   "tailscale-headers-info", "tailscale-user-login", "forwarded",
 ];
 const PLAN_STATUSES = new Set<unknown>(["waiting", "active", "approved", "settled"]);
-const UPSERT_STRING_KEYS = ["filePath", "explicitPlanId", "title", "threadId", "provider", "branch"] as const;
+const UPSERT_STRING_KEYS = ["filePath", "explicitPlanId", "title", "threadId", "threadProvider", "provider", "branch"] as const;
 
 export const isPlannerPath = (path: string) => path === PREFIX || path.startsWith(`${PREFIX}/`);
 const isPlanStatus = (status: unknown): status is PlanStatus => PLAN_STATUSES.has(status);
@@ -93,9 +106,23 @@ interface RouterOptions {
   sse: ReturnType<typeof createPlannerSseHub>;
   getPort(): number;
   getToken(): string;
+  getLocalName?: () => string | null | undefined;
+  dataDir?: string;
+  t3Local?: PlannerT3LocalLike;
+  inboxBridge?: PlannerInboxBridgeLike;
 }
 
-export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: RouterOptions) {
+export function createPlannerRouter({
+  store,
+  gateHub,
+  sse,
+  getPort,
+  getToken,
+  getLocalName,
+  dataDir,
+  t3Local,
+  inboxBridge,
+}: RouterOptions) {
   // The frozen store API exposes separate read and active-gate writes. Serialize
   // changes to that pointer across requests so orphan cleanup cannot clobber a new gate.
   let writes: Promise<unknown> = Promise.resolve();
@@ -104,6 +131,8 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
     writes = pending.catch(() => {});
     return pending;
   }
+
+  const t3Claims = createPlannerT3Claims(dataDir);
 
   const onOrphaned = (gate: GateRecord) => write(async () => {
     const current = await store.getPlan(gate.planId);
@@ -121,7 +150,7 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
           (forwardedFor !== null && !isLoopbackForwardedFor(forwardedFor))) return fail("local_only", 403);
       const port = getPort();
       const host = req.headers.get("host");
-      if (host !== null && (!isLoopbackHostHeader(host, port) || !/^(?:localhost|127\.0\.0\.1|\[::1\]):/i.test(host))) return fail("forbidden_host", 403);
+      if (host !== null && !isLoopbackHostHeader(host, port, getLocalName?.())) return fail("forbidden_host", 403);
       const origin = req.headers.get("origin");
       if (!isSameOriginOrNoOrigin(origin, host?.toLowerCase() ?? "", req.headers.get("sec-fetch-site"))) return fail("cross_origin", 403);
 
@@ -144,8 +173,9 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
       const subroute = segments.length === 3 && Boolean(id);
       const opening = single && resource === "gates";
       const waiting = subroute && resource === "gates" && action === "wait";
+      const feedbackRoute = subroute && resource === "plans" && action === "feedback";
       let allowed: string[];
-      if (opening || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
+      if (opening || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH"];
       else if (waiting || (single && ["health", "projects", "plans", "events"].includes(resource)) ||
           (subroute && resource === "plans" && action === "doc") ||
@@ -179,7 +209,18 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
       if (resource === "plans" && id) {
         if (method === "GET" && item) {
           const result = await store.getPlan(id);
-          return result ? Response.json(result) : fail("plan_not_found", 404);
+          if (!result) return fail("plan_not_found", 404);
+          const [feedbackTarget, feedbackHistory] = await Promise.all([
+            resolveFeedbackTarget(result.plan, { t3Local, inboxBridge }),
+            store.listPlanFeedback(id),
+          ]);
+          const pendingFeedback = feedbackHistory.filter((entry) => entry.delivery === "stored");
+          return Response.json({
+            ...result,
+            feedbackTarget,
+            ...(feedbackHistory.length > 0 ? { feedbackHistory } : {}),
+            ...(pendingFeedback.length > 0 ? { pendingFeedback } : {}),
+          });
         }
         if (method === "GET" && segments.length === 4 && action === "rounds") {
           const version = Number(argument);
@@ -191,12 +232,17 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
           const requestedPath = url.searchParams.get("path");
           if (!requestedPath?.trim()) return fail("invalid_path", 400);
           const doc = await store.readPlanDoc(id, requestedPath);
-          return doc.ok ? Response.json({ resolvedPath: doc.resolvedPath, content: doc.content }) : fail(doc.error, doc.status);
+          if (doc.ok) return Response.json({ resolvedPath: doc.resolvedPath, content: doc.content });
+          if (doc.status === 404 && doc.error !== "Plan not found" && url.searchParams.get("optional") === "1") {
+            return Response.json({ exists: false, content: null });
+          }
+          return fail(doc.error, doc.status);
         }
         if (method === "PATCH" && item) {
           const body = await readBody(req);
           if (body instanceof Response) return body;
           const { title, pinned, status, bindThread } = body;
+          if (bindThread !== undefined && !hasToken(req, getToken())) return fail("unauthorized", 401);
           if ((title !== undefined && typeof title !== "string") ||
               (pinned !== undefined && typeof pinned !== "boolean") ||
               (status !== undefined && !isPlanStatus(status)) ||
@@ -209,6 +255,123 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
             if (!plan) return fail("plan_not_found", 404);
             sse.publish({ type: "plan.updated", plan, timestamp: timestamp() });
             return Response.json({ plan });
+          });
+        }
+        if (method === "POST" && feedbackRoute) {
+          const body = await readBody(req);
+          if (body instanceof Response) return body;
+          if ("targetInboxThreadId" in body && body.targetInboxThreadId !== undefined) {
+            return fail("client_target_forbidden", 400);
+          }
+          const { expectedVersion, feedback, annotations, idempotencyKey } = body;
+          if (
+            typeof expectedVersion !== "number" ||
+            !Number.isSafeInteger(expectedVersion) ||
+            expectedVersion < 1 ||
+            typeof idempotencyKey !== "string" ||
+            idempotencyKey.length < 1 ||
+            idempotencyKey.length > 128 ||
+            /\p{Cc}/u.test(idempotencyKey) ||
+            (feedback !== undefined && typeof feedback !== "string") ||
+            (annotations !== undefined && !Array.isArray(annotations))
+          ) {
+            return fail("invalid_feedback", 400);
+          }
+          const feedbackText = typeof feedback === "string" ? feedback : "";
+          const hasAnnotations = Array.isArray(annotations) && annotations.length > 0;
+          if (!feedbackText.trim() && !hasAnnotations) {
+            return fail("empty_feedback", 400);
+          }
+
+          return write(async () => {
+            const current = await store.getPlan(id);
+            if (!current) return fail("plan_not_found", 404);
+            const { plan, currentRound } = current;
+            const target = () => resolveFeedbackTarget(plan, { t3Local, inboxBridge });
+            const history = await store.listPlanFeedback(id);
+            const previous = history.find((entry) => entry.idempotencyKey === idempotencyKey);
+            if (previous) return Response.json(buildFeedbackResponsePayload(previous, plan, await target(), true));
+            if (expectedVersion !== plan.version) {
+              return Response.json({
+                error: "version_conflict", expectedVersion, currentVersion: plan.version, plan, currentRound,
+              }, { status: 409 });
+            }
+            const base = {
+              id: makeFeedbackId(plan.id, idempotencyKey),
+              planId: plan.id,
+              version: expectedVersion,
+              idempotencyKey,
+              feedback: feedbackText,
+              ...(annotations === undefined ? {} : { annotations }),
+              createdAt: timestamp(),
+            };
+            const save = async (record: PlanFeedbackRecord, updatedPlan = plan) => {
+              const result = await store.recordPlanFeedback(plan.id, record, { finalize: true });
+              t3Claims?.drop(record.id, plan.id);
+              const feedbackTarget = await resolveFeedbackTarget(updatedPlan, { t3Local, inboxBridge });
+              return Response.json(buildFeedbackResponsePayload(result.record, updatedPlan, feedbackTarget, false));
+            };
+            // Preserve the feedback before any irreversible delivery. A retry
+            // after interruption can recover the text without sending it twice.
+            const reserved = await store.recordPlanFeedback(plan.id, { ...base, delivery: "stored" });
+            if (reserved.replayed) {
+              return Response.json(buildFeedbackResponsePayload(reserved.record, plan, await target(), true));
+            }
+            if (plan.activeGateId !== null && gateHub.isOpen(plan.activeGateId)) {
+              const gateId = plan.activeGateId;
+              const answer = await gateHub.resolveGate(
+                gateId, { approved: false, expectedVersion, feedback, annotations }, store,
+                (action) => action(),
+                (gate, updatedPlan) => {
+                  sse.publish({ type: "gate.resolved", gate, plan: updatedPlan, timestamp: timestamp() });
+                },
+              );
+              if (answer.ok) return save({ ...base, delivery: "gate", gateId }, answer.plan);
+              const latestPlan = (await store.getPlan(plan.id))?.plan ?? plan;
+              // A waiter can disconnect while persistence is in flight.
+              return save({ ...base, delivery: "stored" }, latestPlan);
+            }
+
+            const binding = effectiveLatestThreadBinding(plan);
+            const t3ThreadId = extractT3ThreadId(binding);
+            const formattedBody = formatPlanFeedbackMessage({
+              plan, version: expectedVersion, feedback: feedbackText, annotations, marker: base.id,
+            });
+            let t3DeliveryNote: PlanFeedbackDeliveryNote | undefined;
+            if (t3ThreadId) {
+              const outcome = await deliverFeedbackViaT3({
+                t3Local, claims: t3Claims, planId: plan.id, idempotencyKey,
+                threadId: t3ThreadId, marker: base.id, body: formattedBody,
+              });
+              if (outcome.delivered) {
+                return save({
+                  ...base, delivery: "t3_thread", threadId: t3ThreadId, label: formatT3ThreadLabel(t3ThreadId),
+                });
+              }
+              t3DeliveryNote = outcome.deliveryNote;
+              // A timed-out send may still land. Do not send a second copy through Inbox.
+              if (outcome.mayHaveSent) return save({ ...base, delivery: "stored", deliveryNote: t3DeliveryNote });
+            }
+
+            if (binding && inboxBridge) {
+              const match = await inboxBridge.findMatchingOpenThread(binding);
+              if (match) {
+                let sent: ReturnType<typeof inboxBridge.sendReply> | undefined;
+                try {
+                  sent = inboxBridge.sendReply(match, {
+                    feedback: formattedBody, idempotencyKey: `planner-feedback:${plan.id}:${idempotencyKey}`,
+                  });
+                } catch {
+                  // A closed or handed-off Inbox target cannot receive this feedback.
+                }
+                if (sent) return save({
+                  ...base, delivery: "inbox", inboxThreadId: match.inboxThreadId,
+                  messageId: sent.messageId, label: match.label, wakes: match.wakes,
+                });
+              }
+            }
+
+            return save({ ...base, delivery: "stored", ...(t3DeliveryNote ? { deliveryNote: t3DeliveryNote } : {}) });
           });
         }
       }
@@ -232,20 +395,17 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
             .catch((error: unknown) => storeWriteError(error, input.cwd));
           if (result instanceof Response) return result;
           const { plan, isNewVersion } = result;
-          const gate = gateHub.openGate({ planId: plan.id, version: plan.version, agentMeta: plan.agentMeta }, onOrphaned);
-          let activePlan;
-          try {
-            activePlan = await store.setActiveGate(plan.id, gate.gateId, "waiting") ?? plan;
-          } catch (error) {
-            gateHub.cancelGate(gate.gateId);
-            throw error;
-          }
+          const gateId = randomBytes(16).toString("hex");
+          const activePlan = await store.setActiveGate(plan.id, gateId, "waiting");
+          if (!activePlan) return fail("plan_not_found", 404);
+          const gate = gateHub.openGate({ planId: plan.id, version: plan.version, agentMeta: plan.agentMeta }, onOrphaned, gateId);
+          const localHost = getLocalName?.() || "localhost";
           sse.publish({ type: "plan.upserted", plan: activePlan, isNewVersion, timestamp: timestamp() });
           sse.publish({ type: "gate.opened", gate, plan: activePlan, timestamp: timestamp() });
           return Response.json({
             gateId: gate.gateId, planId: activePlan.id, projectId: activePlan.projectId,
             projectName: activePlan.projectName, version: activePlan.version, isNewVersion,
-            url: `http://localhost:${port}/planner?plan=${encodeURIComponent(activePlan.id)}`,
+            url: `http://${localHost}:${port}/planner?plan=${encodeURIComponent(activePlan.id)}`,
           }, { status: 201 });
         });
       }
@@ -266,13 +426,24 @@ export function createPlannerRouter({ store, gateHub, sse, getPort, getToken }: 
             !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
             (feedback !== undefined && typeof feedback !== "string") ||
             (annotations !== undefined && !Array.isArray(annotations))) return fail("invalid_decision", 400);
-        const answer = await gateHub.resolveGate(id, { approved, expectedVersion, feedback, annotations }, store, write, (gate, plan) => {
-          sse.publish({ type: "gate.resolved", gate, plan, timestamp: timestamp() });
-        });
+        const answer = await write(() => gateHub.resolveGate(
+          id, { approved, expectedVersion, feedback, annotations }, store, undefined,
+          (gate, plan) => sse.publish({ type: "gate.resolved", gate, plan, timestamp: timestamp() }),
+        ));
         if (!answer.ok) {
           if (answer.error === "version_conflict") {
             const { error, expectedVersion, currentVersion, plan, currentRound } = answer;
             return Response.json({ error, expectedVersion, currentVersion, plan, currentRound }, { status: 409 });
+          }
+          if (answer.error === "gate_superseded") {
+            return Response.json({
+              error: "gate_superseded",
+              status: "superseded",
+              expectedVersion: answer.expectedVersion,
+              ...(answer.currentVersion !== undefined
+                ? { currentVersion: answer.currentVersion, plan: answer.plan, currentRound: answer.currentRound }
+                : {}),
+            }, { status: 409 });
           }
           if ("gateStatus" in answer) return Response.json({ error: answer.error, status: answer.gateStatus }, { status: 409 });
           return fail(answer.error, answer.status);

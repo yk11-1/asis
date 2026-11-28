@@ -258,8 +258,10 @@ import {
   hasHelpFlag,
 } from "./cli";
 import { exitOnUnknownSubcommand } from "./unknown-subcommand";
-import { completeAnnotateCommand } from "./annotate-command";
-import { createPlannerClient } from "@plannotator/server/planner/client";
+import { completeAnnotateCommand, writeStdout } from "./annotate-command";
+import { resolveSessionThread, resolveVisualProvider } from "@plannotator/server/planner";
+import { createPlannerClient, PlannerRequestError, type OpenedPlannerGate } from "@plannotator/server/planner/client";
+import { matchPlanSubcommand } from "./plan-command";
 import { ensureInboxRunning, inboxRemoteOpenHint, runInboxCommand, selfCommand as inboxSelfCommand } from "./inbox-command";
 import { runPlansCommand } from "./plans-command";
 import { runCardCommand } from "./card-command";
@@ -473,6 +475,20 @@ if (isReviewDrawCommand(rawArgs, () => {
         ensureInbox: () => ensureInboxRunning(getPlannotatorDataDir()),
         openUrl: (url) => openBrowserDetached(url, { isRemote: isRemoteSession() }),
         remoteHint: inboxRemoteOpenHint,
+      }),
+    );
+  }
+}
+// `plannotator plan …`: unified planner CLI helpers (plan-command.ts; unreleased, HIDDEN_SUBCOMMANDS).
+{
+  const planArgs = matchPlanSubcommand(rawArgs);
+  if (planArgs !== null) {
+    const { runPlanCommand } = await import("./plan-command");
+    process.exit(
+      await runPlanCommand(planArgs, {
+        cwd: process.env.PLANNOTATOR_CWD || process.cwd(),
+        env: process.env,
+        createClient: () => createPlannerClient(),
       }),
     );
   }
@@ -2162,12 +2178,15 @@ if (args[0] === "sessions") {
     );
   }
 
-  const unifiedCompatible = gateFlag && !isUrl && annotateMode === "annotate" && !sourceConverted &&
-    isMarkdown(absolutePath) && !tailscaleFlag && !cloudflareAccessFlag;
+  const unifiedCompatible = gateFlag && !isUrl && !liveAppResolved && !rawHtml &&
+    annotateMode === "annotate" && !sourceConverted && isMarkdown(absolutePath) &&
+    !tailscaleFlag && !cloudflareAccessFlag;
   if (explicitUnified && !unifiedCompatible) {
     exitAnnotateStartupFailure(unifiedUsage);
   }
-  if (unifiedCompatible && (explicitUnified || process.env.ASIS_UNIFIED_PLANNER === "1")) {
+  const unifiedEnv = process.env.ASIS_UNIFIED_PLANNER?.trim().toLowerCase();
+  const unifiedDefaultOn = unifiedEnv !== "0" && unifiedEnv !== "false";
+  if (unifiedCompatible && (explicitUnified || unifiedDefaultOn)) {
     const client = createPlannerClient();
     const abortController = new AbortController();
     let signalExitCode: number | null = null;
@@ -2182,9 +2201,12 @@ if (args[0] === "sessions") {
     const hostContext: AnnotateHostContext = { kind: "file", target: absolutePath, origin: detectedOrigin };
     setServerReadyTarget(target);
     let exitCode = 0;
+    let opened: OpenedPlannerGate | undefined;
     try {
-      const threadId = process.env.T3CODE_THREAD_ID?.trim() || process.env.CODEX_THREAD_ID?.trim() ||
-        process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || process.env.PLANNOTATOR_SESSION_TAG?.trim() || undefined;
+      const sessionThread = resolveSessionThread({}, process.env);
+      const threadId = sessionThread?.threadId ?? (process.env.PLANNOTATOR_SESSION_TAG?.trim() || undefined);
+      const threadProvider = sessionThread?.provider;
+      const provider = resolveVisualProvider(process.env, detectedOrigin) ?? threadProvider;
       let branch: string | undefined;
       try {
         const env = childEnv();
@@ -2195,25 +2217,27 @@ if (args[0] === "sessions") {
         const name = result.stdout.toString().trim();
         if (result.exitCode === 0 && name && name !== "HEAD") branch = name;
       } catch { /* Git metadata is optional. */ }
-      const opened = await client.openGate({
+      opened = await client.openGate({
         markdown,
         cwd: projectRoot,
         filePath: absolutePath,
         explicitPlanId: unifiedPlanner?.planId,
         title: sessionTitle,
-        provider: detectedOrigin,
+        provider,
+        threadProvider,
         threadId,
         branch,
         appliedFeedbackRef,
       }, { signal: abortController.signal });
+      process.stderr.write(`  Asis plan: ${opened.planId} (v${opened.version})\n`);
       await completeAnnotateCommand({
         waitForDecision: async () => {
-          const waiting = client.waitGate(opened.gateId, { signal: abortController.signal });
-          void handleAnnotateServerReady(opened.url, isRemoteSession(), Number(new URL(opened.url).port), {
+          const waiting = client.waitGate(opened!.gateId, { signal: abortController.signal });
+          void handleAnnotateServerReady(opened!.url, isRemoteSession(), Number(new URL(opened!.url).port), {
             openBrowser: async (url, options) => (await openBrowserDetached(url, options)) === "opened",
           }).catch((error) => console.error(error instanceof Error ? error.message : String(error)));
           const { approved, feedback = "", annotations } = await waiting;
-          return { approved, feedback, annotations };
+          return { approved, feedback, annotations, planId: opened!.planId };
         },
         settleAfterDecision: async () => abortController.signal.throwIfAborted(),
         exit: (code) => { exitCode = code; },
@@ -2222,13 +2246,42 @@ if (args[0] === "sessions") {
         resultFile,
         emitLegacyOutcome: (outcome) => {
           publishHostResult(annotateHostResult(outcome, hostContext));
-          emitAnnotateOutcome(outcome, { runtime: detectedOrigin, context: annotateContextLine(hostContext), target });
+          emitAnnotateOutcome(outcome, {
+            runtime: detectedOrigin,
+            context: annotateContextLine(hostContext),
+            target,
+            planId: opened!.planId,
+          });
         },
       });
     } catch (error) {
       if (signalExitCode === null) {
-        console.error(error instanceof Error ? error.message : String(error));
-        exitCode = annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile });
+        if (error instanceof PlannerRequestError && error.code === "gate_superseded" && opened) {
+          console.error(`Gate ${opened.gateId} for plan ${opened.planId} was superseded by a newer gate.`);
+          exitCode = 1;
+          if (jsonFlag && !hookFlag) {
+            const supersededPayload = JSON.stringify({
+              decision: "dismissed",
+              approved: false,
+              planId: opened.planId,
+              gateId: opened.gateId,
+              reason: "gate_superseded",
+            });
+            try {
+              await writeStdout(`${supersededPayload}\n`);
+              if (resultFile) {
+                const { writeAnnotateResultFile } = await import("./strict-annotate-result");
+                await writeAnnotateResultFile(resultFile, supersededPayload);
+              }
+            } catch (writeErr) {
+              console.error(writeErr instanceof Error ? writeErr.message : String(writeErr));
+              exitCode = annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile });
+            }
+          }
+        } else {
+          console.error(error instanceof Error ? error.message : String(error));
+          exitCode = annotateStartupFailureExitCode({ requireApproval: requireApprovalFlag, resultFile });
+        }
       }
     } finally {
       abortController.abort();

@@ -25,6 +25,7 @@ delete process.env.ASIS_ALLOW_JINA;
 delete process.env.ASIS_SHARE_URL;
 delete process.env.ASIS_PASTE_URL;
 delete process.env.ASIS_GUIDE_SHARE_URL;
+delete process.env.ASIS_UNIFIED_PLANNER;
 process.env.PLANNOTATOR_DATA_DIR = testDataDir;
 // Marks the sandbox for tests/helpers/real-data-dir.ts (the scratch check the
 // Inbox helpers and tests/setup/sandbox-data-dir.ts apply).
