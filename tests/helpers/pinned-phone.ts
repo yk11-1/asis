@@ -33,7 +33,7 @@ export function pinnedSocket(address: string, fingerprint: string): Promise<tls.
   const port = Number(address.slice(at + 1));
   return new Promise((resolve, reject) => {
     // The phone holds a fingerprint, not a CA: the pin below replaces the chain check (contract section 3).
-    // nosemgrep: plannotator.network.tls-verification-disabled
+    // nosemgrep: asis.network.tls-verification-disabled
     const socket = tls.connect({ host, port, rejectUnauthorized: false }, () => {
       const presented = createHash("sha256").update(socket.getPeerCertificate().raw).digest("hex");
       if (presented !== fingerprint) {
