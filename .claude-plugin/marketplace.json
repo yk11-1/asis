@@ -1,13 +1,13 @@
 {
-  "name": "plannotator",
+  "name": "asis",
   "owner": {
-    "name": "backnotprop"
+    "name": "yk11-1"
   },
   "plugins": [
     {
-      "name": "plannotator",
+      "name": "asis",
       "source": "./apps/hook",
-      "description": "Interactive Plan Review: Mark up and refine your plans using a UI, easily share for team collaboration, automatically integrates with plan mode hooks."
+      "description": "Asis opens a local review UI for Claude Code plans and returns annotated feedback to the session."
     }
   ]
 }

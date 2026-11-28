@@ -6,7 +6,7 @@
   "author": "backnotprop",
   "license": "MIT OR Apache-2.0",
   "bin": {
-    "plannotator": "bin/plannotator.js"
+    "asis": "bin/asis.js"
   },
   "repository": {
     "type": "git",

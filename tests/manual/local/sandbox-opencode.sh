@@ -170,7 +170,7 @@ if [ "$ISOLATED" = true ]; then
   export XDG_DATA_HOME="$ISOLATION_ROOT/data"
   export XDG_STATE_HOME="$ISOLATION_ROOT/state"
   export BUN_INSTALL_CACHE_DIR="$ISOLATION_ROOT/bun-cache"
-  export PLANNOTATOR_BIN="${PLANNOTATOR_BIN:-$PROJECT_ROOT/bin/plannotator.js}"
+  export PLANNOTATOR_BIN="${PLANNOTATOR_BIN:-$PROJECT_ROOT/bin/asis.js}"
 
   if [ "$COPY_AUTH" = true ]; then
     if [ -f "$source_auth" ]; then

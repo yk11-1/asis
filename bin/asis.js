@@ -7,7 +7,7 @@ const repoRoot = path.resolve(path.dirname(__filename), "..");
 const sourceEntry = path.join(repoRoot, "apps", "hook", "server", "index.ts");
 
 if (!fs.existsSync(sourceEntry)) {
-  console.error(`Could not find Plannotator source entry at ${sourceEntry}`);
+  console.error(`Could not find Asis source entry at ${sourceEntry}`);
   process.exit(1);
 }
 
