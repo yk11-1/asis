@@ -210,7 +210,7 @@ describe("unified planner page routes and dual PackedApp assets", () => {
   });
 });
 
-test("the configured localhost origin serves Planner and loads its bundle only after the page is requested", async () => {
+test("the canonical Planner origin lazily serves first-request assets after a daemon restart", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "asis-planner-page-route-"));
   dirs.push(dataDir);
   const previousHost = process.env.ASIS_URL_HOST;
@@ -225,13 +225,18 @@ test("the configured localhost origin serves Planner and loads its bundle only a
     const address = `http://127.0.0.1:${server.port}`;
     const host = `plannotator.localhost:${server.port}`;
     expect((await fetch(`${address}/api/planner/health`, { headers: { Host: host } })).status).toBe(200);
-    expect((await fetch(`${address}/assets/missing.js`)).status).toBe(404);
+    expect((await fetch(`${address}/assets/inbox-entry-test.js`)).status).toBe(200);
     const redirected = await fetch(`${address}/planner?plan=selected`, {
       redirect: "manual", headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" },
     });
     expect(redirected.status).toBe(307);
     expect(redirected.headers.get("Location")).toBe(`http://${host}/planner?plan=selected`);
     expect(loads).toBe(0);
+    // A tab that survived a daemon restart can request its chunks before requesting HTML.
+    const asset = await fetch(`${address}/assets/planner-entry-test.js`, { headers: { Host: host } });
+    expect(asset.status).toBe(200);
+    expect(await asset.text()).toContain("export const app = 'planner';");
+    expect((await fetch(`${address}/assets/missing.js`)).status).toBe(404);
     for (const path of ["/planner", "/?plan=selected"]) {
       const page = await fetch(address + path, { headers: { Host: host } });
       expect(page.status).toBe(200);

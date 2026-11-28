@@ -75,6 +75,7 @@ import { storage } from '@plannotator/ui/utils/storage';
 import { getIdentity } from '@plannotator/ui/utils/identity';
 import { copyTextToClipboard } from '@plannotator/ui/utils/clipboard';
 import { configStore, useConfigValue } from '@plannotator/ui/config';
+import { setUploadTransport, resetUploadTransport } from '@plannotator/ui/utils/upload';
 import {
   CompletionOverlay,
   consumeReloadScrollPosition,
@@ -2747,6 +2748,12 @@ const App: React.FC = () => {
   });
   useLayoutEffect(() => {
     if (!planner.isUnifiedMode) return;
+    setUploadTransport({
+      async upload() {
+        throw new Error('La carga de imágenes no está disponible en este plan.');
+      },
+    });
+    configStore.setServerSync(() => {});
     setSkillCatalogTransport(async () => {
       const res = await fetch('/api/inbox/skills');
       if (!res.ok) return [];
@@ -2757,7 +2764,12 @@ const App: React.FC = () => {
       const res = await fetch(`/api/inbox/skills/content?name=${encodeURIComponent(name)}`);
       return res.ok ? (await res.json()).skill ?? null : null;
     });
-    return () => { resetSkillCatalogTransport(); resetSkillContentTransport(); };
+    return () => {
+      resetSkillCatalogTransport();
+      resetSkillContentTransport();
+      resetUploadTransport();
+      configStore.resetServerSync({ discardPending: true });
+    };
   }, [planner.isUnifiedMode]);
   useEffect(() => {
     if (planner.orphanedNotice) showAsisToast('warn', 'El agente se desconectó; tu borrador sigue guardado');
@@ -2771,6 +2783,7 @@ const App: React.FC = () => {
     const previousId = selectedPlanIdRef.current;
     selectedPlanIdRef.current = planner.selectedPlanId;
     if (planner.isUnifiedMode && previousId && previousId !== planner.selectedPlanId) {
+      if (linkedDocHook.isActive) linkedDocHook.back({ restoreScroll: false });
       setAnnotations([]);
       setGlobalAttachments([]);
       setSelectedAnnotationId(null);
@@ -2797,10 +2810,6 @@ const App: React.FC = () => {
     setMarkdown(normalized);
     originalMarkdownRef.current = normalized;
     if (prevPlanId && prevPlanId !== detail.plan.id) {
-      setAnnotations([]);
-      setGlobalAttachments([]);
-      setSelectedAnnotationId(null);
-      annotationHistory.clear();
       setIsEditingMarkdown(false);
       setIsPlanDiffActive(false);
       setEditGeneration((g) => g + 1);
@@ -8354,7 +8363,7 @@ const App: React.FC = () => {
             return false;
           }
           feedbackIntentRef.current = null;
-          setCommentDraftsByPlanId((prev) => prev[submittedPlanId] === (extraComment ?? activeCommentDraft) ? { ...prev, [submittedPlanId]: '' } : prev);
+          setCommentDraftsByPlanId((prev) => prev[submittedPlanId]?.trim() === trimmedExtra ? { ...prev, [submittedPlanId]: '' } : prev);
           if (selectedPlanIdRef.current === submittedPlanId) {
             const submittedIds = new Set(allAnnotations.map((item) => item.id));
             setAnnotations((prev) => prev.filter((item) => !submittedIds.has(item.id)));

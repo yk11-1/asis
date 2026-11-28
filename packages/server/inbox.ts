@@ -8256,7 +8256,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       if (path.startsWith(PACKED_ASSET_ROUTE_PREFIX)) {
         const windowAsset = await packedAppResponse(windowApp, req, path, compressWindowAsset(req, via, path));
         if (windowAsset.status === 404 && isLocalPlannerCaller) {
-          const plannerApp = plannerAppCache;
+          const plannerApp = getPlannerApp();
           if (plannerApp !== null) {
             return packedAppResponse(plannerApp, req, path, req.headers.has("x-forwarded-for"));
           }

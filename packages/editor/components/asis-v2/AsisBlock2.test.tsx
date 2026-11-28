@@ -1,9 +1,14 @@
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import React, { act, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ThemeProvider } from '@plannotator/ui/components/ThemeProvider';
+import { Viewer } from '@plannotator/ui/components/Viewer';
+import { configStore } from '@plannotator/ui/config';
+import { resetSkillCatalogCache } from '@plannotator/ui/utils/skillCatalog';
+import { resetStorageBackend, setStorageBackend } from '@plannotator/ui/utils/storage';
+import { getUploadTransport } from '@plannotator/ui/utils/upload';
 import type { Block } from '@plannotator/ui/types';
 import { AsisIcon, AsisIconSprite, type AsisIconId } from '../AsisIconSprite';
 import { AsisPlanTimeline } from '../AsisPlanTimeline';
@@ -27,6 +32,7 @@ import {
 import type { GateRecord, PlanRecord, PlanRoundRecord, PlanStatus, PlannerProject } from '../../../server/planner/types';
 
 const hasDom = typeof document !== 'undefined';
+const App = hasDom ? (await import('../../App')).default : null;
 
 const REPO_ROOT = resolve(import.meta.dir, '../../../..');
 const SPRITE_PATH = resolve(import.meta.dir, '../AsisIconSprite.tsx');
@@ -3746,3 +3752,226 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
     },
   );
 });
+
+describe('Unified planner App regressions', () => {
+  const planA = 'pln_alpha_bloque1';
+  const planB = 'pln_alpha_feedcolors';
+  const commentField = 'textarea[aria-label="Escribir comentario general"]';
+  let root: Root | null = null;
+  let host: HTMLElement;
+  let previousUrl: string;
+
+  function setTestUrl(url: string) {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+  }
+
+  async function mountApp(options: {
+    delivery?: 't3_thread' | 'stored';
+    linkedDoc?: boolean;
+  } = {}) {
+    if (!App) throw new Error('DOM required');
+    const api = createPlannerApiMock();
+    const feedback: Array<{ feedback: string; annotations: unknown[]; idempotencyKey: string }> = [];
+    const requests: string[] = [];
+    previousUrl = window.location.href;
+    setTestUrl(`http://localhost/planner?plan=${planA}`);
+    const memory = new Map([
+      ['plannotator-look-feel-announcement-seen', '2'],
+      ['plannotator-announce-tui-herdr-seen', '1'],
+      ['plannotator-announce-inbox-seen', '1'],
+      ['plannotator-vim-mode-announcement-seen', '2'],
+      ['plannotator-plan-ai-announcement-seen', '1'],
+      ['plannotator-permission-mode-configured', 'true'],
+    ]);
+    setStorageBackend({
+      getItem: (key) => memory.get(key) ?? null,
+      setItem: (key, value) => { memory.set(key, value); },
+      removeItem: (key) => { memory.delete(key); },
+    });
+    resetSkillCatalogCache();
+    definePlannerGlobal('EventSource', MockEventSource);
+    definePlannerGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), window.location.href);
+      requests.push(url.pathname);
+      if (url.pathname === '/api/inbox/skills') {
+        return Response.json({ skills: [{ name: 'audit-fixture', root: 'universal' }] });
+      }
+      if (url.pathname === `/api/planner/plans/${planA}/doc` && url.searchParams.get('path')?.endsWith('design.md')) {
+        return Response.json({ resolvedPath: '/tmp/repo-alpha/design.md', content: '# Linked design' });
+      }
+      if (url.pathname === `/api/planner/plans/${planA}/feedback` && init?.method === 'POST') {
+        feedback.push(JSON.parse(String(init.body)));
+        return Response.json({ ok: true, plan: api.getPlanState(planA), delivery: options.delivery });
+      }
+      const res = await api.fetch(input, init);
+      if (url.pathname === `/api/planner/plans/${planA}` && options.linkedDoc) {
+        const detail = await res.json();
+        detail.currentRound.content += '\n[Read design](./design.md)\n';
+        return Response.json(detail);
+      }
+      return res;
+    });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<App />));
+    await waitForCondition(() => !!host.querySelector(`[data-asis-plan-row="${planA}"] button[aria-current="page"]`),
+      'the selected planner workspace');
+    await waitForCondition(() => !!host.querySelector('h1')?.textContent?.includes('Bloque 1'), 'initial document');
+    return { options, feedback, requests };
+  }
+
+  async function click<T extends HTMLElement>(selector: string) {
+    const element = host.querySelector<T>(selector);
+    expect(element).not.toBeNull();
+    await act(async () => element!.click());
+  }
+
+  async function openDrawer() {
+    if (!host.querySelector(commentField)) await click('[data-asis-capsule-comment="true"]');
+    const field = host.querySelector<HTMLTextAreaElement>(commentField);
+    expect(field).not.toBeNull();
+    return field!;
+  }
+
+  async function switchPlan(id: string, heading: string) {
+    await click(`[data-asis-plan-row="${id}"] button`);
+    await waitForCondition(() => host.querySelector('h1')?.textContent?.includes(heading) === true, heading);
+  }
+
+  async function unmountApp() {
+    if (root) await act(async () => root?.unmount());
+    root = null;
+  }
+
+  afterEach(async () => {
+    await unmountApp();
+    host?.remove();
+    if (previousUrl) setTestUrl(previousUrl);
+    resetStorageBackend();
+    resetSkillCatalogCache();
+    MockEventSource.reset();
+    restorePlannerGlobals();
+  });
+
+  test.skipIf(!hasDom)('drawer clears a padded draft on delivery and preserves a failed clipboard intent for retry', async () => {
+    const clipboard = spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard denied'));
+    const fallback = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
+    try {
+      const { options, feedback } = await mountApp({ delivery: 't3_thread' });
+      const send = () => click('[data-asis-drawer-send="true"]');
+      const draft = 'fix esto \n';
+      await setInputText(await openDrawer(), draft);
+      await send();
+      expect(feedback[0]?.feedback).toBe('fix esto');
+      expect((await openDrawer()).value).toBe('');
+
+      await setInputText(await openDrawer(), 'Annotation that needs to survive');
+      await click('[data-asis-drawer-attach="true"]');
+      await setInputText(await openDrawer(), draft);
+      options.delivery = 'stored';
+      await send();
+      expect(clipboard).toHaveBeenCalledTimes(1);
+      expect(host.querySelector<HTMLTextAreaElement>(commentField)?.value).toBe(draft);
+      expect(host.querySelector('[aria-label="Anotaciones existentes"]')?.textContent)
+        .toContain('Annotation that needs to survive');
+      expect(feedback[1]?.annotations).toHaveLength(1);
+
+      await send();
+      expect(clipboard).toHaveBeenCalledTimes(2);
+      expect(feedback).toHaveLength(3);
+      expect(feedback[1]?.idempotencyKey).toBeTruthy();
+      expect(feedback[2]).toEqual(feedback[1]);
+      expect(host.querySelector<HTMLTextAreaElement>(commentField)?.value).toBe(draft);
+    } finally {
+      clipboard.mockRestore();
+      restoreDocumentMethod('execCommand', fallback);
+    }
+  });
+
+  test.skipIf(!hasDom)('switching plans closes linked documents and resets annotation state without losing per-plan drafts', async () => {
+    // Seed an existing global attachment through the Viewer host callback.
+    // The unified chrome hides the global upload button.
+    type ViewerRender = React.ForwardRefRenderFunction<unknown, React.ComponentPropsWithoutRef<typeof Viewer>>;
+    const viewer = Viewer as typeof Viewer & { render: ViewerRender };
+    const render = viewer.render;
+    let viewerProps!: React.ComponentPropsWithoutRef<typeof Viewer>;
+    const renderSpy = spyOn(viewer, 'render').mockImplementation((props, ref) => {
+      viewerProps = props;
+      return render(props, ref);
+    });
+    try {
+      await mountApp({ linkedDoc: true });
+      await setInputText(await openDrawer(), 'Annotation A');
+      await click('[data-asis-drawer-attach="true"]');
+      expect(viewerProps.annotations?.some((annotation) => annotation.text === 'Annotation A')).toBe(true);
+      await act(async () => viewerProps.onAddGlobalAttachment?.({ path: '/assets/a.png', name: 'A' }));
+      expect(viewerProps.globalAttachments).toEqual([{ path: '/assets/a.png', name: 'A' }]);
+      const undo = async () => {
+        const key = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true });
+        await act(async () => { document.body.dispatchEvent(key); });
+        return key.defaultPrevented;
+      };
+      expect(await undo()).toBe(true);
+      expect(viewerProps.annotations).toEqual([]);
+      await setInputText(await openDrawer(), 'Another annotation A');
+      await click('[data-asis-drawer-attach="true"]');
+      await setInputText(await openDrawer(), 'Draft A');
+      await click('[aria-label="Cerrar comentario"]');
+
+      await switchPlan(planB, 'feedcolors');
+      expect(await undo()).toBe(false);
+      expect(viewerProps.annotations).toEqual([]);
+      expect(viewerProps.globalAttachments).toEqual([]);
+      expect((await openDrawer()).value).toBe('');
+      await click('[aria-label="Cerrar comentario"]');
+      await switchPlan(planA, 'Bloque 1');
+      expect((await openDrawer()).value).toBe('Draft A');
+      await click('[aria-label="Cerrar comentario"]');
+
+      const linked = [...host.querySelectorAll('a')].find((link) => link.textContent === 'Read design');
+      expect(linked).toBeDefined();
+      await act(async () => linked!.click());
+      await waitForCondition(() => host.querySelector('h1')?.textContent === 'Linked design', 'linked document');
+      expect(viewerProps.linkedDocInfo?.filepath).toBe('/tmp/repo-alpha/design.md');
+      await switchPlan(planB, 'feedcolors');
+      expect(viewerProps.linkedDocInfo).toBeNull();
+      expect(viewerProps.annotations).toEqual([]);
+      expect(viewerProps.globalAttachments).toEqual([]);
+      await switchPlan(planA, 'Bloque 1');
+      expect((await openDrawer()).value).toBe('Draft A');
+    } finally {
+      renderSpy.mockRestore();
+    }
+  });
+
+  test.skipIf(!hasDom)('unified skills, image upload and server-backed preferences avoid the legacy API routes', async () => {
+    const defaultUpload = getUploadTransport();
+    const oldName = configStore.get('displayName');
+    const { requests } = await mountApp();
+    try {
+      expect(requests).toContain('/api/inbox/skills');
+      await expect(getUploadTransport().upload(new File(['fixture'], 'image.png', { type: 'image/png' })))
+        .rejects.toThrow('La carga de imágenes no está disponible');
+      await act(async () => {
+        configStore.set('displayName', 'Unified test name');
+        window.dispatchEvent(new Event('pagehide'));
+        // This write is still queued when the App releases the transport.
+        configStore.set('displayName', 'Unified test name after pagehide');
+      });
+      await unmountApp();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(getUploadTransport()).toBe(defaultUpload);
+      expect(requests.filter((path) => ['/api/skills', '/api/upload', '/api/config'].includes(path))).toEqual([]);
+    } finally {
+      await unmountApp();
+      configStore.setLocal('displayName', oldName);
+    }
+  });
+});
+
+function restoreDocumentMethod(key: 'execCommand', descriptor: PropertyDescriptor | undefined) {
+  if (descriptor) Object.defineProperty(document, key, descriptor);
+  else Reflect.deleteProperty(document, key);
+}

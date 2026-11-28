@@ -448,7 +448,7 @@ export function createPlannerRouter({
           if ("gateStatus" in answer) return Response.json({ error: answer.error, status: answer.gateStatus }, { status: 409 });
           return fail(answer.error, answer.status);
         }
-        return Response.json({ ok: true, gateId: id, planId: answer.plan.id, version: expectedVersion, approved, plan: answer.plan });
+        return Response.json({ ok: true, gateId: id, planId: answer.plan.id, version: expectedVersion, approved, plan: answer.plan, feedbackTarget: await resolveFeedbackTarget(answer.plan, { t3Local, inboxBridge }) });
       }
 
       return fail("not_found", 404);

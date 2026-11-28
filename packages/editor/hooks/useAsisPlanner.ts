@@ -254,7 +254,7 @@ function upsertPlanInList(plans: readonly PlannerPlanDto[], incoming: PlannerPla
   const idx = plans.findIndex((item) => item.id === incoming.id);
   if (idx === -1) return sortPlans([...plans, incoming]);
   const existing = plans[idx]!;
-  if (incoming.version < existing.version || incoming.updatedAt < existing.updatedAt) return [...plans];
+  if (incoming.version < existing.version || incoming.updatedAt < existing.updatedAt) return plans as PlannerPlanDto[];
   const next = [...plans];
   next[idx] = incoming;
   return sortPlans(next);
@@ -380,6 +380,8 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
   const previousTitleRef = useRef<string | null>(null);
 
   const workspaceSeqRef = useRef(0);
+  const sseSequenceRef = useRef(0);
+  const ssePlanSequenceRef = useRef(new Map<string, number>());
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const initialLoadDoneRef = useRef(false);
   const hadDisconnectRef = useRef(false);
@@ -655,6 +657,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     async (mode: 'initial' | 'refresh'): Promise<void> => {
       if (!enabledRef.current || !mountedRef.current) return;
       const seq = ++workspaceSeqRef.current;
+      const sseAtStart = sseSequenceRef.current;
       if (workspaceAbortRef.current) {
         workspaceAbortRef.current.abort();
       }
@@ -710,7 +713,8 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           const merged = new Map(nextPlans.map((plan) => [plan.id, plan]));
           for (const plan of prev) {
             const fetched = merged.get(plan.id);
-            if (!fetched || plan.version > fetched.version || plan.updatedAt > fetched.updatedAt) {
+            const receivedDuringFetch = (ssePlanSequenceRef.current.get(plan.id) ?? 0) > sseAtStart;
+            if (fetched ? plan.version > fetched.version || plan.updatedAt > fetched.updatedAt : receivedDuringFetch) {
               merged.set(plan.id, plan);
             }
           }
@@ -877,6 +881,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           currentVersion?: number;
           plan?: PlannerPlanDto;
           currentRound?: PlannerRoundDto;
+          feedbackTarget?: PlanFeedbackTarget;
         }>(res);
 
         if (
@@ -898,7 +903,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
             }
             setPlans((prev) => upsertPlanInList(prev, conflict.plan));
           }
-          return { ok: false, conflict409: true, error: 'version_conflict' };
+          return { ok: false, conflict409: true, error: payload.error };
         }
 
         if (!res.ok || !payload?.plan) {
@@ -920,7 +925,9 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           setPlans((prev) => upsertPlanInList(prev, updatedPlan));
           if (selectedPlanIdRef.current === updatedPlan.id) {
             setSelectedPlanDetailSync((prev) =>
-              prev && prev.plan.id === updatedPlan.id ? { ...prev, plan: updatedPlan } : prev,
+              prev?.plan.id === updatedPlan.id
+                ? { ...prev, plan: updatedPlan, feedbackTarget: payload.feedbackTarget ?? prev.feedbackTarget }
+                : prev,
             );
           }
           if (conflict409Ref.current?.plan.id === updatedPlan.id) {
@@ -962,18 +969,32 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       });
       const payload = await readJsonSafe<{ ok?: boolean; error?: string; expectedVersion?: number; currentVersion?: number; plan?: PlannerPlanDto; currentRound?: PlannerRoundDto; delivery?: 'gate' | 't3_thread' | 'inbox' | 'stored'; deliveryNote?: string; wakes?: boolean; feedbackTarget?: PlanFeedbackTarget }>(res);
       if (res.status === 409 && (payload?.error === 'version_conflict' || payload?.error === 'gate_superseded') && payload.plan && payload.currentRound) {
-        if (selectedPlanIdRef.current === detail.plan.id) setConflict409Sync({ expectedVersion: payload.expectedVersion ?? expectedVersion, currentVersion: payload.currentVersion ?? payload.currentRound.version, plan: payload.plan, currentRound: payload.currentRound });
-        setPlans((prev) => upsertPlanInList(prev, payload.plan!));
+        if (mountedRef.current && enabledRef.current && !controller.signal.aborted) {
+          if (selectedPlanIdRef.current === detail.plan.id) setConflict409Sync({ expectedVersion: payload.expectedVersion ?? expectedVersion, currentVersion: payload.currentVersion ?? payload.currentRound.version, plan: payload.plan, currentRound: payload.currentRound });
+          setPlans((prev) => upsertPlanInList(prev, payload.plan!));
+        }
         return { ok: false, conflict409: true, error: payload.error };
       }
       if (!res.ok || !payload?.plan || !payload.delivery) return { ok: false, error: payload?.error ?? 'feedback_failed' };
-      setPlans((prev) => upsertPlanInList(prev, payload.plan!));
-      if (selectedPlanIdRef.current === detail.plan.id) setSelectedPlanDetailSync((prev) => prev && prev.plan.id === detail.plan.id ? { ...prev, plan: payload.plan!, feedbackTarget: payload.feedbackTarget ?? prev.feedbackTarget } : prev);
+      const updatedPlan = payload.plan;
+      if (mountedRef.current && enabledRef.current && !controller.signal.aborted) {
+        knownActiveGateByPlanRef.current.set(updatedPlan.id, updatedPlan.activeGateId);
+        setIncomingNotificationsSync((prev) => removeNotificationsByPredicate(prev, (item) => item.planId === detail.plan.id));
+        setPlans((prev) => upsertPlanInList(prev, updatedPlan));
+        if (selectedPlanIdRef.current === detail.plan.id) {
+          setSelectedPlanDetailSync((prev) => prev?.plan.id === detail.plan.id
+            ? { ...prev, plan: updatedPlan, feedbackTarget: payload.feedbackTarget ?? prev.feedbackTarget }
+            : prev);
+        }
+        if (conflict409Ref.current?.plan.id === detail.plan.id) setConflict409Sync(null);
+        setError(null);
+        void fetchProjectsNow();
+      }
       return { ok: true, plan: payload.plan, delivery: payload.delivery, deliveryNote: payload.deliveryNote, wakes: payload.wakes, feedbackTarget: payload.feedbackTarget };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'feedback_failed' };
     } finally { releaseController(controller); }
-  }, [releaseController, setConflict409Sync, setSelectedPlanDetailSync, trackController]);
+  }, [fetchProjectsNow, releaseController, setConflict409Sync, setIncomingNotificationsSync, setSelectedPlanDetailSync, trackController]);
 
   const adoptLatestAfterConflict = useCallback(async (): Promise<void> => {
     if (!enabledRef.current || !mountedRef.current) return;
@@ -997,6 +1018,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     detailAbortRef.current = controller;
 
     try {
+      let targetFeedbackTarget = selectedPlanDetailRef.current?.feedbackTarget;
       let targetPlan = conflict.plan;
       let targetRound = conflict.currentRound;
       let targetRounds: PlannerRoundSummaryDto[] = (() => {
@@ -1019,11 +1041,13 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
             plan?: PlannerPlanDto;
             currentRound?: PlannerRoundDto;
             rounds?: PlannerRoundSummaryDto[];
+            feedbackTarget?: PlanFeedbackTarget;
           }>(res);
           if (payload?.plan && payload.currentRound) {
             if (payload.currentRound.version >= conflict.currentVersion) {
               targetPlan = payload.plan;
               targetRound = payload.currentRound;
+              targetFeedbackTarget = payload.feedbackTarget ?? targetFeedbackTarget;
             }
             if (Array.isArray(payload.rounds)) {
               targetRounds = payload.rounds;
@@ -1054,6 +1078,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       setSelectedPlanIdSync(targetPlan.id);
       setSelectedPlanDetailSync({
         plan: targetPlan,
+        feedbackTarget: targetFeedbackTarget,
         currentRound: targetRound,
         previousRound,
         rounds: targetRounds,
@@ -1158,6 +1183,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       const eventPlan = parsed?.plan;
       if (!eventPlan || typeof eventPlan.id !== 'string') return;
 
+      ssePlanSequenceRef.current.set(eventPlan.id, ++sseSequenceRef.current);
       const prevGateId = knownActiveGateByPlanRef.current.get(eventPlan.id) ?? null;
       const nextGateId =
         eventType === 'gate.opened'
@@ -1181,6 +1207,35 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
             setIncomingUpdateSync({ viewingVersion, latestVersion: eventPlan.version, plan: eventPlan });
           }
         } else if (currentDetail !== null && eventPlan.version >= currentDetail.plan.version && eventPlan.updatedAt >= currentDetail.plan.updatedAt) {
+          if (eventType !== 'plan.upserted' ||
+              currentDetail.plan.activeGateId !== eventPlan.activeGateId ||
+              currentDetail.plan.latestThreadBinding !== eventPlan.latestThreadBinding) {
+            const eventSequence = sseSequenceRef.current;
+            const detailSequence = detailSeqRef.current;
+            const controller = trackController();
+            void (async () => {
+              try {
+                const res = await fetch(`/api/planner/plans/${encodeURIComponent(eventPlan.id)}`, {
+                  signal: controller.signal,
+                });
+                if (!res.ok) return;
+                const payload = await readJsonSafe<Pick<PlannerPlanDetailDto, 'currentRound' | 'feedbackTarget'>>(res);
+                if (disposed || controller.signal.aborted || detailSeqRef.current !== detailSequence ||
+                    selectedPlanIdRef.current !== eventPlan.id ||
+                    ssePlanSequenceRef.current.get(eventPlan.id) !== eventSequence ||
+                    payload?.currentRound?.version !== viewingVersion ||
+                    !payload.feedbackTarget) return;
+                // A destination refresh must leave the reviewed round and banners intact.
+                setSelectedPlanDetailSync((prev) => prev?.plan.id === eventPlan.id
+                  ? { ...prev, feedbackTarget: payload.feedbackTarget }
+                  : prev);
+              } catch {
+                // The next planner mutation or workspace refresh can retry.
+              } finally {
+                releaseController(controller);
+              }
+            })();
+          }
           setSelectedPlanDetailSync((prev) =>
             prev && prev.plan.id === eventPlan.id ? { ...prev, plan: eventPlan } : prev,
           );
@@ -1313,10 +1368,12 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     enabled,
     loadPlanDetail,
     loadWorkspace,
+    releaseController,
     scheduleProjectsRefresh,
     setIncomingNotificationsSync,
     setIncomingUpdateSync,
     setSelectedPlanDetailSync,
+    trackController,
   ]);
 
   useEffect(() => {

@@ -11,6 +11,7 @@ import {
   type PlannerProjectDto,
   type PlannerRoundDto,
   type PlannerRoundSummaryDto,
+  type PlanFeedbackTarget,
   type UseAsisPlannerResult,
 } from './useAsisPlanner';
 
@@ -340,6 +341,114 @@ describe('derivePlanBranches', () => {
 });
 
 describe('useAsisPlanner', () => {
+  test('adopting a superseded gate loads the destination of the newly reviewed round', async () => {
+    const v1 = makePlan({ version: 1, activeGateId: 'gate-v1' });
+    const v2 = { ...v1, version: 2, activeGateId: 'gate-v2' };
+    const round1 = makeRound(1, '# Original');
+    const round2 = makeRound(2, '# Revised');
+    let superseded = false;
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) return jsonResponse({ plans: [v1] });
+      if (url.endsWith('/gate-v1/decision')) {
+        superseded = true;
+        return jsonResponse({ error: 'gate_superseded', plan: v2, currentRound: round2 }, 409);
+      }
+      if (url.endsWith('/rounds/1')) return jsonResponse({ round: round1 });
+      const plan = superseded ? v2 : v1;
+      return jsonResponse({
+        plan,
+        currentRound: superseded ? round2 : round1,
+        feedbackTarget: { kind: 'gate', gateId: plan.activeGateId, version: plan.version },
+      });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    await act(async () => {
+      expect(await mounted.state.submitDecision({ approved: true })).toMatchObject({
+        ok: false, conflict409: true, error: 'gate_superseded',
+      });
+    });
+    expect(mounted.state.selectedPlanDetail?.feedbackTarget).toEqual({ kind: 'gate', gateId: 'gate-v1', version: 1 });
+    await act(async () => mounted.state.adoptLatestAfterConflict());
+    expect(mounted.state.conflict409).toBeNull();
+    expect(mounted.state.selectedPlanDetail).toMatchObject({
+      currentRound: round2,
+      feedbackTarget: { kind: 'gate', gateId: 'gate-v2', version: 2 },
+    });
+  });
+
+  test('gate and binding events update only the destination of the round being reviewed', async () => {
+    let plan = makePlan({ version: 1, activeGateId: 'gate-v1' });
+    let feedbackTarget: PlanFeedbackTarget = { kind: 'gate', gateId: 'gate-v1', version: 1 };
+    let detailReads = 0;
+    const round1 = makeRound(1, '# Original');
+    const round2 = makeRound(2, '# Revised');
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) return jsonResponse({ plans: [plan] });
+      detailReads++;
+      return jsonResponse({ plan, currentRound: plan.version === 1 ? round1 : round2, feedbackTarget });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    const es = FakeEventSource.instances[0]!;
+
+    plan = { ...plan, status: 'active', activeGateId: null };
+    feedbackTarget = { kind: 'stored' };
+    await act(async () => es.emitNamed('gate.orphaned', { plan, gate: { gateId: 'gate-v1' } }));
+    expect(mounted.state.selectedPlanDetail?.feedbackTarget).toEqual(feedbackTarget);
+
+    plan = { ...plan, latestThreadBinding: 't3:thread-1' };
+    feedbackTarget = { kind: 't3_thread', threadId: 'thread-1', label: 'Thread 1', reachable: true };
+    await act(async () => es.emitNamed('plan.updated', { plan }));
+    expect(mounted.state.selectedPlanDetail?.feedbackTarget).toEqual(feedbackTarget);
+
+    const reviewingTarget = feedbackTarget;
+    const readsThroughV1 = detailReads;
+    plan = { ...plan, version: 2, activeGateId: 'gate-v2', status: 'waiting' };
+    feedbackTarget = { kind: 'gate', gateId: 'gate-v2', version: 2 };
+    await act(async () => es.emitNamed('gate.opened', { plan, gate: { gateId: 'gate-v2' } }));
+    expect(detailReads).toBe(readsThroughV1);
+    expect(mounted.state.incomingUpdate).toMatchObject({ viewingVersion: 1, latestVersion: 2 });
+    expect(mounted.state.selectedPlanDetail).toMatchObject({ currentRound: round1, feedbackTarget: reviewingTarget });
+  });
+
+  test('refresh removes deleted plans and preserves an SSE insertion that raced the list fetch', async () => {
+    const selected = makePlan({ version: 1 });
+    const deleted = makePlan({ id: 'deleted' });
+    const inserted = makePlan({ id: 'inserted' });
+    const refreshResponse = Promise.withResolvers<Response>();
+    let listReads = 0;
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) {
+        listReads++;
+        if (listReads === 1) return jsonResponse({ plans: [selected, deleted] });
+        if (listReads === 2) return refreshResponse.promise;
+        return jsonResponse({ plans: [selected] });
+      }
+      return jsonResponse({ plan: selected, currentRound: makeRound(1, '# Current') });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    expect(mounted.state.plans.map(({ id }) => id)).toContain(deleted.id);
+    await act(async () => {
+      const refresh = mounted.state.refresh();
+      expect(listReads).toBe(2);
+      FakeEventSource.instances[0]!.emitNamed('plan.upserted', { plan: inserted });
+      refreshResponse.resolve(jsonResponse({ plans: [selected] }));
+      await refresh;
+    });
+    expect(new Set(mounted.state.plans.map(({ id }) => id))).toEqual(new Set([selected.id, inserted.id]));
+
+    await act(async () => mounted.state.refresh());
+    expect(mounted.state.plans.map(({ id }) => id)).toEqual([selected.id]);
+  });
+
   test('feedback posts an idempotent intention and retains the reviewed round on superseded gate', async () => {
     const plan = makePlan({ id: 'plan-1', version: 1 });
     const newer = makePlan({ id: 'plan-1', version: 2, updatedAt: '2026-11-27T12:00:00.000Z' });

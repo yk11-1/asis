@@ -243,7 +243,12 @@ class ConfigStore {
     this.serverSyncInstalled = true;
   }
 
-  resetServerSync(): void {
+  resetServerSync({ discardPending = false } = {}): void {
+    if (discardPending) {
+      if (this.serverSyncTimer) clearTimeout(this.serverSyncTimer);
+      this.serverSyncTimer = null;
+      this.pendingServerWrites = {};
+    }
     this.serverSync = defaultServerSync;
     this.serverSyncInstalled = false;
   }

@@ -443,6 +443,42 @@ test("HTTP distinguishes stale versions from superseded gates and accepts the cu
   expect(await (await wait(second.gateId)).json()).toMatchObject({ approved: true, version: 2 });
 });
 
+test("only a Bearer-authenticated bind can move a thread to another plan in the same project", async () => {
+  const { root, origin, request, post, open, decide, token } = await fixture();
+  const thread = { threadId: "moving-thread", provider: "codex" };
+  const binding = "codex:moving-thread";
+  const first = await post("/gates", { cwd: root, explicitPlanId: "plan-a", markdown: "# A", ...thread }, token);
+  expect(first.status).toBe(201);
+  const a = await first.json() as OpenedPlannerGate;
+  const b = await open("plan-b", "# B");
+  expect(b.projectId).toBe(a.projectId);
+  const browser = { Origin: origin, "Sec-Fetch-Site": "same-origin" };
+  const bind = (headers: Record<string, string>) => request(`/plans/${b.planId}`, {
+    method: "PATCH", headers, body: JSON.stringify({ bindThread: binding }),
+  });
+  const plan = async (id: string) => (await (await request(`/plans/${id}`)).json()).plan;
+
+  expect((await bind(browser)).status).toBe(401);
+  expect(await plan(a.planId)).toMatchObject({ threadBindings: [binding], latestThreadBinding: binding });
+  expect(await plan(b.planId)).toMatchObject({ threadBindings: [] });
+
+  expect((await bind({ ...browser, ...token })).status).toBe(200);
+  expect(await plan(a.planId)).toMatchObject({ threadBindings: [], latestThreadBinding: null });
+  expect(await plan(b.planId)).toMatchObject({ threadBindings: [binding], latestThreadBinding: binding });
+
+  const next = await post("/gates", { cwd: root, markdown: "# Follow-up", ...thread }, token);
+  expect(next.status).toBe(201);
+  const gate = await next.json() as OpenedPlannerGate;
+  expect(gate).toMatchObject({ planId: b.planId, version: 2 });
+  expect(await plan(a.planId)).toMatchObject({ version: 1, activeGateId: a.gateId, threadBindings: [] });
+
+  const decision = await decide(gate.gateId, { expectedVersion: 2, approved: true });
+  expect(decision.status).toBe(200);
+  const detail = await (await request(`/plans/${b.planId}`)).json();
+  expect(await decision.json()).toMatchObject({ feedbackTarget: detail.feedbackTarget });
+  expect(detail.feedbackTarget).toBeDefined();
+});
+
 test("a planner store exception leaves Inbox health available", async () => {
   const root = makeRoot();
   const store = createPlannerStore({ dataDir: root });

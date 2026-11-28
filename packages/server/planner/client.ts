@@ -7,7 +7,7 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { withoutRexPane } from "../inbox-launch-env";
 import { INBOX_REX_SERVER_ENV, inboxRexServerSocket } from "../inbox-rex-where";
-import type { PlanFeedbackTarget, PlanRecord, PlanRoundRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
+import type { PlanRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
 import type { GateDecisionResult } from "./gate-hub";
 
 export class LegacyInboxDaemonError extends Error {
@@ -443,13 +443,6 @@ export function createPlannerClient(options: EnsureOptions = {}) {
   }
   const waitGate = (gateId: string, { signal }: WaitOptions = {}) =>
     request<GateDecisionResult>(`/gates/${encodeURIComponent(gateId)}/wait`, { signal }, true);
-  const getPlan = (planId: string, { signal }: WaitOptions = {}) =>
-    request<{
-      plan: PlanRecord;
-      currentRound: PlanRoundRecord;
-      rounds: Array<Omit<PlanRoundRecord, "content">>;
-      feedbackTarget: PlanFeedbackTarget;
-    }>(`/plans/${encodeURIComponent(planId)}`, { signal });
   const updatePlan = (
     planId: string,
     patch: { title?: string; pinned?: boolean; status?: PlanStatus; bindThread?: string },
@@ -469,7 +462,6 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     health: () => request<PlannerHealth>("/health", { signal: AbortSignal.timeout(1000) }),
     openGate,
     waitGate,
-    getPlan,
     updatePlan,
     bindPlanThread,
     async openAndWaitGate(input: UpsertPlanRoundInput, { signal, onOpened }: OpenAndWaitOptions = {}) {
