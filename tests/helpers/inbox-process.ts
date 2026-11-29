@@ -12,7 +12,7 @@
  *  - `root` is a scratch folder (inside the OS temp dir or the test sandbox;
  *    never the person's data dir, default or relocated);
  *  - the process is alive and its command line runs the Inbox
- *    (`.../plannotator inbox ...` or `... index.ts inbox ...`, never
+ *    (`.../asis inbox ...`, `.../plannotator inbox ...` or `... index.ts inbox ...`, never
  *    `inbox mcp`);
  *  - `GET http://127.0.0.1:<port>/api/inbox/health` answers that entry's pid
  *    AND serverSession, or nothing answers on the port (stopped with SIGSTOP,
@@ -25,9 +25,9 @@
  * signalled. Node-safe (no Bun APIs): the Playwright specs use it too.
  */
 import "../setup/sandbox-data-dir";
-import { spawnSync } from "node:child_process";
-import { readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { accountHome, isScratchDataDir } from "./real-data-dir";
 
 /**
@@ -78,10 +78,136 @@ export function isAlive(pid: number): boolean {
   }
 }
 
-/** The command line runs the Inbox server, never `inbox mcp`. */
+/** Recognize server invocations only, never a command merely mentioning one. */
+export function isInboxServerCommand(argv: string[]): boolean {
+  if (!argv.length || argv[0]!.startsWith('-')) return false;
+  const executable = basename(argv[0]!);
+  let index = 1;
+  if (/^bun(?:\.exe)?$/.test(executable)) {
+    let sawRun = false;
+    while (index < argv.length) {
+      const option = argv[index]!;
+      if (option === 'run' && !sawRun) { sawRun = true; index++; continue; }
+      if (option === '--preload' || option === '--define' || option === '-r') {
+        if (!argv[index + 1] || argv[index + 1]!.startsWith('-')) return false;
+        index += 2;
+      } else if (/^--(?:preload|define)=.+$/.test(option) || ['--bun', '--no-macros', '--no-env-file'].includes(option)) {
+        index++;
+      } else {
+        break;
+      }
+    }
+    const script = argv[index] ?? '';
+    if (!script || script.startsWith('-') || basename(script) !== 'index.ts') return false;
+    index++;
+  } else if (/^(?:sh|bash|dash)$/.test(executable)) {
+    const script = argv[index] ?? '';
+    if (script.startsWith('-') || !script.includes('/') || !/^(?:asis|plannotator)(?:-[\w.-]+)?$/.test(basename(script))) return false;
+    index++;
+  } else if (!/^(?:asis|plannotator)(?:-[\w.-]+)?(?:\.exe)?$/.test(executable)) {
+    return false;
+  }
+  if (argv[index] !== 'inbox') return false;
+  return argv.slice(index + 1).every((arg) => ['--background', '--no-open', '--tailscale', '--phones'].includes(arg));
+}
+
+/** A ps command line can flatten several arguments into what looks like one path. */
+function isRegularFile(path: string): boolean {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
+
+export function isInboxServerCommandLine(line: string, options: { comm?: string; fileExists?: (path: string) => boolean } = {}): boolean {
+  const match = /^(.*?)\s+inbox((?:\s+--(?:background|no-open|tailscale|phones))*)$/.exec(line.trim());
+  if (!match) return false;
+  const prefix = match[1]!;
+  const exists = options.fileExists ?? isRegularFile;
+  const verifiedPath = (path: string, requireFile = false) => {
+    if (!/\s/.test(path)) return !requireFile || exists(path);
+    if (!exists(path)) return false;
+    for (let i = 0; i < path.length; i++) {
+      if (/\s/.test(path[i]!) && exists(path.slice(0, i))) return false;
+    }
+    return true;
+  };
+  const comm = options.comm?.trim();
+  const direct = /^(?:asis|plannotator)(?:-[\w.-]+)?(?:\.exe)?$/;
+  const shellName = /^(?:sh|bash|dash)$/;
+  const bunName = /^bun(?:\.exe)?$/;
+  let executable: string;
+  let rest: string;
+  if (comm) {
+    const name = basename(comm);
+    if (!direct.test(name) && !shellName.test(name) && !bunName.test(name)) return false;
+    if (direct.test(name)) {
+      return (prefix === comm && verifiedPath(prefix)) || (!comm.includes('/') && prefix.endsWith(`/${comm}`) && verifiedPath(prefix, true));
+    }
+    if (prefix.startsWith(`${comm} `)) {
+      executable = comm;
+      rest = prefix.slice(comm.length).trimStart();
+    } else if (!comm.includes('/')) {
+      const boundary = prefix.indexOf(`/${comm} `);
+      if (boundary < 0) return false;
+      executable = prefix.slice(0, boundary + comm.length + 1);
+      if (!verifiedPath(executable, true)) return false;
+      rest = prefix.slice(executable.length).trimStart();
+    } else return false;
+  } else {
+    const shell = /^(?:\/[^\s]*\/)?(?:sh|bash|dash)\s+/.exec(prefix);
+    const bun = /^(?:(?:\/[^\s]*\/)?bun(?:\.exe)?)\s+/.exec(prefix);
+    const interpreter = shell ?? bun;
+    if (!interpreter) {
+      if (prefix.startsWith('-')) return false;
+      if (direct.test(prefix)) return true;
+      if (!/^(?=\/|\.\/|\.\.\/|[^\s/]+\/).*\/(?:asis|plannotator)(?:-[\w.-]+)?(?:\.exe)?$/.test(prefix)) return false;
+      return verifiedPath(prefix);
+    }
+    executable = interpreter[0].trimEnd();
+    rest = prefix.slice(interpreter[0].length);
+  }
+  if (!verifiedPath(executable)) return false;
+  if (shellName.test(basename(executable))) {
+    return !rest.startsWith('-') && rest.includes('/') && /\/(?:asis|plannotator)(?:-[\w.-]+)?$/.test(rest) && verifiedPath(rest);
+  }
+  if (!bunName.test(basename(executable))) return false;
+  let sawRun = false;
+  for (;;) {
+    const run = /^run\s+/.exec(rest);
+    if (run && !sawRun) { sawRun = true; rest = rest.slice(run[0].length); continue; }
+    const flag = /^(?:(?:--preload|--define|-r)\s+(?!-)(?:\S+)\s+|--(?:preload|define)=\S+\s+|(?:--bun|--no-macros|--no-env-file)\s+)/.exec(rest);
+    if (!flag) break;
+    rest = rest.slice(flag[0].length);
+  }
+  return !rest.startsWith('-') && /(?:^|\/)index\.ts$/.test(rest) && verifiedPath(rest);
+}
+
+export function parseProcCmdline(raw: string): string[] {
+  return raw ? (raw.endsWith('\0') ? raw.slice(0, -1) : raw).split('\0') : [];
+}
+
 function runsInbox(pid: number): boolean {
-  const args = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
-  return /(?:^|[\s/])(?:plannotator|index\.ts) inbox(?:\s|$)/.test(args) && !/ inbox mcp(?:\s|$)/.test(args);
+  try {
+    return isInboxServerCommand(parseProcCmdline(readFileSync(`/proc/${pid}/cmdline`, 'utf8')));
+  } catch {
+    const comm = spawnSync('ps', ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8' }).stdout?.trim();
+    const args = spawnSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '';
+    // Without comm we cannot prove the executable boundary on this platform.
+    return !!comm && isInboxServerCommandLine(args, { comm, fileExists: isRegularFile });
+  }
+}
+
+/** Stop a child this test directly spawned, without reading or probing any registry. */
+export async function stopOwnedInboxChild(child: ChildProcess, root: string): Promise<void> {
+  if (!isScratchDataDir(root)) throw new Error('Refusing to stop an Inbox outside a scratch folder');
+  const running = () => child.exitCode === null && child.signalCode === null && child.pid !== undefined;
+  const wait = async (ms: number) => {
+    const deadline = Date.now() + ms;
+    while (running() && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+  };
+  if (running()) child.kill('SIGTERM');
+  await wait(5_000);
+  if (running()) child.kill('SIGKILL');
+  await wait(2_000);
+  if (running()) throw new Error(`Owned scratch Inbox ${child.pid} survived termination`);
 }
 
 /** What the port says: the Inbox's own health answer, nothing (refused or no answer), or something else. */
@@ -122,6 +248,8 @@ const inside = (path: string, root: string) => path === root || path.startsWith(
 export async function provenInbox(entry: InboxEntry, root: string): Promise<boolean> {
   // The test's own folder: a scratch folder, never the person's data dir or a folder holding it.
   if (!isScratchDataDir(root)) return false;
+  // Never probe a user's reserved ports, even for a stale scratch registry.
+  if ([19480, 45283, 59812].includes(entry.port)) return false;
   if (entry.pid === process.pid || !isAlive(entry.pid) || !runsInbox(entry.pid)) return false;
   const answer = await health(entry.port);
   if (answer === "other") return false;
