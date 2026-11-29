@@ -304,6 +304,8 @@ export interface ServerReadyMetadata {
    * CLI from before the bridge was kept there.
    */
   tailnet?: { ask: boolean };
+  /** Present when the caller or environment suppressed automatic browser opening. */
+  browserOpenSkipped?: true;
 }
 
 let serverReadyTarget: string | string[] | undefined;
@@ -350,6 +352,7 @@ export async function handleServerReady(
   port: number,
   options: ServerReadyOptions = {},
 ): Promise<void> {
+  const skipBrowserOpen = options.skipBrowserOpen ?? (process.env.ASIS_SKIP_BROWSER_OPEN ?? process.env.PLANNOTATOR_SKIP_BROWSER_OPEN) === "1";
   const readyFile = options.readyFile ?? process.env.ASIS_READY_FILE ?? process.env.PLANNOTATOR_READY_FILE;
   if (readyFile) {
     try {
@@ -359,6 +362,7 @@ export async function handleServerReady(
         port,
         ...(serverReadyTarget !== undefined && { target: serverReadyTarget }),
         ...(serverReadyTailnet !== undefined && { tailnet: serverReadyTailnet }),
+        ...(skipBrowserOpen && { browserOpenSkipped: true as const }),
       });
     } catch (error) {
       if (options.readyFile) throw error;
@@ -389,7 +393,6 @@ export async function handleServerReady(
     }
   }
 
-  const skipBrowserOpen = options.skipBrowserOpen ?? (process.env.ASIS_SKIP_BROWSER_OPEN ?? process.env.PLANNOTATOR_SKIP_BROWSER_OPEN) === "1";
   // PLANNOTATOR_BROWSER=none (or --browser none): open nothing, anywhere, and
   // say so under the URL instead of reporting a failed launch. A host that
   // opens the browser itself (skipBrowserOpen) has nothing to explain.

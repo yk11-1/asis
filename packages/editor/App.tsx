@@ -9253,6 +9253,14 @@ const App: React.FC = () => {
                       </div>
                     )}
 
+                    {planner.missingPlanId && (
+                      <div role="status" className="rounded-lg border border-border bg-card p-8 text-center text-foreground shadow-sm">
+                        <AsisV2Icon id="iconoir-warning-triangle" size={22} />
+                        <h2 className="mt-3 text-lg font-medium">Plan no encontrado</h2>
+                        <p className="mt-2 break-all text-sm text-muted-foreground">{planner.missingPlanId}</p>
+                        {planner.plans.length > 0 && <p className="mt-3 text-sm text-muted-foreground">Elige un plan en la barra lateral.</p>}
+                      </div>
+                    )}
                     {/* Optional Active Skill Chips above document */}
                     {asisV2Settings.showSkillChipsInPlan &&
                       referencedSkills.length > 0 &&
@@ -9349,7 +9357,7 @@ const App: React.FC = () => {
                         )}
 
                         {/* Normal Plan View — always mounted, hidden during diff mode */}
-                        <div className={`w-full relative ${isHtmlSurface ? 'flex-1 flex flex-col' : `${isCompactTouchLayout && isEditingMarkdown ? 'flex flex-col items-center' : 'flex justify-center'}${isEditingMarkdown ? ' flex-1 min-h-0' : ''}${gridPaperFillsView ? ' flex-1 print:flex-none' : ''}`}`} data-grid-paper-column={gridPaperFillsView ? '' : undefined} style={{ display: goalSetupMode || (isPlanDiffActive && planDiff.diffBlocks) || (annotateSource === 'folder' && !markdown && !linkedDocHook.isActive) ? 'none' : undefined }}>
+                        <div className={`w-full relative ${isHtmlSurface ? 'flex-1 flex flex-col' : `${isCompactTouchLayout && isEditingMarkdown ? 'flex flex-col items-center' : 'flex justify-center'}${isEditingMarkdown ? ' flex-1 min-h-0' : ''}${gridPaperFillsView ? ' flex-1 print:flex-none' : ''}`}`} data-grid-paper-column={gridPaperFillsView ? '' : undefined} style={{ display: planner.missingPlanId || goalSetupMode || (isPlanDiffActive && planDiff.diffBlocks) || (annotateSource === 'folder' && !markdown && !linkedDocHook.isActive) ? 'none' : undefined }}>
                           {!isCompactTouchLayout && isEditingMarkdown && canEditMarkdown && !isPlanDiffActive && !archive.archiveMode && !isHtmlSurface && (
                             <div
                               data-print-hide

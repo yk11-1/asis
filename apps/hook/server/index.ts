@@ -2233,11 +2233,16 @@ if (args[0] === "sessions") {
       await completeAnnotateCommand({
         waitForDecision: async () => {
           const waiting = client.waitGate(opened!.gateId, { signal: abortController.signal });
-          void handleAnnotateServerReady(opened!.url, isRemoteSession(), Number(new URL(opened!.url).port), {
+          const ready = handleAnnotateServerReady(opened!.url, isRemoteSession(), Number(new URL(opened!.url).port), {
+            skipBrowserOpen: opened!.shouldOpenBrowser === false ? true : undefined,
             openBrowser: async (url, options) => (await openBrowserDetached(url, options)) === "opened",
           }).catch((error) => console.error(error instanceof Error ? error.message : String(error)));
-          const { approved, feedback = "", annotations } = await waiting;
-          return { approved, feedback, annotations, planId: opened!.planId };
+          try {
+            const { approved, feedback = "", annotations } = await waiting;
+            return { approved, feedback, annotations, planId: opened!.planId };
+          } finally {
+            await ready;
+          }
         },
         settleAfterDecision: async () => abortController.signal.throwIfAborted(),
         exit: (code) => { exitCode = code; },

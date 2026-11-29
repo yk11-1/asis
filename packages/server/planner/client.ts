@@ -388,6 +388,8 @@ export async function ensureUnifiedServer({
 }
 
 export interface OpenedPlannerGate {
+  shouldOpenBrowser?: boolean;
+  activeClients?: number;
   gateId: string;
   planId: string;
   projectId: string;

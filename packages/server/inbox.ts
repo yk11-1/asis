@@ -137,6 +137,7 @@ import {
   resolveUpdateCheck,
   resolveInboxPhones,
   resolveInboxTool,
+  resolveUrlHost,
   saveConfig,
   configuredInboxTool,
   inboxToolWith,
@@ -150,7 +151,7 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { decodePathSegment } from "@plannotator/shared/path-segment";
 import { normalizeStableVersion, readUpdateState } from "@plannotator/shared/update-check";
 import { scheduleDailyPing } from "@plannotator/shared/daily-ping";
-import { isLoopbackHostHeader, isLoopbackForwardedFor } from "@plannotator/shared/loopback-host";
+import { isLoopbackHostHeader, isLoopbackForwardedFor, isLocalhostSubdomain } from "@plannotator/shared/loopback-host";
 import { encodeAppHtml, negotiateAppHtmlEncoding, prepareAppHtml } from "@plannotator/shared/app-html";
 import { openPackedApp, packedAppResponse, PACKED_ASSET_ROUTE_PREFIX, PACKED_ASSETS_MARKER } from "@plannotator/shared/packed-app";
 import { encodeInboxResponse } from "./inbox-encoding";
@@ -5820,12 +5821,19 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   const plannerInboxBridge = createPlannerInboxBridge(
     store, (host, session) => mcpContext.sessionWakes!(host, session, undefined),
   );
+  const configuredPlannerHost = resolveUrlHost(loadConfig());
+  const localPlannerName = configuredPlannerHost?.toLowerCase();
+  const plannerHost = localPlannerName && (localPlannerName === "localhost" || localPlannerName === "127.0.0.1" ||
+    (isLocalhostSubdomain(localPlannerName) && localPlannerName.split(".").length === 2))
+    ? localPlannerName : "asis.localhost";
+  const plannerBaseUrl = () => `http://${plannerHost}:${port}/`;
+  const isPlannerHost = (req: Request) => isLoopbackHostHeader(req.headers.get("host"), port, plannerHost);
   const plannerHook = createUnifiedPlannerHook({
     dataDir,
     store: options.plannerStore,
     getPort: () => port,
     getToken: () => token,
-    getLocalName: () => (baseUrl ? new URL(baseUrl).hostname : null),
+    getLocalName: () => plannerHost,
     t3Local: options.plannerT3Local ?? t3Local,
     inboxBridge: plannerInboxBridge,
   });
@@ -5845,9 +5853,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     return plannerAppCache;
   };
   const plannerCanonicalRedirect = (req: Request, url: URL, via: "local" | "tailnet"): Response | null => {
-    const redirected = inboxCanonicalRedirect(req, new URL("/", url.origin), baseUrl, via);
+    const redirected = inboxCanonicalRedirect(req, new URL("/", url.origin), plannerBaseUrl(), via, { allowIframe: true });
     if (!redirected) return null;
-    redirected.headers.set("Location", new URL(url.pathname + url.search, baseUrl).href);
+    redirected.headers.set("Location", new URL(url.pathname + url.search, plannerBaseUrl()).href);
     return redirected;
   };
   // The page as it goes out (the person's themes written in), and a number that changes with it: a compressed
@@ -5965,7 +5973,11 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       return plannerHook.handle(req, url);
     }
     if (via === "local") {
-      const refused = hostGuard.check(req);
+      const plannerPage = isLocalPlannerCaller && (path === "/planner" || path === "/planner/" || (path === "/" && url.searchParams.has("plan")));
+      const host = req.headers.get("host");
+      const acceptedPlannerHost = isLocalPlannerCaller && isPlannerHost(req);
+      if (plannerPage && host && !acceptedPlannerHost) return json({ error: "forbidden_host" }, 403);
+      const refused = acceptedPlannerHost ? null : hostGuard.check(req);
       if (refused) return refused;
     }
     const origin = req.headers.get("origin");
@@ -8233,15 +8245,20 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
       }
       if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
-        // One origin: notification permission and storage are per origin (inbox-canonical.ts).
-        const canonical = inboxCanonicalRedirect(req, url, baseUrl, via);
-        if (canonical) return canonical;
         if (isLocalPlannerCaller && url.searchParams.has("plan")) {
           const plannerApp = getPlannerApp();
           if (plannerApp !== null) {
+            const canonical = plannerCanonicalRedirect(req, new URL(`/planner${url.search}`, url.origin), via);
+            if (canonical) return canonical;
+            if (req.method === "GET" && req.headers.get("sec-fetch-mode") === "navigate" && (req.headers.get("sec-fetch-dest") === "document" || req.headers.get("sec-fetch-dest") === "iframe") && isPlannerHost(req)) {
+              return new Response(null, { status: 307, headers: { Location: new URL(`/planner${url.search}`, plannerBaseUrl()).href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+            }
             return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
           }
         }
+        // One origin: notification permission and storage are per origin (inbox-canonical.ts).
+        const canonical = inboxCanonicalRedirect(req, url, baseUrl, via);
+        if (canonical) return canonical;
         const page = currentWindowPage();
         // A page load (or a refresh) asks for a new release when the answer is
         // over a minute old: fire-and-forget, the button follows on the event stream.
@@ -8256,6 +8273,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       if (path.startsWith(PACKED_ASSET_ROUTE_PREFIX)) {
         const windowAsset = await packedAppResponse(windowApp, req, path, compressWindowAsset(req, via, path));
         if (windowAsset.status === 404 && isLocalPlannerCaller) {
+          if (!isPlannerHost(req)) return json({ error: "forbidden_host" }, 403);
           const plannerApp = getPlannerApp();
           if (plannerApp !== null) {
             return packedAppResponse(plannerApp, req, path, req.headers.has("x-forwarded-for"));

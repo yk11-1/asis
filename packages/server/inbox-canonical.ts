@@ -45,10 +45,11 @@ export function inboxCanonicalBaseUrl(port: number): string {
  * `canonicalBaseUrl` is the start-time address (inboxCanonicalBaseUrl), so a
  * config change while the Inbox runs never moves its window.
  */
-export function inboxCanonicalRedirect(req: Request, url: URL, canonicalBaseUrl: string, via: "local" | "tailnet"): Response | null {
+export function inboxCanonicalRedirect(req: Request, url: URL, canonicalBaseUrl: string, via: "local" | "tailnet", options: { allowIframe?: boolean } = {}): Response | null {
   if (via !== "local") return null;
   if (req.method !== "GET" || url.pathname !== "/") return null;
-  if (req.headers.get("sec-fetch-mode") !== "navigate" || req.headers.get("sec-fetch-dest") !== "document") return null;
+  const dest = req.headers.get("sec-fetch-dest");
+  if (req.headers.get("sec-fetch-mode") !== "navigate" || (dest !== "document" && !(options.allowIframe && dest === "iframe"))) return null;
   const target = new URL(canonicalBaseUrl);
   const port = Number(target.port);
   const host = req.headers.get("host");

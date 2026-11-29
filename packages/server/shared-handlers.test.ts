@@ -385,6 +385,20 @@ describe("handleServerReady", () => {
     }
   });
 
+  test("ready metadata marks an explicitly skipped browser launch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plannotator-skip-ready-"));
+    const readyFile = join(dir, "ready.jsonl");
+    try {
+      await handleServerReady("http://localhost:5000", false, 5000, {
+        announce: false, readyFile, skipBrowserOpen: true,
+        openBrowser: async () => { throw new Error("must not launch"); },
+      });
+      expect(JSON.parse(readFileSync(readyFile, "utf8").trim())).toEqual({
+        url: "http://localhost:5000", isRemote: false, port: 5000, browserOpenSkipped: true,
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   // `--json`, `--hook` and `--gate` reserve stdout for the record an agent
   // parses: the announcement never writes there, in any branch.
   test.each([

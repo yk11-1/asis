@@ -110,6 +110,8 @@ interface RouterOptions {
   dataDir?: string;
   t3Local?: PlannerT3LocalLike;
   inboxBridge?: PlannerInboxBridgeLike;
+  now?: () => number;
+  browserOpenCooldownMs?: number;
 }
 
 export function createPlannerRouter({
@@ -122,9 +124,12 @@ export function createPlannerRouter({
   dataDir,
   t3Local,
   inboxBridge,
+  now = Date.now,
+  browserOpenCooldownMs = 3_000,
 }: RouterOptions) {
   // The frozen store API exposes separate read and active-gate writes. Serialize
   // changes to that pointer across requests so orphan cleanup cannot clobber a new gate.
+  let lastBrowserGrant: number | undefined;
   let writes: Promise<unknown> = Promise.resolve();
   function write<T>(action: () => Promise<T>): Promise<T> {
     const pending = writes.then(action);
@@ -150,7 +155,7 @@ export function createPlannerRouter({
           (forwardedFor !== null && !isLoopbackForwardedFor(forwardedFor))) return fail("local_only", 403);
       const port = getPort();
       const host = req.headers.get("host");
-      if (host !== null && !isLoopbackHostHeader(host, port, getLocalName?.())) return fail("forbidden_host", 403);
+      if (host !== null && !isLoopbackHostHeader(host, port, getLocalName?.() || "asis.localhost")) return fail("forbidden_host", 403);
       const origin = req.headers.get("origin");
       if (!isSameOriginOrNoOrigin(origin, host?.toLowerCase() ?? "", req.headers.get("sec-fetch-site"))) return fail("cross_origin", 403);
 
@@ -399,12 +404,16 @@ export function createPlannerRouter({
           const activePlan = await store.setActiveGate(plan.id, gateId, "waiting");
           if (!activePlan) return fail("plan_not_found", 404);
           const gate = gateHub.openGate({ planId: plan.id, version: plan.version, agentMeta: plan.agentMeta }, onOrphaned, gateId);
-          const localHost = getLocalName?.() || "localhost";
+          const localHost = getLocalName?.() || "asis.localhost";
+          const activeClients = sse.clientCount();
+          const time = now();
+          const shouldOpenBrowser = activeClients === 0 && (lastBrowserGrant === undefined || time - lastBrowserGrant >= browserOpenCooldownMs);
+          if (shouldOpenBrowser) lastBrowserGrant = time;
           sse.publish({ type: "plan.upserted", plan: activePlan, isNewVersion, timestamp: timestamp() });
           sse.publish({ type: "gate.opened", gate, plan: activePlan, timestamp: timestamp() });
           return Response.json({
             gateId: gate.gateId, planId: activePlan.id, projectId: activePlan.projectId,
-            projectName: activePlan.projectName, version: activePlan.version, isNewVersion,
+            projectName: activePlan.projectName, version: activePlan.version, isNewVersion, activeClients, shouldOpenBrowser,
             url: `http://${localHost}:${port}/planner?plan=${encodeURIComponent(activePlan.id)}`,
           }, { status: 201 });
         });

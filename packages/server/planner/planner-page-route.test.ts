@@ -248,3 +248,128 @@ test("the canonical Planner origin lazily serves first-request assets after a da
     else process.env.ASIS_URL_HOST = previousHost;
   }
 });
+
+
+test("dedicated Planner host accepts pages and assets but rejects other subdomains", async () => {
+  const { server, origin } = await startServer({ includePlanner: true });
+  for (const path of ["/planner", "/planner/", "/?plan=missing", "/assets/planner-entry-test.js", "/api/planner/health"]) {
+    expect((await fetch(origin + path, { headers: { Host: `asis.localhost:${server.port}` }, redirect: "manual" })).status).toBe(200);
+    expect((await fetch(origin + path, { headers: { Host: `sub.localhost:${server.port}` }, redirect: "manual" })).status).toBe(403);
+  }
+});
+
+test("allowlisted proxy serves Inbox and themes while Planner remains loopback-only", async () => {
+  const prior = process.env.ASIS_ALLOWED_HOSTS;
+  process.env.ASIS_ALLOWED_HOSTS = 'proxy.example.test';
+  try {
+    const { origin, server } = await startServer({ includePlanner: true });
+    const headers = { Host: `proxy.example.test:${server.port}` };
+    for (const path of ['/', '/assets/inbox-entry-test.js', '/plannotator-themes.js']) {
+      expect((await fetch(origin + path, { headers, redirect: 'manual' })).status).toBe(200);
+    }
+    for (const path of ['/planner', '/?plan=missing', '/assets/planner-entry-test.js', '/api/planner/health']) {
+      expect((await fetch(origin + path, { headers, redirect: 'manual' })).status).toBe(403);
+    }
+  } finally {
+    if (prior === undefined) delete process.env.ASIS_ALLOWED_HOSTS; else process.env.ASIS_ALLOWED_HOSTS = prior;
+  }
+});
+
+for (const [override, expected] of [['auto', 'asis.localhost'], ['foreign.example', 'asis.localhost'], ['[::1]', 'asis.localhost'], ['127.0.0.2', 'asis.localhost'], ['a.b.localhost', 'asis.localhost'], ['127.0.0.1', '127.0.0.1']] as const) {
+  test(`Planner resolves ${override} to ${expected} consistently`, async () => {
+    const prior = process.env.ASIS_URL_HOST;
+    process.env.ASIS_URL_HOST = override;
+    try {
+      const { origin, server } = await startServer({ includePlanner: true });
+      const response = await fetch(origin + '/api/planner/gates', {
+        method: 'POST', headers: { Authorization: `Bearer ${server.registry.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cwd: dirs[dirs.length - 1], markdown: '# Host override' }),
+      });
+      expect(response.status).toBe(201);
+      const gate = await response.json() as { url: string };
+      expect(new URL(gate.url).hostname).toBe(expected);
+      const host = `${expected}:${server.port}`;
+      expect((await fetch(origin + '/api/planner/health', { headers: { Host: host, Origin: `http://${host}` } })).status).toBe(200);
+      const page = await fetch(origin + '/planner?plan=test', { headers: { Host: host, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }, redirect: 'manual' });
+      expect(page.status).toBe(200);
+    } finally {
+      if (prior === undefined) delete process.env.ASIS_URL_HOST; else process.env.ASIS_URL_HOST = prior;
+    }
+  });
+}
+
+
+test('browser Planner entry points converge on the configured origin', async () => {
+  const prior = process.env.ASIS_URL_HOST;
+  process.env.ASIS_URL_HOST = '127.0.0.1';
+  try {
+    const { origin, server } = await startServer({ includePlanner: true });
+    for (const path of ['/planner?plan=selected', '/?plan=selected']) {
+      for (const host of ['localhost', '127.0.0.1', 'asis.localhost']) {
+        const response = await fetch(origin + path, { redirect: 'manual', headers: {
+          Host: `${host}:${server.port}`, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+        } });
+        if (host === 'asis.localhost') {
+          expect(response.status).toBe(403);
+        } else if (host === '127.0.0.1' && path.startsWith('/planner')) {
+          expect(response.status).toBe(200);
+        } else {
+          expect(response.status).toBe(307);
+          expect(response.headers.get('Location')).toBe(`http://127.0.0.1:${server.port}/planner?plan=selected`);
+        }
+      }
+    }
+  } finally {
+    if (prior === undefined) delete process.env.ASIS_URL_HOST; else process.env.ASIS_URL_HOST = prior;
+  }
+});
+
+test('default Planner origin canonicalizes both navigation entry points', async () => {
+  const prior = process.env.ASIS_URL_HOST;
+  delete process.env.ASIS_URL_HOST;
+  try {
+    const { origin, server } = await startServer({ includePlanner: true });
+    for (const path of ['/planner?plan=selected', '/?plan=selected']) {
+      for (const host of ['localhost', '127.0.0.1', 'asis.localhost']) {
+        const response = await fetch(origin + path, { redirect: 'manual', headers: {
+          Host: `${host}:${server.port}`, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+        } });
+        if (host === 'asis.localhost' && path.startsWith('/planner')) expect(response.status).toBe(200);
+        else {
+          expect(response.status).toBe(307);
+          expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/planner?plan=selected`);
+        }
+      }
+    }
+  } finally {
+    if (prior === undefined) delete process.env.ASIS_URL_HOST; else process.env.ASIS_URL_HOST = prior;
+  }
+});
+
+test('Planner iframe navigations canonicalize to the Planner origin', async () => {
+  const previous = process.env.ASIS_URL_HOST;
+  delete process.env.ASIS_URL_HOST;
+  try {
+    const { server, origin } = await startServer({ includePlanner: true });
+    for (const path of ['/planner?plan=selected', '/?plan=selected']) {
+      for (const host of ['localhost', '127.0.0.1']) {
+        const response = await fetch(origin + path, { redirect: 'manual', headers: {
+          Host: `${host}:${server.port}`, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe',
+        } });
+        expect(response.status).toBe(307);
+        expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/planner?plan=selected`);
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ASIS_URL_HOST; else process.env.ASIS_URL_HOST = previous;
+  }
+});
+
+test('Inbox iframe navigation retains its existing origin', async () => {
+  const { origin } = await startServer({ includePlanner: true });
+  const response = await fetch(origin + '/', { redirect: 'manual', headers: {
+    'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe',
+  } });
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain('INBOX_APP');
+});

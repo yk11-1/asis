@@ -341,6 +341,62 @@ describe('derivePlanBranches', () => {
 });
 
 describe('useAsisPlanner', () => {
+  for (const [duringInitial, event] of [[false, 'plan.upserted'], [false, 'gate.opened'], [true, 'plan.upserted']] as const) {
+    test(`loads a requested plan arriving via ${event} ${duringInitial ? 'during' : 'after'} the initial snapshot`, async () => {
+      window.history.replaceState(null, '', '/planner?plan=plan-live');
+      const plan = makePlan({ id: 'plan-live' });
+      let release!: () => void;
+      const initial = new Promise<void>(resolve => { release = resolve; });
+      g.fetch = async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/projects')) return jsonResponse({ projects: [] });
+        if (url.endsWith('/plans')) { if (duringInitial) await initial; return jsonResponse({ plans: [] }); }
+        return jsonResponse({ plan, currentRound: makeRound(1, '# Arrived') });
+      };
+      const mounted = mountPlannerHook(true);
+      await flushMicrotasks();
+      if (!duringInitial) expect(mounted.state.missingPlanId).toBe('plan-live');
+      await act(async () => FakeEventSource.instances[0]!.emitNamed(event, { plan }));
+      if (duringInitial) release();
+      await flushMicrotasks(8);
+      expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-live');
+      expect(mounted.state.missingPlanId).toBeNull();
+      expect(window.location.search).toBe('?plan=plan-live');
+    });
+  }
+
+  test('keeps a missing URL plan when the workspace is empty and a gate arrives', async () => {
+    window.history.replaceState(null, '', '/planner?plan=missing-id');
+    g.fetch = async (input: RequestInfo | URL) => String(input).endsWith('/projects')
+      ? jsonResponse({ projects: [] }) : jsonResponse({ plans: [] });
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    const plan = makePlan();
+    await act(async () => FakeEventSource.instances[0]!.emitNamed('plan.upserted', { plan }));
+    expect(mounted.state.selectedPlanId).toBe('missing-id');
+    expect(mounted.state.missingPlanId).toBe('missing-id');
+    expect(window.location.search).toBe('?plan=missing-id');
+  });
+
+  test('keeps an unknown URL plan selected until the user chooses a plan', async () => {
+    window.history.replaceState(null, '', '/planner?plan=missing-id');
+    const plan = makePlan();
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) return jsonResponse({ plans: [plan] });
+      return jsonResponse({ plan, currentRound: makeRound(1, '# Chosen') });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    expect(mounted.state.missingPlanId).toBe('missing-id');
+    expect(mounted.state.selectedPlanDetail).toBeNull();
+    expect(window.location.search).toBe('?plan=missing-id');
+    await act(async () => mounted.state.selectPlan(plan.id));
+    expect(mounted.state.missingPlanId).toBeNull();
+    expect(window.location.search).toBe(`?plan=${plan.id}`);
+  });
+
   test('adopting a superseded gate loads the destination of the newly reviewed round', async () => {
     const v1 = makePlan({ version: 1, activeGateId: 'gate-v1' });
     const v2 = { ...v1, version: 2, activeGateId: 'gate-v2' };

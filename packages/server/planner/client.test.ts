@@ -44,9 +44,9 @@ for (const stale of [false, true]) {
       dataDir, startTimeoutMs: 2000,
       async spawnServer(supplied) {
         spawnCount++;
-        expect(supplied).toMatchObject({
-          dataDir, env: { ASIS_DATA_DIR: dataDir, PLANNOTATOR_DATA_DIR: dataDir },
-        });
+        expect(supplied.dataDir).toBe(dataDir);
+        expect(supplied.env.ASIS_DATA_DIR).toBe(dataDir);
+        expect(supplied.env.PLANNOTATOR_DATA_DIR).toBe(dataDir);
         expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).not.toBe("stale");
         await Bun.sleep(65);
         await start(dataDir);
@@ -357,7 +357,7 @@ ${startup}`);
       });
       expect(decision.status).toBe(200);
       expect(await child.exited).toBe(0);
-      expect(await stderr).toContain(`  Plannotator session ready: http://localhost:${port}/planner?plan=${plan.id}`);
+      expect(await stderr).toContain(`  Plannotator session ready: http://asis.localhost:${port}/planner?plan=${plan.id}`);
       expect(JSON.parse(await stdout)).toEqual({ decision: "approved", feedback: "Approved by HTTP test", planId: plan.id });
       expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual({ decision: "approved", feedback: "Approved by HTTP test", planId: plan.id });
       expect((await fetch(`${base}/health`)).status).toBe(200);

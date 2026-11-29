@@ -14,10 +14,13 @@ export interface PlannerGateInput {
   markdown: string;
   filePath: string;
   threadId?: string;
+  explicitPlanId?: string;
 }
 
 export interface PlannerGateReceipt {
   planId: string;
+  activeClients: number;
+  shouldOpenBrowser: boolean;
   gateId: string;
   projectId: string;
   version: number;
@@ -53,10 +56,24 @@ export async function startAsisPlannerWorld(prefix = 'asis-planner-e2e-') {
   const dataDir = join(root, 'data');
   const ghLog = join(root, 'gh-calls');
   let child: ChildProcess | undefined;
+  const cliChildren = new Set<ChildProcess>();
   let stderr = '';
   let spawnError: Error | undefined;
   let closed: Promise<void> | undefined;
   const close = () => closed ??= (async () => {
+    for (const cli of cliChildren) {
+      if (cli.exitCode === null && cli.signalCode === null && cli.pid) {
+        const exited = new Promise<void>((done) => cli.once('exit', () => done()));
+        cli.kill('SIGTERM');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([exited, new Promise<void>((done) => { timer = setTimeout(done, 2000); })]);
+        if (timer) clearTimeout(timer);
+        if (cli.exitCode === null && cli.signalCode === null) {
+          cli.kill('SIGKILL');
+          await Promise.race([exited, new Promise<void>((done) => setTimeout(done, 2000))]);
+        }
+      }
+    }
     if (child) await stopOwnedInboxChild(child, root);
     const ghCalled = existsSync(ghLog);
     await removeInboxScratch(root);
@@ -132,6 +149,32 @@ export async function startAsisPlannerWorld(prefix = 'asis-planner-e2e-') {
         return await request('/api/planner/gates', {
           method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(input),
         }) as PlannerGateReceipt;
+      },
+      launchGate(cwd: string, name: string, markdown: string, browserPath?: string) {
+        const file = join(cwd, name);
+        writeFileSync(file, markdown);
+        const recorder = join(root, 'bin', 'record-browser');
+        const opener = browserPath ?? recorder;
+        const log = join(root, 'browser-calls');
+        const readyFile = join(cwd, `${name}.ready`);
+        writeFileSync(recorder, '#!/bin/sh\nprintf "%s\\n" "$1" >> "$ASIS_E2E_BROWSER_LOG"\n', { mode: 0o755 });
+        const cli = spawn(binary ?? 'bun', binary ? ['annotate', file, '--gate'] : [resolve(repo, 'apps/hook/server/index.ts'), 'annotate', file, '--gate'], {
+          cwd, env: { ...scratchEnv(root), PATH: `${binDir}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, ASIS_DATA_DIR: dataDir, ASIS_STATE_DIR: join(root, 'state'), ASIS_PLANNER_PORT: '0', PLANNOTATOR_TEST_SANDBOX: '1', ASIS_BROWSER: opener, PLANNOTATOR_BROWSER: opener, ASIS_E2E_BROWSER_LOG: log, PLANNOTATOR_READY_FILE: readyFile, ASIS_UPDATE_CHECK: '0', PLANNOTATOR_UPDATE_CHECK: '0' }, stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        let stderr = '';
+        cli.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+        let error: Error | undefined;
+        cli.on('error', (err) => { error = err; });
+        const exited = new Promise<void>((done) => cli.once('close', () => { cliChildren.delete(cli); done(); }));
+        cliChildren.add(cli);
+        return { cli, readyFile, exited, get error() { return error; }, get stderr() { return stderr; } };
+      },
+      browserCalls() { const log = join(root, 'browser-calls'); return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []; },
+      async resolvePlan(planId: string) {
+        const { plans } = await request('/api/planner/plans') as { plans: Array<{ id: string; activeGateId: string; version: number }> };
+        const plan = plans.find(item => item.id === planId);
+        if (!plan?.activeGateId) throw new Error(`No waiting gate for ${planId}`);
+        return request(`/api/planner/gates/${plan.activeGateId}/decision`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved: true, expectedVersion: plan.version }) });
       },
       async listPlans() { return await request('/api/planner/plans'); },
       close,

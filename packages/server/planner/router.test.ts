@@ -110,7 +110,7 @@ test("all planner reads and writes round-trip a real Markdown document with matc
 
   let sent = performance.now();
   const gate = await open("plan-with-spaces", await Bun.file(doc).text());
-  expect(gate.url).toBe(`http://localhost:${inbox.port}/planner?plan=${gate.planId}`);
+  expect(gate.url).toBe(`http://asis.localhost:${inbox.port}/planner?plan=${gate.planId}`);
   expect(await sse.next("plan.upserted")).toMatchObject({ isNewVersion: true, plan: { activeGateId: gate.gateId } });
   expect(await sse.next("gate.opened")).toMatchObject({ gate: { gateId: gate.gateId, status: "waiting" } });
   expect(performance.now() - sent).toBeLessThan(100);
@@ -276,7 +276,8 @@ test("the planner reloads the project, approved plan and both rounds after Inbox
 
 test("planner refuses off-origin and proxied traffic before auth without CORS headers", async () => {
   const { inbox, request, post, root, origin, token } = await fixture();
-  for (const host of ["evil.com", `127.0.0.1.evil.com:${inbox.port}`, "localhost:19432"]) {
+  expect((await rawGet(inbox.port, `asis.localhost:${inbox.port}`)).status).toBe(200);
+  for (const host of [`sub.localhost:${inbox.port}`, "evil.com", `127.0.0.1.evil.com:${inbox.port}`, "localhost:19432"]) {
     const answer = await rawGet(inbox.port, host);
     expect(answer.status).toBe(403);
     expect(JSON.parse(answer.body)).toEqual({ error: "forbidden_host" });
@@ -665,4 +666,42 @@ test("Inbox feedback goes only to the exact owner session, with no project fallb
   expect(ownerMessages[2]?.body).toContain("Only for this plan");
   expect(ownerMessages[2]?.tags).toBeUndefined();
   expect(inbox.store.thread(neighbor.thread_id)?.messages).toHaveLength(1);
+});
+
+
+test("browser launch grants are suppressed by active clients and the cooldown", async () => {
+  const { open, request } = await fixture();
+  const first = await open("launch-first");
+  expect(first).toMatchObject({ activeClients: 0, shouldOpenBrowser: true });
+  const second = await open("launch-second");
+  expect(second).toMatchObject({ activeClients: 0, shouldOpenBrowser: false });
+  const stream = await connectSse(request);
+  await stream.next("ready");
+  const third = await open("launch-third");
+  expect(third).toMatchObject({ activeClients: 1, shouldOpenBrowser: false });
+  await stream.reader.cancel();
+});
+
+test("browser launch cooldown expires according to its injected clock", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore({ dataDir: root });
+  const gateHub = createGateHub();
+  const sse = createPlannerSseHub();
+  let now = 100;
+  const router = createPlannerRouter({ store, gateHub, sse, getPort: () => 12345, getToken: () => 'token', now: () => now, browserOpenCooldownMs: 3000 });
+  const open = async (id: string) => {
+    const response = await router.handle(new Request('http://127.0.0.1:12345/api/planner/gates', {
+      method: 'POST', headers: { Authorization: 'Bearer token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cwd: root, markdown: '# Test', explicitPlanId: id }),
+    }));
+    expect(response.status).toBe(201);
+    return await response.json() as OpenedPlannerGate;
+  };
+  try {
+    expect((await open('first')).shouldOpenBrowser).toBe(true);
+    now += 2999;
+    expect((await open('second')).shouldOpenBrowser).toBe(false);
+    now++;
+    expect((await open('third')).shouldOpenBrowser).toBe(true);
+  } finally { gateHub.stop(); sse.closeAll(); }
 });

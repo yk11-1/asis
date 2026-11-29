@@ -155,6 +155,7 @@ export interface UseAsisPlannerResult {
   projects: PlannerProjectDto[];
   plans: PlannerPlanDto[];
   selectedPlanId: string | null;
+  missingPlanId: string | null;
   selectedPlanDetail: PlannerPlanDetailDto | null;
   conflict409: PlannerConflict409 | null;
   incomingUpdate: PlannerIncomingUpdate | null;
@@ -382,6 +383,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
   const workspaceSeqRef = useRef(0);
   const sseSequenceRef = useRef(0);
   const ssePlanSequenceRef = useRef(new Map<string, number>());
+  const ssePlansRef = useRef(new Map<string, PlannerPlanDto>());
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const initialLoadDoneRef = useRef(false);
   const hadDisconnectRef = useRef(false);
@@ -693,7 +695,12 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
         }
 
         const nextProjects = Array.isArray(projectsPayload?.projects) ? projectsPayload.projects : [];
-        const nextPlans = sortPlans(Array.isArray(plansPayload?.plans) ? plansPayload.plans : []);
+        const snapshotPlans = Array.isArray(plansPayload?.plans) ? plansPayload.plans : [];
+        const mergedPlans = new Map(snapshotPlans.map(plan => [plan.id, plan]));
+        for (const [id, plan] of ssePlansRef.current) {
+          if ((ssePlanSequenceRef.current.get(id) ?? 0) > sseAtStart) mergedPlans.set(id, plan);
+        }
+        const nextPlans = sortPlans([...mergedPlans.values()]);
         const nextGateMap = new Map<string, string | null>();
         for (const plan of nextPlans) {
           nextGateMap.set(plan.id, plan.activeGateId);
@@ -725,15 +732,18 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
 
         let targetPlanId: string | null = null;
         if (mode === 'initial') {
-          targetPlanId =
-            (initialUrlPlanId && nextPlans.some((item) => item.id === initialUrlPlanId)
-              ? initialUrlPlanId
-              : null) ??
-            pickDefaultPlanId(nextPlans);
+          targetPlanId = initialUrlPlanId ?? pickDefaultPlanId(nextPlans);
+          if (initialUrlPlanId && !nextPlans.some((item) => item.id === initialUrlPlanId)) {
+            setSelectedPlanIdSync(initialUrlPlanId);
+            setSelectedPlanDetailSync(null);
+            return;
+          }
         } else {
           const currentId = selectedPlanIdRef.current;
           if (currentId && nextPlans.some((item) => item.id === currentId)) {
             targetPlanId = currentId;
+          } else if (currentId && !selectedPlanDetailRef.current) {
+            return;
           } else {
             targetPlanId = pickDefaultPlanId(nextPlans);
           }
@@ -1184,6 +1194,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       if (!eventPlan || typeof eventPlan.id !== 'string') return;
 
       ssePlanSequenceRef.current.set(eventPlan.id, ++sseSequenceRef.current);
+      ssePlansRef.current.set(eventPlan.id, eventPlan);
       const prevGateId = knownActiveGateByPlanRef.current.get(eventPlan.id) ?? null;
       const nextGateId =
         eventType === 'gate.opened'
@@ -1196,6 +1207,9 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
 
       const activeId = selectedPlanIdRef.current;
       if (activeId === eventPlan.id) {
+        if (!selectedPlanDetailRef.current && !detailAbortRef.current && (eventType === 'plan.upserted' || eventType === 'gate.opened')) {
+          void loadPlanDetail(eventPlan.id, { syncUrl: false, clearBanners: true });
+        }
         const currentDetail =
           selectedPlanDetailRef.current?.plan.id === eventPlan.id
             ? selectedPlanDetailRef.current
@@ -1410,6 +1424,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     projects,
     plans,
     selectedPlanId,
+    missingPlanId: !isLoading && selectedPlanId && !selectedPlanDetail && !plans.some(plan => plan.id === selectedPlanId) ? selectedPlanId : null,
     selectedPlanDetail,
     conflict409,
     incomingUpdate,
