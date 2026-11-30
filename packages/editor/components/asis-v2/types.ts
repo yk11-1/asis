@@ -49,6 +49,7 @@ export interface AsisV2PlanSummary {
   hasConflict?: boolean;
   branches: AsisV2BranchItem[];
   agentLabel?: string;
+  sessionOwnerLabel?: string;
   skillNames?: string[];
   updatedAt?: string;
 }
@@ -164,6 +165,13 @@ export function saveAsisV2Settings(settings: AsisV2SettingsState): void {
 export function isPlanInConflict(plan: Pick<AsisV2PlanSummary, 'hasConflict' | 'version' | 'viewingVersion'>): boolean {
   if (plan.hasConflict) return true;
   return plan.viewingVersion !== undefined && plan.viewingVersion !== plan.version;
+}
+
+export function planStatusDotClass(plan: AsisV2PlanSummary): string {
+  if (isPlanInConflict(plan)) return 'is-err';
+  if (plan.status === 'waiting') return 'is-wait';
+  if (plan.status === 'approved') return 'is-ok';
+  return 'is-info';
 }
 
 export function formatBranchPillLabel(branches: AsisV2BranchItem[]): {

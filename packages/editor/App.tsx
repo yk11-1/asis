@@ -8578,7 +8578,7 @@ const App: React.FC = () => {
   const sidebarPlans = useMemo<AsisV2PlanSummary[]>(() => {
     const activeSkillNames = referencedSkills.map((s) => s.name);
     if (planner.isUnifiedMode) {
-      return planner.plans.map((plan) => {
+      const prepared = planner.plans.map((plan) => {
         const isSelected = plan.id === planner.selectedPlanId;
         const viewing =
           isSelected && planner.selectedPlanDetail?.plan.id === plan.id
@@ -8594,6 +8594,93 @@ const App: React.FC = () => {
           (asisV2Settings.blockBlind409 &&
             planner.incomingUpdate?.plan.id === plan.id &&
             planner.incomingUpdate.viewingVersion < planner.incomingUpdate.latestVersion);
+        const provider = plan.agentMeta?.provider?.trim();
+        const thread = plan.latestThreadBinding?.trim() || plan.agentMeta?.threadId?.trim();
+        const branch = plan.agentMeta?.branch?.trim();
+        const isT3Thread = Boolean(thread && (thread.startsWith('t3:') || thread.startsWith('thread:')));
+        const rawThreadId = thread?.replace(/^t3:/, '').trim() ?? '';
+        const threadLabel = rawThreadId
+          ? (rawThreadId.length > 12 ? `…${rawThreadId.slice(-8)}` : rawThreadId)
+          : undefined;
+        const baseSessionOwnerLabel = isT3Thread
+          ? [provider, 'T3', threadLabel].filter(Boolean).join(' · ')
+          : [provider, branch ?? threadLabel].filter(Boolean).join(' · ');
+        return {
+          plan,
+          isSelected,
+          viewing,
+          latestVersion,
+          hasConflict,
+          provider,
+          isT3Thread,
+          rawThreadId,
+          baseSessionOwnerLabel,
+        };
+      });
+
+      const labels = prepared.map((entry) => entry.baseSessionOwnerLabel);
+      const findGlobalCollisions = () => {
+        const byLabel = new Map<string, { indices: number[]; ids: Set<string> }>();
+        prepared.forEach((entry, index) => {
+          if (!entry.isT3Thread || !entry.rawThreadId) return;
+          const label = labels[index]!;
+          let group = byLabel.get(label);
+          if (!group) {
+            group = { indices: [], ids: new Set() };
+            byLabel.set(label, group);
+          }
+          group.indices.push(index);
+          group.ids.add(entry.rawThreadId);
+        });
+        return [...byLabel.values()].filter((group) => group.ids.size > 1);
+      };
+
+      const stripCommonPrefix = (id: string, peers: Set<string>): string => {
+        const all = [...peers];
+        const minLen = Math.min(...all.map((value) => value.length));
+        let prefix = 0;
+        while (prefix < minLen && all.every((value) => value[prefix] === all[0]![prefix])) {
+          prefix += 1;
+        }
+        while (prefix > 0 && !/[:\-_/.]/.test(all[0]![prefix - 1]!)) {
+          prefix -= 1;
+        }
+        return `${prefix > 0 ? '…' : ''}${id.slice(prefix)}`;
+      };
+
+      // Pass 1: disambiguate colliding tails by keeping the full suffix past the common token prefix.
+      for (const group of findGlobalCollisions()) {
+        for (const index of group.indices) {
+          const entry = prepared[index]!;
+          labels[index] = [entry.provider, 'T3', stripCommonPrefix(entry.rawThreadId, group.ids)]
+            .filter(Boolean)
+            .join(' · ');
+        }
+      }
+      // Pass 2+: expand any remaining (or fallback-introduced) global collisions to their full ID until fixed point.
+      for (let collisions = findGlobalCollisions(); collisions.length > 0; collisions = findGlobalCollisions()) {
+        let progressed = false;
+        for (const group of collisions) {
+          for (const index of group.indices) {
+            const entry = prepared[index]!;
+            const fullLabel = [entry.provider, 'T3', entry.rawThreadId].filter(Boolean).join(' · ');
+            if (labels[index] !== fullLabel) {
+              labels[index] = fullLabel;
+              progressed = true;
+            }
+          }
+        }
+        if (!progressed) break;
+      }
+
+      return prepared.map(({
+        plan,
+        isSelected,
+        viewing,
+        latestVersion,
+        hasConflict,
+      }, index) => {
+        const sessionOwnerLabel = labels[index]!;
         return {
           id: plan.id,
           title: plan.title,
@@ -8606,6 +8693,7 @@ const App: React.FC = () => {
           hasConflict,
           branches: mapPlannerBranches(plan),
           agentLabel: plan.agentMeta?.provider,
+          sessionOwnerLabel: sessionOwnerLabel || plan.projectName,
           ...(isSelected && activeSkillNames.length > 0 ? { skillNames: activeSkillNames } : {}),
           updatedAt: plan.updatedAt,
         };

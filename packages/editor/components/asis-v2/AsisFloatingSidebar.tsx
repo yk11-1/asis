@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AsisActivePlansCard } from './AsisActivePlansCard';
 import {
   AsisV2Icon,
   isPlanInConflict,
+  planStatusDotClass,
   type AsisV2IconId,
   type AsisV2PlanSummary,
   type AsisV2SidebarLegacyItem,
@@ -23,6 +25,7 @@ export interface AsisFloatingSidebarProps {
   collapsed?: boolean;
   initialCollapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  activePlansIcon?: AsisV2IconId;
   onTogglePin?: (planId: string, nextPinned: boolean) => void;
   onToggleSettle?: (planId: string, nextSettled: boolean) => void;
   onOpenLegacyOptions?: () => void;
@@ -64,13 +67,6 @@ function matchesSearch(plan: AsisV2PlanSummary, query: string): boolean {
   return false;
 }
 
-function planStatusDotClass(plan: AsisV2PlanSummary): string {
-  if (isPlanInConflict(plan)) return 'is-err';
-  if (plan.status === 'waiting') return 'is-wait';
-  if (plan.status === 'approved') return 'is-ok';
-  return 'is-info';
-}
-
 export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   activeView,
   onSelectView,
@@ -86,6 +82,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   collapsed: controlledCollapsed,
   initialCollapsed = false,
   onCollapsedChange,
+  activePlansIcon = 'iconoir-menu',
   onTogglePin,
   onToggleSettle,
   onOpenLegacyOptions,
@@ -96,10 +93,18 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   const [internalCollapsed, setInternalCollapsed] = useState(initialCollapsed);
   const [searchQuery, setSearchQuery] = useState('');
   const [settledOpen, setSettledOpen] = useState(false);
+  const [plansCardOpen, setPlansCardOpen] = useState(false);
+  const [preferLastPlan, setPreferLastPlan] = useState(false);
+  const plansTriggerRef = useRef<HTMLButtonElement>(null);
+  const plansCardId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingSearchFocusRef = useRef(false);
 
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
+
+  useEffect(() => {
+    if (!isCollapsed) setPlansCardOpen(false);
+  }, [isCollapsed]);
 
   const setCollapsed = useCallback(
     (next: boolean) => {
@@ -162,6 +167,8 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
       waitingCount: waiting,
     };
   }, [plans]);
+
+  const hasPlanConflict = activePlans.some(isPlanInConflict);
 
   const filteredActivePlans = useMemo(
     () => activePlans.filter((plan) => matchesSearch(plan, trimmedQuery)),
@@ -244,7 +251,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
     );
   };
 
-  return (
+  const sidebar = (
     <aside
       className={`asis-v2-sidebar${isCollapsed ? ' is-collapsed' : ''}`}
       aria-label="Navegación principal de Asis"
@@ -349,6 +356,37 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
             </button>
           );
         })}
+        {isCollapsed && (
+          <>
+            <div className="asis-v2-sb-sep" role="separator" />
+            <button
+              ref={plansTriggerRef}
+              type="button"
+              className={`asis-v2-nav-item asis-v2-active-plans-trigger${plansCardOpen ? ' is-active' : ''}`}
+              data-asis-active-plans-trigger="true"
+              aria-haspopup="listbox"
+              aria-expanded={plansCardOpen}
+              aria-controls={plansCardId}
+              aria-label="Planes activos"
+              title="Planes activos"
+              onClick={() => {
+                setPreferLastPlan(false);
+                setPlansCardOpen(!plansCardOpen);
+              }}
+              onKeyDown={(event) => {
+                if (plansCardOpen || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+                event.preventDefault();
+                setPreferLastPlan(event.key === 'ArrowUp');
+                setPlansCardOpen(true);
+              }}
+            >
+              <AsisV2Icon id={activePlansIcon} size={14} />
+              {(waitingCount > 0 || hasPlanConflict) && (
+                <span className={`asis-v2-dot ${hasPlanConflict ? 'is-err' : 'is-wait'}`} aria-hidden="true" />
+              )}
+            </button>
+          </>
+        )}
       </nav>
 
       <div className="asis-v2-sb-sep asis-v2-hide-collapsed" role="separator" />
@@ -502,5 +540,22 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
         </span>
       </div>
     </aside>
+  );
+
+  return (
+    <>
+      {sidebar}
+      <AsisActivePlansCard
+        id={plansCardId}
+        open={isCollapsed && plansCardOpen}
+        onOpenChange={setPlansCardOpen}
+        triggerRef={plansTriggerRef}
+        activePlans={activePlans}
+        activePlanId={activePlanId}
+        waitingCount={waitingCount}
+        preferLast={preferLastPlan}
+        onSelectPlan={onSelectPlan}
+      />
+    </>
   );
 };

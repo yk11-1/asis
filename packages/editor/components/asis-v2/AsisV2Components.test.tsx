@@ -57,7 +57,7 @@ function collectChromeText(container: HTMLElement): string {
 function dispatchPointer(
   target: EventTarget,
   type: string,
-  init: { clientX?: number; clientY?: number; button?: number; pointerId?: number },
+  init: { clientX?: number; clientY?: number; button?: number; pointerId?: number; relatedTarget?: EventTarget | null },
 ): void {
   const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
   const event = new EventCtor(type, {
@@ -66,6 +66,7 @@ function dispatchPointer(
     clientX: init.clientX ?? 0,
     clientY: init.clientY ?? 0,
     button: init.button ?? 0,
+    ...(init.relatedTarget !== undefined ? { relatedTarget: init.relatedTarget } : {}),
   });
   Object.defineProperty(event, 'pointerId', {
     value: init.pointerId ?? 1,
@@ -125,6 +126,7 @@ const SAMPLE_PLANS: AsisV2PlanSummary[] = [
     pinned: true,
     branches: SAMPLE_BRANCHES,
     skillNames: ['orquestador-esceptico', 'agentes-rompedores'],
+    sessionOwnerLabel: 'codex · T3',
   },
   {
     id: 'plan-2',
@@ -188,6 +190,210 @@ afterEach(async () => {
 });
 
 describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
+  test('collapsed active plans support keyboard navigation and controlled dismissal', async () => {
+    const selected: string[] = [];
+    const container = await mount(
+      <AsisFloatingSidebar
+        activeView="plan"
+        onSelectView={() => {}}
+        plans={SAMPLE_PLANS}
+        activePlanId="plan-1"
+        onSelectPlan={(id) => selected.push(id)}
+        onOpenSettings={() => {}}
+        initialCollapsed
+      />,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
+    const options = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    const [first, second] = options;
+    const press = async (target: EventTarget, key: string) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      await act(async () => target.dispatchEvent(event));
+      return event;
+    };
+
+    expect(trigger.previousElementSibling?.getAttribute('role')).toBe('separator');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    expect(trigger.getAttribute('aria-controls')).toBe(card.querySelector('[role="listbox"]')!.id);
+    expect(trigger.querySelector('use')?.getAttribute('href')).toBe('#iconoir-menu');
+    expect(trigger.querySelector('.is-err')).not.toBeNull();
+    expect(card.dataset.state).toBe('closed');
+    expect(card.getAttribute('aria-hidden')).toBe('true');
+    expect(card.closest('aside')).toBeNull();
+    expect(options).toHaveLength(2);
+    expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(first.querySelector('use')?.getAttribute('href')).toBe('#iconoir-check');
+    expect(first.querySelector('[data-asis-user-title]')?.textContent).toBe(SAMPLE_PLANS[0].title);
+    expect(first.textContent).toContain('codex · T3');
+    expect(second.textContent).toContain('409');
+    await press(trigger, 'ArrowDown');
+    expect(card.dataset.state).toBe('open');
+    expect(card.getAttribute('aria-hidden')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(first);
+    await press(first, 'ArrowUp');
+    expect(document.activeElement).toBe(second);
+    await press(second, 'ArrowDown');
+    expect(document.activeElement).toBe(first);
+    await press(first, 'End');
+    expect(document.activeElement).toBe(second);
+    await press(second, 'Home');
+    expect(document.activeElement).toBe(first);
+    await act(async () => dispatchPointer(second, 'pointermove', {}));
+    expect(second.parentElement?.classList.contains('hi')).toBe(true);
+    expect(document.activeElement).toBe(first);
+    await press(first, 'ArrowUp');
+    expect(document.activeElement).toBe(second);
+    expect(second.parentElement?.classList.contains('hi')).toBe(true);
+    await act(async () => dispatchPointer(first, 'pointermove', {}));
+    expect(first.parentElement?.classList.contains('hi')).toBe(true);
+    expect(document.activeElement).toBe(second);
+    await press(second, 'Enter');
+    expect(selected).toEqual(['plan-2']);
+    expect(card.dataset.state).toBe('closed');
+    expect(document.activeElement).toBe(trigger);
+
+    await act(async () => trigger.click());
+    await press(first, 'Escape');
+    expect(document.activeElement).toBe(trigger);
+    expect(card.dataset.state).toBe('closed');
+
+    await act(async () => trigger.click());
+    expect((await press(first, 'Tab')).defaultPrevented).toBe(false);
+    expect(card.dataset.state).toBe('closed');
+    await act(async () => trigger.click());
+    await act(async () => dispatchPointer(trigger, 'pointerdown', {}));
+    expect(card.dataset.state).toBe('open');
+    await act(async () => dispatchPointer(container, 'pointerdown', {}));
+    expect(card.dataset.state).toBe('closed');
+
+    await act(async () => trigger.click());
+    const toggle = container.querySelector<HTMLButtonElement>('[data-asis-sidebar-toggle]')!;
+    await act(async () => toggle.click());
+    expect(card.dataset.state).toBe('closed');
+    expect(container.querySelector('[data-asis-active-plans-trigger]')).toBeNull();
+    expect(selected).toEqual(['plan-2']);
+  });
+
+  test('the active plans card clamps to the viewport and safely focuses its empty state', async () => {
+    const props = {
+      activeView: 'plan' as const,
+      onSelectView: () => {},
+      activePlanId: null,
+      onSelectPlan: () => {},
+      onOpenSettings: () => {},
+      initialCollapsed: true,
+    };
+    const container = await mount(<AsisFloatingSidebar {...props} plans={[SAMPLE_PLANS[0]]} />);
+    const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
+    let rect = { right: window.innerWidth - 2, top: window.innerHeight - 1 };
+    trigger.getBoundingClientRect = () => rect as DOMRect;
+    Object.defineProperties(card, {
+      offsetWidth: { value: 300 },
+      offsetHeight: { value: 200 },
+    });
+    expect(trigger.querySelector('.is-wait')).not.toBeNull();
+    await act(async () => trigger.click());
+    expect(card.style.left).toBe(`${window.innerWidth - 308}px`);
+    expect(card.style.top).toBe(`${window.innerHeight - 208}px`);
+
+    rect = { right: 48, top: -20 };
+    window.dispatchEvent(new Event('scroll'));
+    expect(card.style.left).toBe('58px');
+    expect(card.style.top).toBe('8px');
+    rect.top = 57;
+    window.dispatchEvent(new Event('resize'));
+    expect(card.style.top).toBe('57px');
+
+    await act(async () => root!.render(<AsisFloatingSidebar {...props} plans={[]} />));
+    expect(card.textContent).toContain('Sin planes activos.');
+    expect(card.querySelector('[role="option"]')).toBeNull();
+    expect(document.activeElement).toBe(card);
+    await act(async () => trigger.click());
+    await act(async () => trigger.click());
+    expect(document.activeElement).toBe(card);
+  });
+
+  test('ArrowUp opens on the last plan when nothing is selected and Space selects it', async () => {
+    const picked: string[] = [];
+    const container = await mount(
+      <AsisFloatingSidebar
+        activeView="plan"
+        onSelectView={() => {}}
+        plans={SAMPLE_PLANS}
+        activePlanId={null}
+        onSelectPlan={(id) => picked.push(id)}
+        onOpenSettings={() => {}}
+        activePlansIcon="iconoir-folder"
+        initialCollapsed
+      />,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    expect(trigger.querySelector('use')?.getAttribute('href')).toBe('#iconoir-folder');
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+    const last = container.querySelectorAll('[role="option"]')[1];
+    expect(document.activeElement).toBe(last);
+    await act(async () => last.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+    expect(picked).toEqual(['plan-2']);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  test('pointer hover highlights a row without displacing keyboard focus or Arrow/Enter navigation', async () => {
+    const picked: string[] = [];
+    const threePlans: AsisV2PlanSummary[] = [
+      SAMPLE_PLANS[0],
+      SAMPLE_PLANS[1],
+      {
+        ...SAMPLE_PLANS[1],
+        id: 'plan-3',
+        title: 'Plan 3 · Tercero',
+        hasConflict: false,
+        sessionOwnerLabel: 'codex · T3 · …99887766',
+      },
+    ];
+    const container = await mount(
+      <AsisFloatingSidebar
+        activeView="plan"
+        onSelectView={() => {}}
+        plans={threePlans}
+        activePlanId="plan-1"
+        onSelectPlan={(id) => picked.push(id)}
+        onOpenSettings={() => {}}
+        initialCollapsed
+      />,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
+    const listbox = card.querySelector<HTMLElement>('[role="listbox"]')!;
+    const [opt1, opt2, opt3] = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+
+    await act(async () => trigger.click());
+    expect(document.activeElement).toBe(opt1);
+    expect(opt1.parentElement?.classList.contains('hi')).toBe(true);
+
+    // Hovering option 2 visually highlights it, but ArrowDown still advances from focused option 1 to option 2 (not option 3).
+    await act(async () => dispatchPointer(opt2, 'pointermove', {}));
+    expect(opt2.parentElement?.classList.contains('hi')).toBe(true);
+    expect(opt1.parentElement?.classList.contains('hi')).toBe(false);
+    expect(document.activeElement).toBe(opt1);
+    await act(async () => opt1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(opt2);
+    expect(opt2.parentElement?.classList.contains('hi')).toBe(true);
+
+    // Hovering option 3 and leaving returns highlight to focused option 2; hovering option 3 then pressing Enter still activates focused option 2.
+    await act(async () => dispatchPointer(opt3, 'pointermove', {}));
+    expect(opt3.parentElement?.classList.contains('hi')).toBe(true);
+    await act(async () => dispatchPointer(listbox, 'pointerout', { relatedTarget: container }));
+    expect(opt2.parentElement?.classList.contains('hi')).toBe(true);
+    await act(async () => dispatchPointer(opt3, 'pointermove', {}));
+    expect(document.activeElement).toBe(opt2);
+    await act(async () => opt2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(picked).toEqual(['plan-2']);
+    expect(card.dataset.state).toBe('closed');
+  });
+
   test('zero Unicode emojis or forbidden glyphs in UI chrome across all 6 components while preserving user plan title emoji', async () => {
     const container = await mount(
       <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro">

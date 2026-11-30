@@ -23,6 +23,8 @@ export {
   type AsisFloatingSidebarProps,
 } from './AsisFloatingSidebar';
 
+export { AsisActivePlansCard, type AsisActivePlansCardProps } from './AsisActivePlansCard';
+
 export {
   AsisBranchTree,
   AsisPlanHeaderBar,

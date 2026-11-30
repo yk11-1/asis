@@ -1226,7 +1226,10 @@ export function scanIconoirIntegrity(
   file: string,
   tsxSource: string,
   validSymbolIds: ReadonlySet<string>,
-  options: { allowInlineSvg?: boolean } = {},
+  options: {
+    allowInlineSvg?: boolean;
+    typedIconProps?: { component: string; props: ReadonlyMap<string, StaticValue> };
+  } = {},
 ): IconoirScanReport {
   const js = transpileTsx(tsxSource);
   const tokens = tokenizeJs(js);
@@ -1440,9 +1443,14 @@ export function scanIconoirIntegrity(
         const pClose = findMatchingClose(tokens, i, '(', ')');
         if (tokens[pClose + 1]?.kind === 'punct' && tokens[pClose + 1]?.value === '=>') {
           const fnScope = new Map<string, StaticValue>();
+          const typedProps = options.typedIconProps;
+          const hasTypedProps = typedProps && tokens[i - 1]?.value === '=' &&
+            tokens[i - 2]?.value === typedProps.component;
           for (const [ps, pe] of splitTopLevelCommas(tokens, i + 1, pClose - 1)) {
-            // Strip default value on top-level param when binding as UNKNOWN
-            bindPattern(tokens, ps, pe, UNKNOWN_VAL, fnScope, scopes);
+            const value: StaticValue = hasTypedProps && ps === i + 1
+              ? { kind: 'object', props: new Map(typedProps.props), allValues: UNKNOWN_VAL }
+              : UNKNOWN_VAL;
+            bindPattern(tokens, ps, pe, value, fnScope, scopes);
           }
           scopes.push(fnScope);
           const nextIdx = walkArrowBody(pClose + 2, end);
@@ -2062,13 +2070,15 @@ describe('Asis Block 2 Guard Engine — Phase B (100% Iconoir Integrity & Fail-C
 });
 
 describe('Asis Block 2 Real Repository Audit (AsisIconSprite.tsx + asis-v2/**/*.tsx)', () => {
-  test('AsisIconSprite.tsx maintains an exact bijection S_sym === S_type with zero duplicates, iconoir-bell present, and zero emojis', () => {
+  test('AsisIconSprite.tsx maintains an exact bijection S_sym === S_type with the required icons, zero duplicates and zero emojis', () => {
     const spriteSource = readFileSync(SPRITE_PATH, 'utf8');
     const audit = parseAsisIconSprite(spriteSource);
 
     expect(audit.symbolIds.size).toBeGreaterThanOrEqual(15);
-    expect(audit.symbolIds.has('iconoir-bell')).toBe(true);
-    expect(audit.typeIds.has('iconoir-bell')).toBe(true);
+    for (const icon of ['iconoir-bell', 'iconoir-menu']) {
+      expect(audit.symbolIds.has(icon)).toBe(true);
+      expect(audit.typeIds.has(icon)).toBe(true);
+    }
     expect(audit.duplicateSymbols).toEqual([]);
     expect(audit.duplicateTypeIds).toEqual([]);
     expect(audit.missingInSprite).toEqual([]);
@@ -2078,6 +2088,8 @@ describe('Asis Block 2 Real Repository Audit (AsisIconSprite.tsx + asis-v2/**/*.
 
   test('all non-test files in packages/editor/components/asis-v2/**/*.{ts,tsx} pass Zero-Emoji and all .tsx components pass 100% Iconoir guards with positive checked call counts', () => {
     const spriteAudit = parseAsisIconSprite(readFileSync(SPRITE_PATH, 'utf8'));
+    const typeSource = readFileSync(join(ASIS_V2_DIR, 'types.ts'), 'utf8');
+    expect(typeSource).toMatch(/export type AsisV2IconId = AsisIconId;/);
     const v2SourceFiles = collectNonTestSourceFiles(ASIS_V2_DIR);
     const relV2SourceFiles = v2SourceFiles.map((absPath) => relative(REPO_ROOT, absPath));
     const v2TsxFiles = collectNonTestTsxFiles(ASIS_V2_DIR);
@@ -2087,6 +2099,7 @@ describe('Asis Block 2 Real Repository Audit (AsisIconSprite.tsx + asis-v2/**/*.
     expect(relV2SourceFiles).toContain('packages/editor/components/asis-v2/types.ts');
     expect(relV2SourceFiles).toContain('packages/editor/components/asis-v2/index.ts');
     expect(relV2TsxFiles).toContain('packages/editor/components/asis-v2/AsisGateNotificationToast.tsx');
+    expect(relV2TsxFiles).toContain('packages/editor/components/asis-v2/AsisActivePlansCard.tsx');
 
     const emojiViolations: EmojiViolation[] = [];
     for (const absPath of v2SourceFiles) {
@@ -2102,7 +2115,19 @@ describe('Asis Block 2 Real Repository Audit (AsisIconSprite.tsx + asis-v2/**/*.
     for (const absPath of v2TsxFiles) {
       const relPath = relative(REPO_ROOT, absPath);
       const source = readFileSync(absPath, 'utf8');
-      const report = scanIconoirIntegrity(relPath, source, spriteAudit.symbolIds);
+      expect(source, relPath).not.toMatch(/<svg\b/);
+      const options: Parameters<typeof scanIconoirIntegrity>[3] = {};
+      if (absPath === join(ASIS_V2_DIR, 'AsisFloatingSidebar.tsx')) {
+        // The transpiler erases types. Seed only the typed component's prop
+        // binding, so defaults, reassignment and local shadowing are still audited.
+        expect(source).toMatch(/interface AsisFloatingSidebarProps\s*\{[^}]*\bactivePlansIcon\?: AsisV2IconId;/);
+        expect(source).toMatch(/const AsisFloatingSidebar: React\.FC<AsisFloatingSidebarProps> = \(/);
+        options.typedIconProps = {
+          component: 'AsisFloatingSidebar',
+          props: new Map([['activePlansIcon', { kind: 'literals', values: spriteAudit.typeIds, unknown: false }]]),
+        };
+      }
+      const report = scanIconoirIntegrity(relPath, source, spriteAudit.symbolIds, options);
       reportsByRelPath.set(relPath, report);
       totalCheckedCalls += report.checkedCalls;
       iconViolations.push(...report.violations);
@@ -3773,6 +3798,7 @@ describe('Unified planner App regressions', () => {
     linkedDoc?: boolean;
     question?: boolean;
     deferFeedback?: () => Promise<void>;
+    t3Threads?: Record<string, { provider: string; threadId: string }>;
   } = {}) {
     if (!App) throw new Error('DOM required');
     const api = createPlannerApiMock();
@@ -3810,11 +3836,46 @@ describe('Unified planner App regressions', () => {
         return Response.json({ ok: true, plan: api.getPlanState(planA), delivery: options.delivery });
       }
       const res = await api.fetch(input, init);
-      if (url.pathname === `/api/planner/plans/${planA}` && (options.linkedDoc || options.question)) {
+      const applyT3Override = (plan: PlanRecord): PlanRecord => {
+        const override = options.t3Threads?.[plan.id];
+        if (!override) return plan;
+        return {
+          ...plan,
+          latestThreadBinding: `t3:${override.threadId}`,
+          agentMeta: { ...plan.agentMeta, provider: override.provider, threadId: override.threadId },
+        };
+      };
+      if (url.pathname === '/api/planner/plans' && (!init?.method || init.method === 'GET') && options.t3Threads) {
+        const payload = await res.json() as { plans: PlanRecord[] };
+        payload.plans = payload.plans.map(applyT3Override);
+        const existingIds = new Set(payload.plans.map((p) => p.id));
+        const template = payload.plans.find((p) => p.id === planA);
+        if (template) {
+          for (const [id, override] of Object.entries(options.t3Threads)) {
+            if (existingIds.has(id)) continue;
+            payload.plans.push({
+              ...template,
+              id,
+              title: `Plan ${id}`,
+              pinned: false,
+              activeGateId: null,
+              status: 'active',
+              latestThreadBinding: `t3:${override.threadId}`,
+              agentMeta: { ...template.agentMeta, provider: override.provider, threadId: override.threadId },
+            });
+          }
+        }
+        return Response.json(payload);
+      }
+      if (url.pathname.startsWith('/api/planner/plans/') && (!init?.method || init.method === 'GET') &&
+          (options.linkedDoc || options.question || options.t3Threads)) {
         const detail = await res.json();
-        if (options.linkedDoc) detail.currentRound.content += '\n[Read design](./design.md)\n';
-        if (options.question) {
-          detail.currentRound.content += '\n\n:::question\nWhich rollout?\n\n- [ ] Start with a pilot\n- [ ] Roll out to everyone\n:::\n';
+        if (detail.plan && options.t3Threads) detail.plan = applyT3Override(detail.plan);
+        if (url.pathname === `/api/planner/plans/${planA}`) {
+          if (options.linkedDoc) detail.currentRound.content += '\n[Read design](./design.md)\n';
+          if (options.question) {
+            detail.currentRound.content += '\n\n:::question\nWhich rollout?\n\n- [ ] Start with a pilot\n- [ ] Roll out to everyone\n:::\n';
+          }
         }
         return Response.json(detail);
       }
@@ -3889,6 +3950,86 @@ describe('Unified planner App regressions', () => {
     resetSkillCatalogCache();
     MockEventSource.reset();
     restorePlannerGlobals();
+  });
+
+  test.skipIf(!hasDom)('the unified collapsed rail opens the active plans card and switches plans', async () => {
+    await mountApp();
+    const rail = host.querySelector('[data-asis-v2-sidebar="true"]')!;
+    if (rail.getAttribute('data-collapsed') !== 'true') await click('[data-asis-sidebar-toggle="true"]');
+    const trigger = '[data-asis-active-plans-trigger="true"]';
+    const cardSelector = '[data-asis-active-plans-card="true"]';
+    await click(trigger);
+    const card = host.querySelector(cardSelector)!;
+    expect(card.getAttribute('data-state')).toBe('open');
+    expect(card.querySelector('[aria-selected="true"] [data-asis-user-title="true"]')?.textContent).toBe('🐙 Bloque 1');
+    expect(card.querySelector('[aria-selected="true"]')?.textContent).toContain('codex · feat/bloque-1');
+    const target = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((option) => option.textContent?.includes('feedcolors'))!;
+    await act(async () => target.click());
+    await waitForCondition(() => host.querySelector('h1')?.textContent?.includes('feedcolors') === true, 'switched plan');
+    expect(card.getAttribute('data-state')).toBe('closed');
+  });
+
+  test.skipIf(!hasDom)('distinct T3 threads from the same provider keep globally unique session labels across multiple colliding suffix groups', async () => {
+    const planC = 'pln_alpha_deploy_a';
+    const planD = 'pln_alpha_deploy_b';
+    await mountApp({
+      t3Threads: {
+        [planA]: { provider: 'codex', threadId: 'thread:mcp:ns:alpha-review:0' },
+        [planB]: { provider: 'codex', threadId: 'thread:mcp:ns:beta-review:0' },
+        [planC]: { provider: 'codex', threadId: 'thread:mcp:ns:alpha-deploy:0' },
+        [planD]: { provider: 'codex', threadId: 'thread:mcp:ns:beta-deploy:0' },
+      },
+    });
+    const rail = host.querySelector('[data-asis-v2-sidebar="true"]')!;
+    if (rail.getAttribute('data-collapsed') !== 'true') await click('[data-asis-sidebar-toggle="true"]');
+    await click('[data-asis-active-plans-trigger="true"]');
+    const card = host.querySelector('[data-asis-active-plans-card="true"]')!;
+    const options = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    const metaFor = (needle: string) =>
+      options.find((el) => el.textContent?.includes(needle))?.querySelector('.asis-v2-active-plans-meta')?.textContent;
+    const metas = [
+      metaFor('Bloque 1'),
+      metaFor('feedcolors'),
+      metaFor(planC),
+      metaFor(planD),
+    ];
+    expect(metas[0]).toContain('codex · T3 · …alpha-review:0');
+    expect(metas[1]).toContain('codex · T3 · …beta-review:0');
+    expect(metas[2]).toContain('codex · T3 · …alpha-deploy:0');
+    expect(metas[3]).toContain('codex · T3 · …beta-deploy:0');
+    expect(new Set(metas).size).toBe(4);
+  });
+
+  test.skipIf(!hasDom)('T3 label fallback iterates to a fixed point when full-ID expansion collides with a peer shortened label', async () => {
+    const planC = 'pln_alpha_fallback_c';
+    const planD = 'pln_alpha_fallback_d';
+    await mountApp({
+      t3Threads: {
+        [planA]: { provider: 'codex', threadId: '…12345678901:a' },
+        [planB]: { provider: 'codex', threadId: '…12345678901:12345678901:a' },
+        [planC]: { provider: 'codex', threadId: '…98765432109:a' },
+        [planD]: { provider: 'codex', threadId: '…98765432109:98765432109:a' },
+      },
+    });
+    const rail = host.querySelector('[data-asis-v2-sidebar="true"]')!;
+    if (rail.getAttribute('data-collapsed') !== 'true') await click('[data-asis-sidebar-toggle="true"]');
+    await click('[data-asis-active-plans-trigger="true"]');
+    const card = host.querySelector('[data-asis-active-plans-card="true"]')!;
+    const options = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    const metaFor = (needle: string) =>
+      options.find((el) => el.textContent?.includes(needle))?.querySelector('.asis-v2-active-plans-meta')?.textContent;
+    const metas = [
+      metaFor('Bloque 1'),
+      metaFor('feedcolors'),
+      metaFor(planC),
+      metaFor(planD),
+    ];
+    expect(metas[0]).toContain('codex · T3 · …12345678901:a');
+    expect(metas[1]).toContain('codex · T3 · …12345678901:12345678901:a');
+    expect(metas[2]).toContain('codex · T3 · …98765432109:a');
+    expect(metas[3]).toContain('codex · T3 · …98765432109:98765432109:a');
+    expect(new Set(metas).size).toBe(4);
   });
 
   test.skipIf(!hasDom)('clean unified approval submits with one click, including a whitespace-only draft', async () => {

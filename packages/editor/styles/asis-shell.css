@@ -3357,6 +3357,129 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   font-weight: 600;
 }
 
+.asis-v2-active-plans-trigger {
+  position: relative;
+}
+
+.asis-v2-active-plans-trigger .asis-v2-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  box-shadow: 0 0 0 1px var(--asis-v2-card);
+}
+
+.asis-v2-active-plans-card {
+  --card-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  position: fixed;
+  z-index: 47;
+  width: min(300px, calc(100vw - 72px));
+  padding: 14px 12px 12px;
+  border-radius: 16px;
+  background: var(--asis-v2-card);
+  color: var(--asis-v2-fg);
+  box-shadow: 0 0 0 1px var(--asis-v2-border), 0 24px 48px -28px rgba(0, 0, 0, .25);
+  transform-origin: top left;
+  transform: translate3d(-6px, -4px, 0) scale(0.97);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 140ms var(--card-easing), opacity 140ms var(--card-easing), visibility 0s 140ms;
+}
+
+.asis-v2-active-plans-card[data-state="open"] {
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform 180ms var(--card-easing), opacity 180ms var(--card-easing);
+}
+
+.asis-v2-active-plans-card .sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: var(--asis-v2-muted-fg);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.asis-v2-active-plans-card .sec .asis-v2-pill {
+  text-transform: none;
+}
+
+.asis-v2-active-plans-card .rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(360px, calc(100vh - 96px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.asis-v2-active-plans-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-radius: 9px;
+  background: var(--asis-v2-secondary);
+  box-shadow: inset 0 0 0 1px var(--asis-v2-border);
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.asis-v2-active-plans-row.hi,
+.asis-v2-active-plans-row:hover {
+  background: var(--asis-v2-accent-surface);
+  box-shadow: inset 0 0 0 1px var(--asis-v2-ring);
+}
+
+.asis-v2-active-plans-option {
+  appearance: none;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.asis-v2-active-plans-option:focus-visible {
+  outline: 1px solid var(--asis-v2-ring);
+  outline-offset: -1px;
+}
+
+.asis-v2-active-plans-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.asis-v2-active-plans-meta {
+  color: var(--asis-v2-muted-fg);
+  font-size: 10.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asis-v2-active-plans-card,
+  .asis-v2-active-plans-card[data-state="open"],
+  .asis-v2-active-plans-row {
+    transition: none;
+  }
+}
+
 .asis-v2-nav-left {
   display: inline-flex;
   align-items: center;
