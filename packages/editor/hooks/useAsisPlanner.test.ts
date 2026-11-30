@@ -621,6 +621,85 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.previousRound?.version).toBe(2);
     expect(mounted.state.selectedPlanDetail?.previousRound?.content).toBe('# Plan 2 v2');
     expect(window.location.search).toBe('?plan=plan-2');
+
+    const requestsBeforeSwitch = requestedUrls.length;
+    act(() => { void mounted.state.selectPlan('plan-1'); });
+    expect(mounted.state.selectedPlanDetail?.currentRound.content).toBe('# Plan 1 v2');
+    expect(mounted.state.selectedPlanDetail?.previousRound?.content).toBe('# Plan 1 v1');
+    expect(window.location.pathname + window.location.search).toBe('/?plan=plan-1');
+    await flushMicrotasks();
+    expect(requestedUrls).toHaveLength(requestsBeforeSwitch);
+  });
+
+  test('invalidates background plan details on SSE and reuses the previous round for an unchanged version', async () => {
+    window.history.replaceState(null, '', '/planner/?plan=plan-1');
+    let plan1 = makePlan({ id: 'plan-1', version: 2 });
+    const plan2 = makePlan({ id: 'plan-2', version: 1 });
+    const plan1Reads: string[] = [];
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [plan1, plan2] });
+      if (url === '/api/planner/plans/plan-2') return jsonResponse({ plan: plan2, currentRound: makeRound(1, '# Plan 2') });
+      if (url.startsWith('/api/planner/plans/plan-1')) plan1Reads.push(url);
+      if (url === '/api/planner/plans/plan-1') return jsonResponse({ plan: plan1, currentRound: makeRound(plan1.version, `# v${plan1.version}`) });
+      if (url === '/api/planner/plans/plan-1/rounds/1') return jsonResponse({ round: makeRound(1, '# v1') });
+      if (url === '/api/planner/plans/plan-1/rounds/2') return jsonResponse({ round: makeRound(2, '# v2') });
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    expect(window.location.pathname).toBe('/');
+    const select = (id: string) => act(async () => { await mounted.state.selectPlan(id); });
+    const es = FakeEventSource.instances[0]!;
+
+    await select('plan-2');
+    plan1 = { ...plan1, version: 3, updatedAt: '2026-11-27T16:00:00.000Z' };
+    act(() => { es.emitNamed('plan.upserted', { plan: plan1 }); });
+    plan1Reads.length = 0;
+    await select('plan-1');
+    expect(mounted.state.selectedPlanDetail?.currentRound.content).toBe('# v3');
+    expect(mounted.state.selectedPlanDetail?.previousRound?.content).toBe('# v2');
+    expect(plan1Reads).toEqual(['/api/planner/plans/plan-1', '/api/planner/plans/plan-1/rounds/2']);
+
+    await select('plan-2');
+    // An event can change metadata without changing the version or timestamp.
+    plan1 = { ...plan1, title: 'Renamed plan' };
+    act(() => { es.emitNamed('plan.updated', { plan: plan1 }); });
+    plan1Reads.length = 0;
+    await select('plan-1');
+    expect(mounted.state.selectedPlanDetail?.plan.title).toBe('Renamed plan');
+    expect(mounted.state.selectedPlanDetail?.previousRound?.content).toBe('# v2');
+    expect(plan1Reads).toEqual(['/api/planner/plans/plan-1']);
+  });
+
+  test('a gate resolved during selection cannot be restored by a delayed response for the same round', async () => {
+    const plan1 = makePlan({ id: 'plan-1', version: 1 });
+    const plan2 = makePlan({ id: 'plan-2', version: 1 });
+    const approved = { ...plan2, status: 'approved' as const, activeGateId: null };
+    const round2 = makeRound(1, '# Plan 2');
+    const oldResponse = Promise.withResolvers<Response>();
+    let detailReads = 0;
+    g.fetch = async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/planner/projects': return jsonResponse({ projects: [] });
+        case '/api/planner/plans': return jsonResponse({ plans: [plan1, plan2] });
+        case '/api/planner/plans/plan-1': return jsonResponse({ plan: plan1, currentRound: makeRound(1, '# Plan 1') });
+        case '/api/planner/plans/plan-2':
+          return ++detailReads === 1 ? oldResponse.promise : jsonResponse({ plan: approved, currentRound: round2 });
+        default: return jsonResponse({ error: 'not_found' }, 404);
+      }
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    await act(async () => {
+      const selection = mounted.state.selectPlan('plan-2');
+      FakeEventSource.instances[0]!.emitNamed('gate.resolved', { plan: approved, gate: { gateId: plan2.activeGateId } });
+      oldResponse.resolve(jsonResponse({ plan: plan2, currentRound: round2 }));
+      await selection;
+    });
+    expect(mounted.state.selectedPlanDetail?.plan).toMatchObject({ id: plan2.id, status: 'approved', activeGateId: null });
+    expect(detailReads).toBe(2);
   });
 
   test('updatePlan sends PATCH /api/planner/plans/:id and syncs plans, detail, and projects', async () => {
@@ -923,6 +1002,7 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.previousRound?.version).toBe(1);
 
     // Out-of-order selectPlan race: slow plan-a followed by fast plan-b keeps plan-b.
+    act(() => { es.emitNamed('plan.upserted', { plan: planAv2 }); });
     delayNextPlanA = true;
     let pSlow!: Promise<void>;
     let pFast!: Promise<void>;
@@ -1678,5 +1758,286 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-waiting-alpha');
     expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBe('gate-alpha-1');
     expect(window.location.search).toBe('?plan=plan-waiting-alpha');
+  });
+
+  test('adoptLatestAfterConflict retries when a gate resolves during previousRound fetch without changing version', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-1');
+    const planV1 = makePlan({ id: 'plan-1', version: 1, activeGateId: 'gate-v1', status: 'waiting' });
+    const planV2Open = makePlan({
+      id: 'plan-1',
+      version: 2,
+      activeGateId: 'gate-v2',
+      status: 'waiting',
+      updatedAt: '2026-11-27T12:00:00.000Z',
+    });
+    const planV2Resolved = makePlan({
+      id: 'plan-1',
+      version: 2,
+      activeGateId: null,
+      status: 'approved',
+      updatedAt: '2026-11-27T12:01:00.000Z',
+    });
+    const roundV1 = makeRound(1, '# Plan v1');
+    const roundV2 = makeRound(2, '# Plan v2');
+
+    let resolvePrevRound!: () => void;
+    const prevRoundGate = new Promise<void>((resolve) => {
+      resolvePrevRound = resolve;
+    });
+    let phase: 'v1' | 'v2-open' | 'v2-resolved' = 'v1';
+    let detailFetchesDuringAdoption = 0;
+
+    g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planV1] });
+      if (url === '/api/planner/plans/plan-1') {
+        if (phase === 'v1') {
+          return jsonResponse({
+            plan: planV1,
+            currentRound: roundV1,
+            rounds: [makeRoundSummary(roundV1)],
+            feedbackTarget: { kind: 'gate', gateId: 'gate-v1', version: 1 },
+          });
+        }
+        detailFetchesDuringAdoption += 1;
+        const plan = phase === 'v2-resolved' ? planV2Resolved : planV2Open;
+        return jsonResponse({
+          plan,
+          currentRound: roundV2,
+          rounds: [makeRoundSummary(roundV1), makeRoundSummary(roundV2)],
+          feedbackTarget:
+            phase === 'v2-resolved'
+              ? { kind: 'stored' }
+              : { kind: 'gate', gateId: 'gate-v2', version: 2 },
+        });
+      }
+      if (url === '/api/planner/plans/plan-1/rounds/1') {
+        await prevRoundGate;
+        return jsonResponse({ round: roundV1 });
+      }
+      if (url === '/api/planner/gates/gate-v1/decision' && init?.method === 'POST') {
+        phase = 'v2-open';
+        return jsonResponse(
+          {
+            error: 'version_conflict',
+            expectedVersion: 1,
+            currentVersion: 2,
+            plan: planV2Open,
+            currentRound: roundV2,
+          },
+          409,
+        );
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+
+    await act(async () => {
+      await mounted.state.submitDecision({ approved: true });
+    });
+    expect(mounted.state.conflict409?.currentVersion).toBe(2);
+
+    let adoptPromise!: Promise<void>;
+    act(() => {
+      adoptPromise = mounted.state.adoptLatestAfterConflict();
+    });
+    await flushMicrotasks(4);
+
+    // While previousRound is still in flight, gate-v2 resolves without bumping the round version.
+    phase = 'v2-resolved';
+    const es = FakeEventSource.instances[0]!;
+    act(() => {
+      es.emitNamed('gate.resolved', {
+        type: 'gate.resolved',
+        gate: { gateId: 'gate-v2', planId: 'plan-1', version: 2, status: 'approved', createdAt: '2026-11-27T12:00:00.000Z' },
+        plan: planV2Resolved,
+        timestamp: '2026-11-27T12:01:00.000Z',
+      });
+    });
+
+    resolvePrevRound();
+    await act(async () => {
+      await adoptPromise;
+    });
+
+    expect(detailFetchesDuringAdoption).toBe(2);
+    expect(mounted.state.conflict409).toBeNull();
+    expect(mounted.state.incomingUpdate).toBeNull();
+    expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(2);
+    expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBeNull();
+    expect(mounted.state.selectedPlanDetail?.plan.status).toBe('approved');
+    expect(mounted.state.selectedPlanDetail?.feedbackTarget).toEqual({ kind: 'stored' });
+  });
+
+  test('expired cached T3 plan renders immediately and refreshes reachability in the background', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-a');
+    const planA = makePlan({
+      id: 'plan-a',
+      version: 1,
+      status: 'approved',
+      activeGateId: null,
+      latestThreadBinding: 't3:thread-a',
+    });
+    const planB = makePlan({ id: 'plan-b', version: 1, status: 'approved', activeGateId: null });
+    const roundA1 = makeRound(1, '# Plan A v1');
+    const roundB1 = makeRound(1, '# Plan B v1');
+
+    let now = 1_000;
+    const origNow = Date.now;
+    Date.now = () => now;
+    let planAFetches = 0;
+    const bgRefresh = Promise.withResolvers<Response>();
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planA, planB] });
+      if (url === '/api/planner/plans/plan-a') {
+        planAFetches += 1;
+        if (planAFetches === 1) {
+          return jsonResponse({
+            plan: planA,
+            currentRound: roundA1,
+            rounds: [makeRoundSummary(roundA1)],
+            feedbackTarget: { kind: 't3_thread', threadId: 'thread-a', label: 'T3 · thread-a', reachable: true },
+          });
+        }
+        return bgRefresh.promise;
+      }
+      if (url === '/api/planner/plans/plan-b') {
+        return jsonResponse({
+          plan: planB,
+          currentRound: roundB1,
+          rounds: [makeRoundSummary(roundB1)],
+          feedbackTarget: { kind: 'stored' },
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    try {
+      const mounted = mountPlannerHook(true);
+      await flushMicrotasks(6);
+      expect(mounted.state.selectedPlanDetail?.feedbackTarget).toMatchObject({ kind: 't3_thread', reachable: true });
+      expect(planAFetches).toBe(1);
+
+      await act(async () => {
+        await mounted.state.selectPlan('plan-b');
+      });
+
+      // Fresh switch back to A within TTL performs zero additional reads.
+      now += 5_000;
+      await act(async () => {
+        await mounted.state.selectPlan('plan-a');
+      });
+      expect(planAFetches).toBe(1);
+
+      await act(async () => {
+        await mounted.state.selectPlan('plan-b');
+      });
+
+      // Past 30s TTL: switching back to A renders synchronously and refreshes reachability quietly.
+      now += 31_000;
+      await act(async () => {
+        await mounted.state.selectPlan('plan-a');
+      });
+      expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-a');
+      expect(mounted.state.selectedPlanDetail?.currentRound.content).toBe('# Plan A v1');
+      expect(mounted.state.selectedPlanDetail?.feedbackTarget).toMatchObject({ kind: 't3_thread', reachable: true });
+      expect(planAFetches).toBe(2);
+
+      bgRefresh.resolve(
+        jsonResponse({
+          plan: planA,
+          currentRound: roundA1,
+          rounds: [makeRoundSummary(roundA1)],
+          feedbackTarget: { kind: 't3_thread', threadId: 'thread-a', label: 'T3 · thread-a', reachable: false },
+        }),
+      );
+      await flushMicrotasks(6);
+      expect(mounted.state.selectedPlanDetail?.feedbackTarget).toMatchObject({ kind: 't3_thread', reachable: false });
+
+      // Subsequent fresh hit reuses the refreshed reachability with zero requests.
+      await act(async () => {
+        await mounted.state.selectPlan('plan-b');
+      });
+      await act(async () => {
+        await mounted.state.selectPlan('plan-a');
+      });
+      expect(planAFetches).toBe(2);
+      expect(mounted.state.selectedPlanDetail?.feedbackTarget).toMatchObject({ kind: 't3_thread', reachable: false });
+    } finally {
+      Date.now = origNow;
+    }
+  });
+
+  test('client detail and previousRound caches evict oldest visited plans past capacity', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-0');
+    const plansList = Array.from({ length: 26 }, (_, i) =>
+      makePlan({
+        id: `plan-${i}`,
+        version: 2,
+        title: `Plan ${i}`,
+        status: 'approved',
+        activeGateId: null,
+      }),
+    );
+    const detailFetches = new Map<string, number>();
+    const prevRoundFetches = new Map<string, number>();
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: plansList });
+      const roundMatch = url.match(/^\/api\/planner\/plans\/(plan-\d+)\/rounds\/1$/);
+      if (roundMatch) {
+        const id = roundMatch[1]!;
+        prevRoundFetches.set(id, (prevRoundFetches.get(id) ?? 0) + 1);
+        return jsonResponse({ round: makeRound(1, `# ${id} v1`) });
+      }
+      const planMatch = url.match(/^\/api\/planner\/plans\/(plan-\d+)$/);
+      if (planMatch) {
+        const id = planMatch[1]!;
+        detailFetches.set(id, (detailFetches.get(id) ?? 0) + 1);
+        const plan = plansList.find((p) => p.id === id)!;
+        const r1 = makeRound(1, `# ${id} v1`);
+        const r2 = makeRound(2, `# ${id} v2`);
+        return jsonResponse({
+          plan,
+          currentRound: r2,
+          rounds: [makeRoundSummary(r1), makeRoundSummary(r2)],
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+    expect(detailFetches.get('plan-0')).toBe(1);
+    expect(prevRoundFetches.get('plan-0')).toBe(1);
+
+    // Visit plans 1..25 so plan-0 and plan-1 are evicted from the 24-entry LRU caches.
+    for (let i = 1; i <= 25; i++) {
+      await act(async () => {
+        await mounted.state.selectPlan(`plan-${i}`);
+      });
+    }
+
+    // Recently visited plan-24 stays cached (0 extra requests).
+    await act(async () => {
+      await mounted.state.selectPlan('plan-24');
+    });
+    expect(detailFetches.get('plan-24')).toBe(1);
+    expect(prevRoundFetches.get('plan-24')).toBe(1);
+
+    // Evicted plan-0 fetches both detail and previousRound again.
+    await act(async () => {
+      await mounted.state.selectPlan('plan-0');
+    });
+    expect(detailFetches.get('plan-0')).toBe(2);
+    expect(prevRoundFetches.get('plan-0')).toBe(2);
   });
 });
