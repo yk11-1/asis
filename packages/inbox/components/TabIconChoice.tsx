@@ -12,7 +12,7 @@ export const TAB_ICON_CHOICE_WORDS = {
 
 export interface TabIconChoiceProps {
   phone: boolean;
-  /** The favicon in use now (config.json `favicon`, Glass while unset): its choice is tagged "In use". */
+  /** The favicon in use now (config.json `favicon`, Asis while unset): its choice is tagged "In use". */
   current: FaviconStyle;
   /** The tab's count, as its title shows it: "(2) Plannotator Inbox". */
   title: string;
@@ -25,7 +25,7 @@ export interface TabIconChoiceProps {
 /**
  * "Which favicon do you prefer?" (the owner approved the mock, 2026-11-09: "Ship it as shown"): Code
  * review's `.ib-cro` shell, its picture the browser's own tab strip at real size (this tab, a plan review tab and a code
- * review tab), then the three choices in Settings' order (Glass, Yellow, Face), each large and at tab size. A choice shows on
+ * review tab), then the choices in Settings' order, each large and at tab size. A choice shows on
  * this tab at once and saves nothing (`previewFavicon`); the one primary button follows the pick ("Keep Glass", "Use
  * Yellow", "Use Face") and saves it. Escape and a click outside put back the icon the tab loaded with. Every way out is final.
  * Focus starts on the question; Tab reaches the choices (native radios: arrows move between them), then the button. No
@@ -70,7 +70,12 @@ export function TabIconChoice({ phone, current, title, onUse, onDismiss }: TabIc
         <h2 id="ib-tic-title" tabIndex={-1}>
           {words.title}
         </h2>
-        <div className="ib-tic-opts" role="radiogroup" aria-labelledby="ib-tic-title">
+        <div
+          className="ib-tic-opts"
+          role="radiogroup"
+          aria-labelledby="ib-tic-title"
+          style={{ gridTemplateColumns: `repeat(${phone ? 2 : FAVICON_STYLE_CHOICES.length}, minmax(0, 1fr))` }}
+        >
           {FAVICON_STYLE_CHOICES.map((choice) => (
             <label key={choice.id} className="ib-tic-opt" data-on={picked === choice.id ? '' : undefined} data-tab-icon-choice={choice.id}>
               <input type="radio" name="ib-tic" value={choice.id} checked={picked === choice.id} onChange={() => pick(choice.id)} />

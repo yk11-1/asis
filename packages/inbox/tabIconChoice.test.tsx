@@ -219,11 +219,11 @@ describe.skipIf(!hasDom)('the tab icon dialog', () => {
     expect(d.querySelectorAll('[data-tab-icon-choice] .ib-lvc-inuse')).toHaveLength(1);
     expect(d.querySelectorAll('button')).toHaveLength(1);
     // The owner's labels, pinned on purpose.
-    expect(primary().textContent).toBe('Keep asis');
+    expect(primary().textContent).toBe('Keep Glass');
     expect(tabIcon()).toBe(LOADED);
 
-    // Three choices in Settings' order; P is gone.
-    expect([...d.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map((r) => r.value)).toEqual(['glass', 'yellow', 'totman']);
+    // The saved Glass option remains available alongside the new Asis mark.
+    expect([...d.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map((r) => r.value)).toEqual(['squid', 'glass', 'yellow', 'totman']);
     choose('yellow');
     expect(primary().textContent).toBe('Use Yellow');
     expect(tabIcon()).toBe(core.faviconDataUrl('yellow'));
@@ -232,7 +232,7 @@ describe.skipIf(!hasDom)('the tab icon dialog', () => {
     expect(tabIcon()).toBe(core.faviconDataUrl('totman'));
     // Back to the one in use: the tab shows the icon it loaded with.
     choose('glass');
-    expect(primary().textContent).toBe('Keep asis');
+    expect(primary().textContent).toBe('Keep Glass');
     expect(tabIcon()).toBe(LOADED);
     expect(saves()).toHaveLength(0);
 
@@ -244,6 +244,13 @@ describe.skipIf(!hasDom)('the tab icon dialog', () => {
     expect(tabIcon()).toBe(core.faviconDataUrl('totman'));
     await wait(TIMES.settledMs * 3);
     expect(claims()).toHaveLength(1);
+  });
+
+  test('the saved Asis style upgrades the loaded fallback link to the adaptive SVG', () => {
+    mount({ ...READING, due: false });
+    act(() => favicon.adoptSavedFavicon('squid'));
+    expect(tabIcon()).toBe(core.faviconDataUrl('squid'));
+    expect(document.head.querySelectorAll('link[rel="icon"]')).toHaveLength(1);
   });
 
   test('Keep Glass saves glass: the choice counts as made', async () => {

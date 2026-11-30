@@ -212,6 +212,7 @@ import { backTo, settleLanding } from './history';
 import { adoptSavedTheme, useInboxThemePick } from './theme';
 import { adoptSavedDiffOptions } from './diffOptions';
 import { adoptSavedTextSize } from './textSize';
+import { DEFAULT_FAVICON_STYLE } from '@plannotator/core/favicon-style';
 import { adoptSavedFavicon, chooseFavicon, useInboxFavicon, useInboxFaviconBadgeHref, useInboxFaviconHref } from './faviconChoice';
 import { adoptSavedReactions, hearReactionsEvent, onSavedReactionsFailed, reactionsReadMark } from './reactions';
 import type { SettingsSection } from './settingsRoute';
@@ -6078,7 +6079,7 @@ function Inbox() {
       {tabIconChoice.stage === 'open' && (
         <TabIconChoice
           phone={phone}
-          current={faviconInUse ?? 'glass'}
+          current={faviconInUse ?? DEFAULT_FAVICON_STYLE}
           title={document.title}
           onUse={(style) => {
             // Settings' own save (config.json `favicon`): plan review, code review and annotate show it at their next load.

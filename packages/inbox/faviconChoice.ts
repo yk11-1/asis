@@ -1,7 +1,7 @@
 /**
- * The Inbox's favicon: Settings → General → Appearance → Favicon, the same
- * three choices as plan review's Theme tab (Glass, Yellow, Face;
- * FAVICON_STYLE_CHOICES in @plannotator/core/favicon).
+ * The Inbox's favicon: Settings → General → Appearance → Favicon, the
+ * same choices as plan review's Theme tab.
+ * See FAVICON_STYLE_CHOICES in @plannotator/core/favicon.
  *
  * One shared choice: config.json `favicon`, which plan review, code review
  * and annotate write through POST /api/config and which the Inbox writes
@@ -69,14 +69,14 @@ export function faviconPickedHere(): boolean {
   return chosenHere !== null;
 }
 
-/** What the tab shows: a try, else a pick made on this page; null for the icon it loaded with. */
-const onTab = (): FaviconStyle | null => previewing ?? chosenHere;
+/** What the tab shows: a try, a local pick, or the adaptive version of the saved Asis style. */
+const onTab = (): FaviconStyle | null => previewing ?? chosenHere ?? (current === 'squid' ? current : null);
 
 export function useInboxFavicon(): FaviconStyle | null {
   return useSyncExternalStore(subscribe, () => current, () => null);
 }
 
-/** The tab icon picked on this page, as a data URL; null while the page shows the icon it loaded with. */
+/** The tab icon as a data URL; null while the page shows the link it loaded with. */
 export function useInboxFaviconHref(): string | null {
   return useSyncExternalStore(
     subscribe,
