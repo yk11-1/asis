@@ -3078,48 +3078,6 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   flex: 1 1 auto;
 }
 
-.asis-v2-plan-skill-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  margin-bottom: 10px;
-  border: 1px solid var(--asis-v2-border);
-  border-radius: var(--asis-v2-radius);
-  background: var(--asis-v2-card);
-  font-size: 11px;
-  color: var(--asis-v2-muted-fg);
-}
-
-.asis-v2-plan-skill-chips-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 600;
-  color: var(--asis-v2-muted-fg);
-}
-
-.asis-v2-skill-chip {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--asis-v2-border);
-  background: var(--asis-v2-bg);
-  color: var(--asis-v2-fg);
-  font-size: 11px;
-  cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-
-.asis-v2-skill-chip:hover {
-  border-color: var(--asis-v2-ring);
-  background: var(--asis-v2-secondary);
-}
-
 .asis-v2-inline-toast {
   position: relative;
   z-index: 32;

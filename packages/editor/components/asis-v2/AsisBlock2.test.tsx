@@ -3803,6 +3803,7 @@ describe('Unified planner App regressions', () => {
   async function mountApp(options: {
     delivery?: 't3_thread' | 'stored';
     linkedDoc?: boolean;
+    referencedSkill?: boolean;
     question?: boolean;
     deferFeedback?: () => Promise<void>;
     t3Threads?: Record<string, { provider: string; threadId: string }>;
@@ -3875,10 +3876,11 @@ describe('Unified planner App regressions', () => {
         return Response.json(payload);
       }
       if (url.pathname.startsWith('/api/planner/plans/') && (!init?.method || init.method === 'GET') &&
-          (options.linkedDoc || options.question || options.t3Threads)) {
+          (options.linkedDoc || options.question || options.referencedSkill || options.t3Threads)) {
         const detail = await res.json();
         if (detail.plan && options.t3Threads) detail.plan = applyT3Override(detail.plan);
         if (url.pathname === `/api/planner/plans/${planA}`) {
+          if (options.referencedSkill) detail.currentRound.content += '\n\nUse $audit-fixture for this plan.\n';
           if (options.linkedDoc) detail.currentRound.content += '\n[Read design](./design.md)\n';
           if (options.question) {
             detail.currentRound.content += '\n\n:::question\nWhich rollout?\n\n- [ ] Start with a pilot\n- [ ] Roll out to everyone\n:::\n';
@@ -3959,8 +3961,16 @@ describe('Unified planner App regressions', () => {
     restorePlannerGlobals();
   });
 
-  test.skipIf(!hasDom)('the unified collapsed rail switches and deletes plans', async () => {
-    const { api } = await mountApp();
+  test.skipIf(!hasDom)('the unified rail switches and deletes plans and the capsule opens the referenced skills', async () => {
+    const { api } = await mountApp({ referencedSkill: true });
+    const skillsButton = '[data-asis-capsule-skills="true"]';
+    await waitForCondition(() => host.querySelector(skillsButton)?.textContent?.trim() === '1', 'one referenced skill');
+    expect(host.querySelector('[data-asis-plan-skill-chips="true"]')).toBeNull();
+    await click(skillsButton);
+    expect(host.querySelector('[data-asis-skills-view="true"] [data-asis-active-skills-grid="true"]')?.textContent)
+      .toContain('audit-fixture');
+    await click(skillsButton);
+
     const rail = host.querySelector('[data-asis-v2-sidebar="true"]')!;
     if (rail.getAttribute('data-collapsed') !== 'true') await click('[data-asis-sidebar-toggle="true"]');
     const trigger = '[data-asis-active-plans-trigger="true"]';

@@ -9471,35 +9471,6 @@ const App: React.FC = () => {
                         {planner.plans.length > 0 && <p className="mt-3 text-sm text-muted-foreground">Elige un plan en la barra lateral.</p>}
                       </div>
                     )}
-                    {/* Optional Active Skill Chips above document */}
-                    {asisV2Settings.showSkillChipsInPlan &&
-                      referencedSkills.length > 0 &&
-                      !isHtmlSurface &&
-                      !goalSetupMode && (
-                        <div
-                          className="asis-v2-plan-skill-chips"
-                          data-asis-plan-skill-chips="true"
-                          data-print-hide=""
-                        >
-                          <span className="asis-v2-plan-skill-chips-label">
-                            <AsisV2Icon id="iconoir-spark" size={12} />
-                            <span>Skills activas:</span>
-                          </span>
-                          {referencedSkills.map((skill) => (
-                            <button
-                              key={`${skill.root}:${skill.name}`}
-                              type="button"
-                              className="asis-v2-skill-chip"
-                              data-asis-plan-skill-chip={skill.name}
-                              onClick={() => setAsisView('skills')}
-                            >
-                              <AsisV2Icon id="iconoir-spark" size={11} />
-                              <span className="asis-v2-mono">{skill.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
                     {goalSetupBundle && (
                       <div className="w-full flex justify-center">
                         <GoalSetupSurface

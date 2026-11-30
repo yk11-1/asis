@@ -401,11 +401,6 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 
             {activeTab === 'skills' && (
               <>
-                {renderToggleRow(
-                  'showSkillChipsInPlan',
-                  'Mostrar chips de Skills activas en el Plan',
-                  'Destaca en la cabecera del documento las skills que gobiernan la misión.',
-                )}
                 <div className="asis-v2-setting-row">
                   <div className="asis-v2-setting-copy">
                     <div className="asis-v2-setting-title">Resumen del catálogo</div>
