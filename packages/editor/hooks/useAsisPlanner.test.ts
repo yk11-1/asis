@@ -678,7 +678,7 @@ describe('useAsisPlanner', () => {
       const url = String(input);
       if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
       if (url === '/api/planner/plans') return jsonResponse({ plans: [plan] });
-      if (url === '/api/planner/plans/plan-1') return jsonResponse({ plan, currentRound: round, rounds: [makeRoundSummary(round)] });
+      if (url === '/api/planner/plans/plan-1') return jsonResponse({ plan, currentRound: round, rounds: [makeRoundSummary(round)], roundSnapshots: [{ version: 1, plan: '# v1', round: null }], feedbackHistory: [{ id: 'f1', version: 1, feedback: 'note', delivery: 'stored', createdAt: 'now' }] });
       if (url.endsWith('/feedback')) {
         body = JSON.parse(String(init?.body));
         return jsonResponse({ error: 'gate_superseded', plan: newer, currentRound: makeRound(2, '# v2'), currentVersion: 2 }, 409);
@@ -693,6 +693,8 @@ describe('useAsisPlanner', () => {
     expect(result?.ok).toBe(false);
     expect(mounted.state.conflict409?.currentVersion).toBe(2);
     expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+    expect(mounted.state.selectedPlanDetail?.roundSnapshots).toEqual([{ version: 1, plan: '# v1', round: null }]);
+    expect(mounted.state.selectedPlanDetail?.feedbackHistory[0]?.feedback).toBe('note');
   });
 
   test('enabled: false performs no fetch and opens no EventSource', async () => {
@@ -1003,6 +1005,41 @@ describe('useAsisPlanner', () => {
     expect(okRes as PlannerDecisionResult | undefined).toEqual({ ok: true, plan: approvedPlanV2 });
     expect(mounted.state.selectedPlanDetail?.plan.status).toBe('approved');
     expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBeNull();
+  });
+
+  test('guarded adoption keeps the visible round when a draft starts during the GET', async () => {
+    window.history.replaceState(null, '', '/planner?plan=plan-1');
+    const planV1 = makePlan({ id: 'plan-1', version: 1 });
+    const planV2 = makePlan({ id: 'plan-1', version: 2 });
+    const roundV1 = makeRound(1, '# v1');
+    const roundV2 = makeRound(2, '# v2');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let loadingV2 = false;
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planV1] });
+      if (url === '/api/planner/plans/plan-1/rounds/1') return jsonResponse({ round: roundV1 });
+      if (url === '/api/planner/plans/plan-1') {
+        if (loadingV2) { await gate; return jsonResponse({ plan: planV2, currentRound: roundV2 }); }
+        return jsonResponse({ plan: planV1, currentRound: roundV1 });
+      }
+      return jsonResponse({}, 404);
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    loadingV2 = true;
+    act(() => FakeEventSource.instances[0]!.emitNamed('plan.upserted', { type: 'plan.upserted', plan: planV2, isNewVersion: true, timestamp: 'now' }));
+    let allowed = true;
+    let promise!: Promise<boolean>;
+    act(() => { promise = mounted.state.adoptLatestAfterConflict({ shouldApply: () => allowed }); });
+    await flushMicrotasks();
+    allowed = false;
+    release();
+    await act(async () => { expect(await promise).toBe(false); });
+    expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+    expect(mounted.state.incomingUpdate?.latestVersion).toBe(2);
   });
 
   test('SSE listens to named events, preserves viewing round on newer plan.upserted, and tears down cleanly on unmount', async () => {
@@ -2192,5 +2229,84 @@ describe('useAsisPlanner', () => {
     });
     expect(detailFetches.get('plan-0')).toBe(2);
     expect(prevRoundFetches.get('plan-0')).toBe(2);
+  });
+
+  test('normalizes malformed feedbackHistory entries and refetches if gate.resolved arrives during guarded auto-adoption', async () => {
+    const planV1 = makePlan({ id: 'plan-race', version: 1, status: 'active', activeGateId: null });
+    const planV2Waiting = makePlan({ id: 'plan-race', version: 2, status: 'waiting', activeGateId: 'gate-v2', updatedAt: '2026-11-28T00:05:00.000Z' });
+    const planV2Approved = makePlan({ id: 'plan-race', version: 2, status: 'approved', activeGateId: null, updatedAt: '2026-11-28T00:06:00.000Z' });
+    const r1 = makeRound(1, '# v1');
+    const r2 = makeRound(2, '# v2');
+    const staleDetail = Promise.withResolvers<Response>();
+    let planFetches = 0;
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planV1] });
+      if (url === '/api/planner/plans/plan-race/rounds/1') return jsonResponse({ round: r1 });
+      if (url === '/api/planner/plans/plan-race') {
+        planFetches += 1;
+        if (planFetches === 1) {
+          return jsonResponse({
+            plan: planV1,
+            currentRound: r1,
+            rounds: [makeRoundSummary(r1)],
+            feedbackHistory: [null, { id: 'f1', version: 1, feedback: 'ok', annotations: [null, { type: 'COMMENT', text: 'note' }] }],
+          });
+        }
+        if (planFetches === 2) return staleDetail.promise;
+        return jsonResponse({
+          plan: planV2Approved,
+          currentRound: r2,
+          rounds: [makeRoundSummary(r1), makeRoundSummary(r2)],
+          roundSnapshots: [{ version: 1, plan: '# v1', round: null }, { version: 2, plan: '# v2', round: 1 }],
+          feedbackHistory: [],
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+    await act(async () => {
+      await mounted.state.selectPlan('plan-race');
+    });
+    expect(mounted.state.selectedPlanDetail?.feedbackHistory).toEqual([
+      { id: 'f1', version: 1, feedback: 'ok', annotations: [{ type: 'COMMENT', text: 'note' }], createdAt: '', delivery: 'stored' },
+    ]);
+
+    const es = FakeEventSource.instances[0]!;
+    await act(async () => {
+      es.emitNamed('plan.upserted', { type: 'plan.upserted', plan: planV2Waiting, isNewVersion: true, timestamp: planV2Waiting.updatedAt });
+    });
+    expect(mounted.state.incomingUpdate?.latestVersion).toBe(2);
+
+    let adoptPromise!: Promise<boolean>;
+    await act(async () => {
+      adoptPromise = mounted.state.adoptLatestAfterConflict({ shouldApply: () => true });
+    });
+    await flushMicrotasks(2);
+
+    // Gate resolves on v2 while the stale waiting detail GET is still in flight.
+    await act(async () => {
+      es.emitNamed('gate.resolved', { type: 'gate.resolved', plan: planV2Approved, gate: { gateId: 'gate-v2', planId: 'plan-race', version: 2, status: 'approved', createdAt: planV2Waiting.updatedAt }, timestamp: planV2Approved.updatedAt });
+    });
+
+    staleDetail.resolve(jsonResponse({
+      plan: planV2Waiting,
+      currentRound: r2,
+      rounds: [makeRoundSummary(r1), makeRoundSummary(r2)],
+      roundSnapshots: [{ version: 1, plan: '# v1', round: null }, { version: 2, plan: '# v2', round: 1 }],
+      feedbackHistory: [],
+    }));
+
+    const adopted = await adoptPromise;
+    await flushMicrotasks(6);
+    expect(adopted).toBe(true);
+    expect(planFetches).toBe(3);
+    expect(mounted.state.selectedPlanDetail?.plan.status).toBe('approved');
+    expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBeNull();
+    expect(mounted.state.incomingUpdate).toBeNull();
   });
 });

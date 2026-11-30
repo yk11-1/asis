@@ -388,13 +388,13 @@ function blockSimilarity(a: Block, b: Block): number {
  * added new blocks inside one modified hunk.
  */
 function matchModifiedHunk(
-  oldHunk: readonly TrackedBlock[],
+  oldHunk: readonly Block[],
   newHunk: readonly Block[],
 ): Map<number, number> {
   const m = oldHunk.length;
   const n = newHunk.length;
   const scores: number[][] = Array.from({ length: m }, (_, i) =>
-    Array.from({ length: n }, (_, j) => blockSimilarity(oldHunk[i].block, newHunk[j])),
+    Array.from({ length: n }, (_, j) => blockSimilarity(oldHunk[i], newHunk[j])),
   );
 
   // dp[i][j] = max total similarity using oldHunk[0..i-1] and newHunk[0..j-1]
@@ -436,6 +436,29 @@ function matchModifiedHunk(
     }
   }
   return pairs;
+}
+
+/** Order-preserving lineage for one transition: new block index to old index. */
+export function matchBlocksAcrossStep(oldBlocks: readonly Block[], newBlocks: readonly Block[]): Map<number, number> {
+  const changes = diffArrays(oldBlocks.map(blockExactKey), newBlocks.map(blockExactKey));
+  const result = new Map<number, number>();
+  let oldIndex = 0, newIndex = 0;
+  for (let i = 0; i < changes.length; i++) {
+    const change = changes[i];
+    const count = change.value.length;
+    if (change.removed && changes[i + 1]?.added) {
+      const added = changes[++i].value.length;
+      const pairs = matchModifiedHunk(oldBlocks.slice(oldIndex, oldIndex + count), newBlocks.slice(newIndex, newIndex + added));
+      for (const [n, o] of pairs) result.set(newIndex + n, oldIndex + o);
+      oldIndex += count; newIndex += added;
+    } else if (change.removed) oldIndex += count;
+    else if (change.added) newIndex += count;
+    else {
+      for (let j = 0; j < count; j++) result.set(newIndex + j, oldIndex + j);
+      oldIndex += count; newIndex += count;
+    }
+  }
+  return result;
 }
 
 function uniformRoundOfTokens(tokens: readonly TaggedToken[]): number | null {
@@ -509,75 +532,18 @@ function advanceTrackedBlocks(
   nextBlocks: readonly Block[],
   round: number | null,
 ): TrackedBlock[] {
-  const prevKeys = prevTracked.map((tb) => blockExactKey(tb.block));
-  const nextKeys = nextBlocks.map((b) => blockExactKey(b));
-  const blockChanges = diffArrays(prevKeys, nextKeys);
-
-  const nextTracked: TrackedBlock[] = [];
-  let prevIdx = 0;
-  let nextIdx = 0;
-
-  for (let i = 0; i < blockChanges.length; i += 1) {
-    const change = blockChanges[i];
-    const nextChange = blockChanges[i + 1];
-
-    if (change.removed && nextChange?.added) {
-      const oldHunk = prevTracked.slice(prevIdx, prevIdx + change.value.length);
-      const newHunk = nextBlocks.slice(nextIdx, nextIdx + nextChange.value.length);
-      const pairs = matchModifiedHunk(oldHunk, newHunk);
-
-      for (let nj = 0; nj < newHunk.length; nj += 1) {
-        const nb = newHunk[nj];
-        const pairedOldIdx = pairs.get(nj);
-        if (pairedOldIdx === undefined) {
-          nextTracked.push(createFreshTrackedBlock(nb, round));
-          continue;
-        }
-        const ob = oldHunk[pairedOldIdx];
-        if (INLINE_HIGHLIGHTABLE_TYPES.has(nb.type)) {
-          const nextTokens = diffBlockTokens(ob.tokens, nb.content, round);
-          const wholeBlockRound = uniformRoundOfTokens(nextTokens);
-          nextTracked.push({
-            block: nb,
-            wholeBlockRound,
-            tokens: nextTokens,
-          });
-        } else {
-          const sameContent = ob.block.content === nb.content;
-          nextTracked.push({
-            block: nb,
-            wholeBlockRound: sameContent ? ob.wholeBlockRound : round,
-            tokens: [],
-          });
-        }
-      }
-
-      prevIdx += change.value.length;
-      nextIdx += nextChange.value.length;
-      i += 1;
-    } else if (change.removed) {
-      // Removed blocks vanish cleanly (zero red strikethrough).
-      prevIdx += change.value.length;
-    } else if (change.added) {
-      for (let k = 0; k < change.value.length; k += 1) {
-        nextTracked.push(createFreshTrackedBlock(nextBlocks[nextIdx + k], round));
-      }
-      nextIdx += change.value.length;
-    } else {
-      for (let k = 0; k < change.value.length; k += 1) {
-        const prev = prevTracked[prevIdx + k];
-        nextTracked.push({
-          block: nextBlocks[nextIdx + k],
-          wholeBlockRound: prev.wholeBlockRound,
-          tokens: prev.tokens,
-        });
-      }
-      prevIdx += change.value.length;
-      nextIdx += change.value.length;
+  const pairs = matchBlocksAcrossStep(prevTracked.map(item => item.block), nextBlocks);
+  return nextBlocks.map((block, index) => {
+    const previousIndex = pairs.get(index);
+    if (previousIndex === undefined) return createFreshTrackedBlock(block, round);
+    const previous = prevTracked[previousIndex];
+    if (blockExactKey(previous.block) === blockExactKey(block)) return { ...previous, block };
+    if (INLINE_HIGHLIGHTABLE_TYPES.has(block.type)) {
+      const tokens = diffBlockTokens(previous.tokens, block.content, round);
+      return { block, wholeBlockRound: uniformRoundOfTokens(tokens), tokens };
     }
-  }
-
-  return nextTracked;
+    return { block, wholeBlockRound: round, tokens: [] };
+  });
 }
 
 function alignTrackedToTargetBlocks(
