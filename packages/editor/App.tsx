@@ -148,7 +148,7 @@ import { useAgentToolSetting } from '@plannotator/ui/hooks/useAgentToolSetting';
 import { useLatchedTrue } from '@plannotator/ui/hooks/useLatchedTrue';
 import { buildDefaultPrompt, draftAnnotationsToSend, useAIChat } from '@plannotator/ui/hooks/useAIChat';
 import { askScopeFromContext as askScopeFromContextFor } from './askScope';
-import { getUIPreferences, type UIPreferences, type PlanWidth } from '@plannotator/ui/utils/uiPreferences';
+import { getUIPreferences, saveUIPreferences, type UIPreferences, type PlanWidth } from '@plannotator/ui/utils/uiPreferences';
 import { getEditorMode, saveEditorMode } from '@plannotator/ui/utils/editorMode';
 import { getInputMethod, refreshInputMethodStamp, saveInputMethod } from '@plannotator/ui/utils/inputMethod';
 import { getHtmlChromeState, mergeHtmlChromeState, saveHtmlChromeState, shouldRestoreHtmlChrome } from '@plannotator/ui/utils/htmlChrome';
@@ -9848,6 +9848,12 @@ const App: React.FC = () => {
           settings={asisV2Settings}
           onUpdateSettings={handleUpdateAsisV2Settings}
           initialTab={settingsModalInitialTab}
+          planWidth={uiPrefs.planWidth}
+          onPlanWidthChange={(planWidth) => {
+            const next = { ...uiPrefs, planWidth };
+            setUiPrefs(next);
+            saveUIPreferences(next);
+          }}
           isUnifiedMode={planner.isUnifiedMode}
           isConnectedSse={planner.isConnectedSse}
           activeProjectName={activeProjectName}

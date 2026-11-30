@@ -984,6 +984,14 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(closed).toBe(1);
   });
 
+  test('Theme plan width passes the selected width to its host', async () => {
+    const widths: string[] = [];
+    const container = await mount(<ThemeProvider><AsisSettingsModal open initialTab="appearance" onClose={() => {}} settings={DEFAULT_ASIS_V2_SETTINGS} onUpdateSettings={() => {}} planWidth="compact" onPlanWidthChange={width => widths.push(width)} /></ThemeProvider>);
+    const select = container.querySelector<HTMLSelectElement>('#asis-plan-width')!;
+    await act(async () => { select.value = 'wide'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(widths).toEqual(['wide']);
+  });
+
   test('Theme text size changes the document setting', async () => {
     const original = configStore.get('documentTextSize');
     try {

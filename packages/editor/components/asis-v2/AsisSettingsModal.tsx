@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { configStore, useConfigValue } from '@plannotator/ui/config';
+import { PLAN_WIDTH_OPTIONS, type PlanWidth } from '@plannotator/ui/utils/uiPreferences';
 import { DOCUMENT_TEXT_SIZE_OPTIONS } from '@plannotator/ui/utils/documentTextSize';
 import { DOCUMENT_FONT_OPTIONS } from '@plannotator/ui/utils/documentFont';
 import { normalizeFontFamilyName } from '@plannotator/ui/utils/cssFontFamily';
@@ -24,6 +25,8 @@ export interface AsisSettingsModalProps {
   settings: AsisV2SettingsState;
   onUpdateSettings: (patch: Partial<AsisV2SettingsState>) => void;
   initialTab?: AsisV2SettingsTabId;
+  planWidth?: PlanWidth;
+  onPlanWidthChange?: (width: PlanWidth) => void;
   isUnifiedMode?: boolean;
   isConnectedSse?: boolean;
   activeProjectName?: string;
@@ -58,6 +61,8 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
   settings,
   onUpdateSettings,
   initialTab = 'general',
+  planWidth = 'compact',
+  onPlanWidthChange,
   isUnifiedMode = false,
   isConnectedSse = false,
   activeProjectName,
@@ -321,6 +326,12 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 
             {activeTab === 'appearance' && (
               <>
+                {onPlanWidthChange && <div className="asis-v2-setting-row asis-v2-setting-row-stack">
+                  <label className="asis-v2-setting-title" htmlFor="asis-plan-width">Ancho del plan</label>
+                  <select id="asis-plan-width" value={planWidth} onChange={event => onPlanWidthChange(event.target.value as PlanWidth)}>
+                    {PLAN_WIDTH_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                  </select>
+                </div>}
                 <div className="asis-v2-setting-row asis-v2-setting-row-stack">
                   <div className="asis-v2-setting-title">Tamaño del texto</div>
                   <div className="asis-v2-segmented" role="group" aria-label="Tamaño del texto">
