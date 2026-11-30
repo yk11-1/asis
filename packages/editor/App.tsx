@@ -1,3 +1,4 @@
+import { initializeAsisDocumentTextSize } from './asisDocumentTextSize';
 // Eager renderer registration (side-effect imports, evaluated before every
 // other module below). These keep Plannotator's first paint and identity
 // minting byte-identical now that @plannotator/ui loads KaTeX and the username
@@ -597,7 +598,11 @@ const App: React.FC = () => {
   // A plain-text paste into our text fields is inserted by the page: Chrome 155-156 on macOS drops
   // dictated (synthetic ⌘V) text otherwise. Remove once Chrome 157 is stable (pasteInsert.ts).
   useEffect(() => installPlainTextPaste(), []);
-  const isUnifiedPlannerRoute = useMemo(() => detectUnifiedPlannerMode(), []);
+  const isUnifiedPlannerRoute = useMemo(() => {
+    const unified = detectUnifiedPlannerMode();
+    if (unified) initializeAsisDocumentTextSize();
+    return unified;
+  }, []);
   const [markdown, setMarkdown] = useState(() => (isUnifiedPlannerRoute ? '' : DEMO_PLAN_CONTENT));
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const annotationsRef = useRef<Annotation[]>(annotations);

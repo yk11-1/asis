@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { configStore, useConfigValue } from '@plannotator/ui/config';
+import { DOCUMENT_TEXT_SIZE_OPTIONS } from '@plannotator/ui/utils/documentTextSize';
 import { DOCUMENT_FONT_OPTIONS } from '@plannotator/ui/utils/documentFont';
 import { normalizeFontFamilyName } from '@plannotator/ui/utils/cssFontFamily';
 import { useTheme, type Mode } from '@plannotator/ui/components/ThemeProvider';
@@ -67,6 +68,7 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
   onOpenLegacySettings,
 }) => {
   const documentFontFamily = useConfigValue('documentFontFamily');
+  const documentTextSize = useConfigValue('documentTextSize');
   const [fontName, setFontName] = useState(documentFontFamily);
   const [customFont, setCustomFont] = useState(() => !!documentFontFamily && !DOCUMENT_FONT_OPTIONS.some(option => option.value === documentFontFamily));
   const [activeTab, setActiveTab] = useState<AsisV2SettingsTabId>(initialTab);
@@ -319,6 +321,12 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 
             {activeTab === 'appearance' && (
               <>
+                <div className="asis-v2-setting-row asis-v2-setting-row-stack">
+                  <div className="asis-v2-setting-title">Tamaño del texto</div>
+                  <div className="asis-v2-segmented" role="group" aria-label="Tamaño del texto">
+                    {DOCUMENT_TEXT_SIZE_OPTIONS.map(size => <button key={size} type="button" className={`asis-v2-segmented-btn${size === documentTextSize ? ' is-active' : ''}`} aria-pressed={size === documentTextSize} onClick={() => configStore.set('documentTextSize', size)}>{size} px</button>)}
+                  </div>
+                </div>
                 <div className="asis-v2-setting-row asis-v2-setting-row-stack">
                   <label className="asis-v2-setting-title" htmlFor="asis-document-font">Fuente del documento</label>
                   <select id="asis-document-font" value={customFont || !DOCUMENT_FONT_OPTIONS.some(option => option.value === documentFontFamily) ? 'custom' : documentFontFamily} onChange={event => { const value = event.target.value; setCustomFont(value === 'custom'); if (value !== 'custom') configStore.set('documentFontFamily', value); }}>

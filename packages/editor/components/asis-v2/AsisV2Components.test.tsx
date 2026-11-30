@@ -984,6 +984,20 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(closed).toBe(1);
   });
 
+  test('Theme text size changes the document setting', async () => {
+    const original = configStore.get('documentTextSize');
+    try {
+      const container = await mount(<ThemeProvider><AsisSettingsModal open initialTab="appearance" onClose={() => {}} settings={DEFAULT_ASIS_V2_SETTINGS} onUpdateSettings={() => {}} /></ThemeProvider>);
+      const group = container.querySelector('[aria-label="Tamaño del texto"]')!;
+      const button = Array.from(group.querySelectorAll('button')).find(item => item.textContent === '21 px')!;
+      await act(async () => button.click());
+      expect(configStore.get('documentTextSize')).toBe(21);
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      await act(async () => { configStore.set('documentTextSize', original); });
+    }
+  });
+
   test('Theme document font saves presets and normalized installed family', async () => {
     const original = configStore.get('documentFontFamily');
     try {
