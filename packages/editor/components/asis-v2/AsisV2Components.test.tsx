@@ -190,8 +190,9 @@ afterEach(async () => {
 });
 
 describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
-  test('collapsed active plans support keyboard navigation and controlled dismissal', async () => {
+  test('collapsed active plans support keyboard navigation, controlled dismissal and row deletion', async () => {
     const selected: string[] = [];
+    const deleted: string[] = [];
     const container = await mount(
       <AsisFloatingSidebar
         activeView="plan"
@@ -199,6 +200,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
         plans={SAMPLE_PLANS}
         activePlanId="plan-1"
         onSelectPlan={(id) => selected.push(id)}
+        onDeletePlan={(id) => deleted.push(id)}
         onOpenSettings={() => {}}
         initialCollapsed
       />,
@@ -255,6 +257,13 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(document.activeElement).toBe(trigger);
 
     await act(async () => trigger.click());
+    const trash = card.querySelector<HTMLButtonElement>('[data-asis-delete-plan="plan-1"]')!;
+    expect(trash.querySelector('use')?.getAttribute('href')).toBe('#iconoir-trash');
+    expect(trash.closest('[role="option"]')).toBeNull();
+    await act(async () => trash.click());
+    expect(deleted).toEqual(['plan-1']);
+    expect(selected).toEqual(['plan-2']);
+    expect(card.dataset.state).toBe('open');
     await press(first, 'Escape');
     expect(document.activeElement).toBe(trigger);
     expect(card.dataset.state).toBe('closed');
@@ -273,6 +282,12 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     await act(async () => toggle.click());
     expect(card.dataset.state).toBe('closed');
     expect(container.querySelector('[data-asis-active-plans-trigger]')).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('aside [data-asis-delete-plan="plan-1"]')!.click();
+      container.querySelector<HTMLButtonElement>('[data-asis-settled-toggle]')!.click();
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('aside [data-asis-delete-plan="plan-settled"]')!.click());
+    expect(deleted).toEqual(['plan-1', 'plan-1', 'plan-settled']);
     expect(selected).toEqual(['plan-2']);
   });
 

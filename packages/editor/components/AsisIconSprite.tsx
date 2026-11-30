@@ -17,6 +17,7 @@ export type AsisIconId =
   | 'iconoir-xmark'
   | 'iconoir-check'
   | 'iconoir-menu'
+  | 'iconoir-trash'
   | 'iconoir-send'
   | 'iconoir-crosshair'
   | 'iconoir-pin'
@@ -95,6 +96,10 @@ export const AsisIconSprite: React.FC = () => (
       <path d="M3 5H21" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M3 12H21" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M3 19H21" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+    </symbol>
+    <symbol id="iconoir-trash" viewBox="0 0 24 24" fill="none" strokeWidth="1.5">
+      <path d="M20 9L18.005 20.3463C17.8369 21.3026 17.0062 22 16.0353 22H7.96474C6.99379 22 6.1631 21.3026 5.99496 20.3463L4 9" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M21 6L15.375 6M3 6L8.625 6M8.625 6V4C8.625 2.89543 9.52043 2 10.625 2H13.375C14.4796 2 15.375 2.89543 15.375 4V6M8.625 6L15.375 6" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
     </symbol>
     <symbol id="iconoir-send" viewBox="0 0 24 24" fill="none" strokeWidth="1.5">
       <path d="M22.1525 3.55321L11.1772 21.0044L9.50686 12.4078L2.00002 7.89795L22.1525 3.55321Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />

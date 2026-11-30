@@ -8521,6 +8521,15 @@ const App: React.FC = () => {
     [planner],
   );
 
+  const handleDeleteSidebarPlan = useCallback(
+    (planId: string) => {
+      void planner.deletePlan(planId).then((deleted) => {
+        showAsisToast(deleted ? 'ok' : 'err', deleted ? 'Plan eliminado' : 'No se pudo eliminar el plan');
+      });
+    },
+    [planner.deletePlan, showAsisToast],
+  );
+
   const handleRenameActivePlan = useCallback(
     (nextTitle: string) => {
       const targetId = planner.selectedPlanDetail?.plan.id ?? planner.selectedPlanId;
@@ -9221,6 +9230,7 @@ const App: React.FC = () => {
               portLabel={plannerPortLabel}
               collapsed={isSidebarCollapsed}
               onCollapsedChange={setIsSidebarCollapsed}
+              onDeletePlan={planner.isUnifiedMode ? handleDeleteSidebarPlan : undefined}
               onTogglePin={planner.isUnifiedMode ? handleTogglePlanPin : undefined}
               onToggleSettle={planner.isUnifiedMode ? handleTogglePlanSettle : undefined}
               onOpenLegacyOptions={!planner.isUnifiedMode ? handleOpenSettings : undefined}

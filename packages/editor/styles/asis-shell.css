@@ -3554,6 +3554,7 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   border-radius: 5px;
   width: 22px;
   height: 22px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3564,6 +3565,12 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
 .asis-v2-row-icon-btn.is-pinned {
   color: var(--asis-v2-fg);
   background: var(--asis-v2-secondary);
+}
+
+.asis-v2-row-icon-btn.asis-v2-delete-plan:hover,
+.asis-v2-row-icon-btn.asis-v2-delete-plan:focus-visible {
+  color: var(--asis-v2-danger-ink);
+  background: var(--asis-v2-danger-surface);
 }
 
 .asis-v2-settled-section {

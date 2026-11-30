@@ -11,6 +11,34 @@ export interface AsisActivePlansCardProps {
   waitingCount: number;
   preferLast?: boolean;
   onSelectPlan: (planId: string) => void;
+  onDeletePlan?: (planId: string) => void;
+}
+
+export function AsisDeletePlanButton({
+  plan,
+  onDeletePlan,
+  tabIndex,
+}: {
+  plan: AsisV2PlanSummary;
+  onDeletePlan: (planId: string) => void;
+  tabIndex?: number;
+}) {
+  return (
+    <button
+      type="button"
+      className="asis-v2-row-icon-btn asis-v2-delete-plan"
+      data-asis-delete-plan={plan.id}
+      aria-label={`Eliminar ${plan.title}`}
+      title="Eliminar plan"
+      tabIndex={tabIndex}
+      onClick={(event) => {
+        event.stopPropagation();
+        onDeletePlan(plan.id);
+      }}
+    >
+      <AsisV2Icon id="iconoir-trash" size={12} />
+    </button>
+  );
 }
 
 export function AsisActivePlansCard({
@@ -23,6 +51,7 @@ export function AsisActivePlansCard({
   waitingCount,
   preferLast = false,
   onSelectPlan,
+  onDeletePlan,
 }: AsisActivePlansCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -88,6 +117,11 @@ export function AsisActivePlansCard({
   function selectPlan(planId: string) {
     closeAndRestoreFocus();
     onSelectPlan(planId);
+  }
+
+  function deletePlan(planId: string) {
+    focusOption(planId);
+    onDeletePlan?.(planId);
   }
 
   function handleKeyDown(event: React.KeyboardEvent) {
@@ -162,6 +196,7 @@ export function AsisActivePlansCard({
                 type="button"
                 role="option"
                 aria-selected={selected}
+                aria-keyshortcuts={onDeletePlan ? 'Delete' : undefined}
                 tabIndex={-1}
                 onFocus={() => setFocusedId(plan.id)}
                 onClick={() => selectPlan(plan.id)}
@@ -169,6 +204,9 @@ export function AsisActivePlansCard({
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
                     selectPlan(plan.id);
+                  } else if (event.key === 'Delete' && onDeletePlan) {
+                    event.preventDefault();
+                    if (!event.repeat) deletePlan(plan.id);
                   }
                 }}
               >
@@ -184,6 +222,7 @@ export function AsisActivePlansCard({
                 </span>
                 {selected && <AsisV2Icon id="iconoir-check" size={14} />}
               </button>
+              {onDeletePlan && <AsisDeletePlanButton plan={plan} onDeletePlan={deletePlan} tabIndex={-1} />}
             </div>
           );
         })}

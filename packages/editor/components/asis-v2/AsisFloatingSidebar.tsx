@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AsisActivePlansCard } from './AsisActivePlansCard';
+import { AsisActivePlansCard, AsisDeletePlanButton } from './AsisActivePlansCard';
 import {
   AsisV2Icon,
   isPlanInConflict,
@@ -26,6 +26,7 @@ export interface AsisFloatingSidebarProps {
   initialCollapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
   activePlansIcon?: AsisV2IconId;
+  onDeletePlan?: (planId: string) => void;
   onTogglePin?: (planId: string, nextPinned: boolean) => void;
   onToggleSettle?: (planId: string, nextSettled: boolean) => void;
   onOpenLegacyOptions?: () => void;
@@ -83,6 +84,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   initialCollapsed = false,
   onCollapsedChange,
   activePlansIcon = 'iconoir-menu',
+  onDeletePlan,
   onTogglePin,
   onToggleSettle,
   onOpenLegacyOptions,
@@ -214,7 +216,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
           </span>
         </button>
 
-        {(onTogglePin || onToggleSettle) && (
+        {(onTogglePin || onToggleSettle || onDeletePlan) && (
           <div className="asis-v2-plan-row-actions">
             {onTogglePin && !isSettledRow && (
               <button
@@ -245,6 +247,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
                 <AsisV2Icon id="iconoir-archive" size={12} />
               </button>
             )}
+            {onDeletePlan && <AsisDeletePlanButton plan={plan} onDeletePlan={onDeletePlan} />}
           </div>
         )}
       </div>
@@ -555,6 +558,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
         waitingCount={waitingCount}
         preferLast={preferLastPlan}
         onSelectPlan={onSelectPlan}
+        onDeletePlan={onDeletePlan}
       />
     </>
   );

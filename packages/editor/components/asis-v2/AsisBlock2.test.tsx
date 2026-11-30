@@ -2075,7 +2075,7 @@ describe('Asis Block 2 Real Repository Audit (AsisIconSprite.tsx + asis-v2/**/*.
     const audit = parseAsisIconSprite(spriteSource);
 
     expect(audit.symbolIds.size).toBeGreaterThanOrEqual(15);
-    for (const icon of ['iconoir-bell', 'iconoir-menu']) {
+    for (const icon of ['iconoir-bell', 'iconoir-menu', 'iconoir-trash']) {
       expect(audit.symbolIds.has(icon)).toBe(true);
       expect(audit.typeIds.has(icon)).toBe(true);
     }
@@ -2485,6 +2485,13 @@ export function createPlannerApiMock(): PlannerApiMockController {
         const currentRound = planRounds[planRounds.length - 1]!;
         const summaries = planRounds.map(({ content: _omit, ...meta }) => meta);
         return Response.json({ plan, currentRound, rounds: summaries });
+      }
+      if (method === 'DELETE') {
+        plans.delete(planId);
+        rounds.delete(planId);
+        if (plan.activeGateId) gates.delete(plan.activeGateId);
+        emitSse('plan.deleted', { type: 'plan.deleted', planId, plan, timestamp: now });
+        return Response.json({ ok: true, planId, plan });
       }
       if (method === 'PATCH') {
         const patch = (parsedBody ?? {}) as Partial<Pick<PlanRecord, 'title' | 'pinned' | 'status'>>;
@@ -3952,8 +3959,8 @@ describe('Unified planner App regressions', () => {
     restorePlannerGlobals();
   });
 
-  test.skipIf(!hasDom)('the unified collapsed rail opens the active plans card and switches plans', async () => {
-    await mountApp();
+  test.skipIf(!hasDom)('the unified collapsed rail switches and deletes plans', async () => {
+    const { api } = await mountApp();
     const rail = host.querySelector('[data-asis-v2-sidebar="true"]')!;
     if (rail.getAttribute('data-collapsed') !== 'true') await click('[data-asis-sidebar-toggle="true"]');
     const trigger = '[data-asis-active-plans-trigger="true"]';
@@ -3968,6 +3975,16 @@ describe('Unified planner App regressions', () => {
     await act(async () => target.click());
     await waitForCondition(() => host.querySelector('h1')?.textContent?.includes('feedcolors') === true, 'switched plan');
     expect(card.getAttribute('data-state')).toBe('closed');
+
+    await click(trigger);
+    await click(`${cardSelector} [data-asis-delete-plan="${planB}"]`);
+    await waitForCondition(() => host.querySelector('h1')?.textContent?.includes('Bloque 1') === true, 'fallback plan');
+    expect(card.querySelector(`[data-asis-delete-plan="${planB}"]`)).toBeNull();
+    expect(api.getPlanState(planB)).toBeUndefined();
+    expect(api.calls.filter(({ method }) => method === 'DELETE')).toMatchObject([
+      { path: `/api/planner/plans/${planB}` },
+    ]);
+    expect(host.textContent).toContain('Plan eliminado');
   });
 
   test.skipIf(!hasDom)('distinct T3 threads from the same provider keep globally unique session labels across multiple colliding suffix groups', async () => {
