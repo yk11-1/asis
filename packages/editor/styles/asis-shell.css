@@ -4749,3 +4749,15 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
     display: none !important;
   }
 }
+
+/* Planner document headings scale with the shared document size (base 15px). */
+[data-asis-unified-mode="true"] [data-doc-text-root] h1[data-block-type="heading"] {
+  font-size: calc(28.2352941176px * var(--doc-text-scale, 1));
+  font-weight: 700;
+}
+[data-asis-unified-mode="true"] [data-doc-text-root] h2[data-block-type="heading"] {
+  font-size: calc(17.6470588235px * var(--doc-text-scale, 1));
+  font-weight: 700;
+  border-bottom: 1px solid var(--border, var(--asis-v2-border));
+  padding-bottom: 0.35em;
+}
