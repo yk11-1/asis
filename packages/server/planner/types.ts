@@ -94,6 +94,7 @@ export interface GateRecord {
 export type PlannerEvent =
   | { type: "plan.upserted"; plan: PlanRecord; isNewVersion: boolean; timestamp: string }
   | { type: "plan.updated"; plan: PlanRecord; timestamp: string }
+  | { type: "plan.deleted"; planId: string; plan: PlanRecord; timestamp: string }
   | { type: "gate.opened"; gate: GateRecord; plan: PlanRecord; timestamp: string }
   | { type: "gate.resolved"; gate: GateRecord; plan: PlanRecord; timestamp: string }
   | { type: "gate.orphaned"; gate: GateRecord; plan: PlanRecord; timestamp: string }
@@ -113,6 +114,7 @@ export interface UpsertPlanRoundInput {
 }
 
 export interface PlannerStoreLike {
+  deletePlan(planId: string): Promise<PlanRecord | null>;
   upsertPlanRound(
     input: UpsertPlanRoundInput,
   ): Promise<{ plan: PlanRecord; round: PlanRoundRecord; isNewVersion: boolean }>;

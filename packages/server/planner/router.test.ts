@@ -177,6 +177,66 @@ test("all planner reads and writes round-trip a real Markdown document with matc
   expect(ended.done).toBe(true);
 });
 
+test("DELETE removes the stored plan and publishes an event while releasing its active waiter", async () => {
+  const root = makeRoot();
+  const gateHub = createGateHub();
+  const sseHub = createPlannerSseHub();
+  const router = createPlannerRouter({
+    store: createPlannerStore({ dataDir: root }), gateHub, sse: sseHub,
+    getPort: () => 3456, getToken: () => "token",
+  });
+  const request = async (path: string, init?: RequestInit) =>
+    router.handle(new Request(`http://localhost:3456/api/planner${path}`, init));
+  const token = { Authorization: "Bearer token" };
+  const sse = await connectSse(request);
+  try {
+    await sse.next("ready");
+    const source = join(root, "plan.md");
+    writeFileSync(source, "# Plan to delete");
+    const opened = await request("/gates", {
+      method: "POST", headers: { ...token, "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: root, filePath: source, markdown: "# Plan to delete" }),
+    });
+    expect(opened.status).toBe(201);
+    const gate = await opened.json() as OpenedPlannerGate;
+    await sse.next("plan.upserted");
+    await sse.next("gate.opened");
+    const waiting = request(`/gates/${gate.gateId}/wait`, { headers: token, signal: AbortSignal.timeout(1000) });
+    const duplicate = await request(`/gates/${gate.gateId}/wait`, { headers: token });
+    expect(await duplicate.json()).toMatchObject({ error: "gate_waiter_active" });
+
+    const directory = join(root, "planner", "plans", gate.planId);
+    expect(existsSync(join(directory, "rounds", "v1.json"))).toBe(true);
+    const path = `/plans/${gate.planId}`;
+    const deleted = await request(path, { method: "DELETE" });
+    expect(deleted.status).toBe(200);
+    const body = await deleted.json();
+    expect(body).toMatchObject({ ok: true, planId: gate.planId, plan: { id: gate.planId } });
+    expect(await sse.next("plan.deleted")).toMatchObject({
+      type: "plan.deleted", planId: gate.planId, plan: body.plan, timestamp: expect.any(String),
+    });
+    const released = await waiting;
+    expect(released.status).toBe(409);
+    expect(await released.json()).toEqual({ error: "gate_closed", status: "cancelled" });
+    expect(gateHub.openCount()).toBe(0);
+    expect(existsSync(directory)).toBe(false);
+    expect(await Bun.file(source).text()).toBe("# Plan to delete");
+    expect((await request(path)).status).toBe(404);
+    expect(await (await request("/plans")).json()).toEqual({ plans: [] });
+    expect(await (await request("/projects")).json()).toEqual({ projects: [] });
+    for (const missing of [path, "/plans/pln_000000000000000000000000"]) {
+      const response = await request(missing, { method: "DELETE" });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "plan_not_found" });
+    }
+  } finally {
+    await sse.reader.cancel();
+    gateHub.stop();
+    router.stop();
+    sseHub.closeAll();
+  }
+});
+
 test("the real store refuses document traversal and secret paths", async () => {
   const { root, request, open, post, token } = await fixture();
   const gate = await open("safe-plan");
@@ -330,11 +390,11 @@ test("malformed proxied requests fail closed at the Inbox boundary", async () =>
 test("known planner routes advertise their allowed methods", async () => {
   const { request } = await fixture();
   for (const [path, allow] of [
-    ["/health", "GET"], ["/projects", "GET"], ["/plans", "GET"], ["/plans/id", "GET, PATCH"],
+    ["/health", "GET"], ["/projects", "GET"], ["/plans", "GET"], ["/plans/id", "GET, PATCH, DELETE"],
     ["/plans/id/rounds/1", "GET"], ["/plans/id/doc", "GET"], ["/gates", "POST"],
     ["/gates/id/wait", "GET"], ["/gates/id/decision", "POST"], ["/events", "GET"],
   ]) {
-    const response = await request(path, { method: "DELETE" });
+    const response = await request(path, { method: "PUT" });
     expect(response.status).toBe(405);
     expect(response.headers.get("Allow")).toBe(allow);
     expect(await response.json()).toEqual({ error: "method_not_allowed" });

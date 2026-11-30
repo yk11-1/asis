@@ -188,7 +188,7 @@ export function createPlannerRouter({
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
       let allowed: string[];
       if (opening || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
-      else if (item && resource === "plans") allowed = ["GET", "PATCH"];
+      else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
       else if (waiting || (single && ["health", "projects", "plans", "events"].includes(resource)) ||
           (subroute && resource === "plans" && action === "doc") ||
           (segments.length === 4 && resource === "plans" && id && action === "rounds")) allowed = ["GET"];
@@ -249,6 +249,16 @@ export function createPlannerRouter({
             return Response.json({ exists: false, content: null });
           }
           return fail(doc.error, doc.status);
+        }
+        if (method === "DELETE" && item) {
+          return write(async () => {
+            const plan = await store.deletePlan(id).catch((error: unknown) => storeWriteError(error));
+            if (plan instanceof Response) return plan;
+            if (!plan) return fail("plan_not_found", 404);
+            gateHub.cancelGatesForPlan(id);
+            sse.publish({ type: "plan.deleted", planId: id, plan, timestamp: timestamp() });
+            return Response.json({ ok: true, planId: id, plan });
+          });
         }
         if (method === "PATCH" && item) {
           const body = await readBody(req);

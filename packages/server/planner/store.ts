@@ -389,6 +389,16 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
       return plan && version <= plan.version ? readRound(planId, version) : null;
     },
 
+    deletePlan(planId) {
+      if (!isValidCanonicalPlanId(planId)) return Promise.resolve(null);
+      return withMutationLock(() => {
+        const plan = readPlan(planId);
+        if (!plan) return null;
+        rmSync(join(plansDir, planId), { recursive: true, force: true });
+        return plan;
+      });
+    },
+
     updatePlan(planId, patch) {
       if (!isValidCanonicalPlanId(planId)) return Promise.resolve(null);
       return withMutationLock(() => {

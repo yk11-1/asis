@@ -120,6 +120,17 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       return gates.get(gateId)?.record.status === "waiting";
     },
 
+    cancelGatesForPlan(planId: string): GateRecord[] {
+      const cancelled: GateRecord[] = [];
+      for (const entry of gates.values()) {
+        if (entry.record.planId !== planId || entry.record.status !== "waiting") continue;
+        close(entry, "cancelled");
+        entry.waiter?.(closed(entry));
+        cancelled.push(snapshot(entry.record));
+      }
+      return cancelled;
+    },
+
     async resolveGate(
       gateId: string,
       payload: GateDecisionPayload,
