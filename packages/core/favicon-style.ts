@@ -7,8 +7,8 @@
 /**
  * The favicon a person picks. The ids are what cookies (`plannotator-favicon`)
  * and config.json (`favicon`) store:
- * - 'glass': the default monochrome asis mark (stored under the legacy 'glass'
- *   id for compatibility with existing config/manifest consumers).
+ * - 'squid': the default Asis brand mark.
+ * - 'glass': the previous monochrome Asis mark.
  * - 'yellow': the Yellow icon, the glass icon with a yellow glass.
  * - 'totman': the Face icon. The id is older than the name: it is what people
  *   picked when this icon was the default, so it keeps meaning this icon.
@@ -16,17 +16,18 @@
  * 'classic' reads as nothing stored, so it shows the default, and nothing
  * rewrites the file or the cookie that holds it.
  */
-export type FaviconStyle = 'glass' | 'yellow' | 'totman';
+export type FaviconStyle = 'squid' | 'glass' | 'yellow' | 'totman';
 
-export const DEFAULT_FAVICON_STYLE: FaviconStyle = 'glass';
+export const DEFAULT_FAVICON_STYLE: FaviconStyle = 'squid';
 
 /** The choices, in the order they are shown, with the names people see. */
 export const FAVICON_STYLE_CHOICES: readonly { id: FaviconStyle; label: string }[] = [
-  { id: 'glass', label: 'asis' },
+  { id: 'squid', label: 'Asis' },
+  { id: 'glass', label: 'Glass' },
   { id: 'yellow', label: 'Yellow' },
   { id: 'totman', label: 'Face' },
 ];
 
 export function isFaviconStyle(value: unknown): value is FaviconStyle {
-  return value === 'glass' || value === 'yellow' || value === 'totman';
+  return value === 'squid' || value === 'glass' || value === 'yellow' || value === 'totman';
 }

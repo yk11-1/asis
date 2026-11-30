@@ -17,6 +17,8 @@
 import { DEFAULT_FAVICON_STYLE, isFaviconStyle, type FaviconStyle } from "@plannotator/shared/favicon";
 
 // @ts-ignore - Bun import attribute for an embedded file
+import squid180 from "../inbox/assets/app-icon/apple-touch-icon.png" with { type: "file" };
+// @ts-ignore - Bun import attribute for an embedded file
 import glass180 from "../inbox/assets/app-icon/glass-180.png" with { type: "file" };
 // @ts-ignore - Bun import attribute for an embedded file
 import glass512 from "../inbox/assets/app-icon/glass-512.png" with { type: "file" };
@@ -33,6 +35,7 @@ export const INBOX_TOUCH_ICON_ROUTE = "/apple-touch-icon.png";
 
 /** Every app icon, by the name its URL carries (the style is in the name, so a new style is a new URL to the browser). */
 export const INBOX_APP_ICON_PATHS: Readonly<Record<string, string>> = Object.freeze({
+  "apple-touch-icon.png": squid180,
   "glass-180.png": glass180,
   "glass-192.png": glass192,
   "glass-512.png": glass512,
@@ -41,7 +44,7 @@ export const INBOX_APP_ICON_PATHS: Readonly<Record<string, string>> = Object.fre
 } as unknown as Record<string, string>);
 
 /** A style's icons, smallest first, with the size each file really is. */
-const STYLE_ICONS: Readonly<Record<FaviconStyle, readonly { name: string; size: number }[]>> = {
+const STYLE_ICONS: Readonly<Record<Exclude<FaviconStyle, "squid">, readonly { name: string; size: number }[]>> = {
   glass: [
     { name: "glass-192.png", size: 192 },
     { name: "glass-512.png", size: 512 },
@@ -52,6 +55,7 @@ const STYLE_ICONS: Readonly<Record<FaviconStyle, readonly { name: string; size: 
 
 /** What `<link rel="apple-touch-icon">` gets: Glass has the studio's 180; the other styles their one large build. */
 const TOUCH_ICON: Readonly<Record<FaviconStyle, string>> = {
+  squid: "apple-touch-icon.png",
   glass: "glass-180.png",
   yellow: "yellow-192.png",
   totman: "face-256.png",
@@ -65,6 +69,8 @@ const styleOf = (style: unknown): FaviconStyle => (isFaviconStyle(style) ? style
  * tint the app's title bar wrong for most of them.
  */
 export function inboxManifest(style: unknown): Record<string, unknown> {
+  const selected = styleOf(style);
+  const iconStyle = selected === "squid" ? "glass" : selected;
   return {
     name: "Asis",
     short_name: "Asis",
@@ -72,7 +78,7 @@ export function inboxManifest(style: unknown): Record<string, unknown> {
     start_url: "/",
     scope: "/",
     display: "standalone",
-    icons: STYLE_ICONS[styleOf(style)].map(({ name, size }) => ({
+    icons: STYLE_ICONS[iconStyle].map(({ name, size }) => ({
       src: `${INBOX_APP_ICON_ROUTE}${name}`,
       sizes: `${size}x${size}`,
       type: "image/png",

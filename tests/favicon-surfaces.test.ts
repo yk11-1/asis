@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
-import { FACE_FAVICON_PNG_BYTES, FAVICON_ICO_BYTES, FAVICON_PNG_BYTES, YELLOW_FAVICON_ICO_BYTES, YELLOW_FAVICON_PNG_BYTES } from "../packages/core/favicon";
+import { faviconBody, faviconDataUrl, faviconIcoBody, faviconLinkType, FACE_FAVICON_PNG_BYTES, FAVICON_ICO_BYTES, FAVICON_PNG_BYTES, YELLOW_FAVICON_ICO_BYTES, YELLOW_FAVICON_PNG_BYTES } from "../packages/core/favicon";
 
 // The server-served entry points link /favicon.ico with its sizes and no type:
 // handleFavicon() answers Glass's multi-size .ico (the tab takes its
@@ -119,13 +119,34 @@ describe("favicon surfaces", () => {
     expect(inbox).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
   });
 
-  test("the apps' tab icon is the monochrome asis .ico: 16, 32 and 48 frames", () => {
+  test("the adaptive Asis SVG and raster fallbacks use the checked-in artwork", async () => {
+    const svg = (await readRepoFile("packages/core/icon.svg")).toString();
+    expect(faviconLinkType("squid")).toEqual({ type: "image/svg+xml", sizes: "any" });
+    expect(decodeURIComponent(faviconDataUrl("squid").slice("data:image/svg+xml,".length))).toBe(svg);
+    expect(svg).toContain("(prefers-color-scheme: dark)");
+
+    const ico = await readRepoFile("packages/core/favicon.ico");
+    expect(Buffer.from(faviconIcoBody(undefined).body)).toEqual(ico);
+    expect(ico.readUInt16LE(4)).toBe(3);
+    for (const [index, size] of [16, 32, 48].entries()) {
+      const entry = 6 + index * 16;
+      const offset = ico.readUInt32LE(entry + 12);
+      const png = ico.subarray(offset, offset + ico.readUInt32LE(entry + 8));
+      const stats = inspectPng(png);
+      expect(stats).toMatchObject({ width: size, height: size });
+      expect(stats.transparentPixels).toBeGreaterThan(size * size / 3);
+      expect(stats.opaquePixels).toBeGreaterThan(0);
+      if (size === 32) expect(Buffer.from(faviconBody(undefined).body)).toEqual(png);
+    }
+  });
+
+  test("the saved Glass tab icon is the monochrome asis .ico: 16, 32 and 48 frames", () => {
     expect(createHash("sha256").update(FAVICON_ICO_BYTES).digest("hex")).toBe(
       "c4be7887c82deeb31e0eacb52b98589ccfc9031cae38580ec465caa144897809",
     );
   });
 
-  test("/favicon.png is the monochrome asis 32 build", () => {
+  test("the saved Glass PNG is the monochrome asis 32 build", () => {
     expect(createHash("sha256").update(FAVICON_PNG_BYTES).digest("hex")).toBe(
       "65737eedc067032a18a2d7b83d5e1ea39e4d7dab5386be0f931ff3ab30a33494",
     );

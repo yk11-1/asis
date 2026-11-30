@@ -5,11 +5,12 @@
 // the ones it never reads.
 
 import type { FaviconStyle } from './favicon-style';
+import { SQUID_SVG } from './squid-mark';
 
 export { DEFAULT_FAVICON_STYLE, FAVICON_STYLE_CHOICES, isFaviconStyle, type FaviconStyle } from './favicon-style';
 
 /**
- * The default monochrome asis favicon as the tab shows it: 16x16, 32x32, and
+ * The previous monochrome Asis favicon as the tab shows it: 16x16, 32x32, and
  * 48x48 hand-rendered RGBA frames embedded byte for byte. The browser picks
  * the 16 frame on 1x displays and 32 on retina displays.
  * Source SHA-256: c4be7887c82deeb31e0eacb52b98589ccfc9031cae38580ec465caa144897809
@@ -624,7 +625,87 @@ export const CLASSIC_FAVICON_DATA_URL = `data:image/svg+xml;base64,${/* @__PURE_
  * What a `<link rel="icon">` points at for a style: Glass and Yellow are their
  * .ico (the tab picks the 16 or 32 frame), Face is its PNG.
  */
+const SQUID_ICO_BASE64 = /* @__PURE__ */ [
+  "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",
+  "pEEAAAAASUVORK5CYII=",
+].join("");
+
+const SQUID_PNG_BASE64 = /* @__PURE__ */ [
+  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABmJLR0QA/wD/AP+gvaeTAAAEgElEQVRYhbWXW4xTZRDHf/O1BUp3",
+  "F7mcM6ftAiYsGhITERJRYI0EjBrRJ+MbauL1QR+IPpD4oMRLNL4YlQefDDGEGI2XQNiFiKBoMBijQROjEgi4m7ZbdmO623Uv7Rkf",
+  "2tWytN0WYZImc+b8Z+Z/vm/m+6bwP8TzvNWe5/X8nxjuSh1TqdQ659xJ59ypIAhuvdI4ciVOqroB6Aeuq5r+Au7N5XLftRur7RXw",
+  "fX8jcKQmOVX9cPXdtSPgeV6viPQDnXVed4hIv+d5vdeEQBAEdzrn+oAO4EwdyFmgwzl3KJlM3nFVCXie12tmB4AE0Ack68C6ReQI",
+  "0BGGYZ+qbr0qBBYvXrzIOddP5cvLZvZLVZ8tC8zsJyAEFgKfp9PppXPFj8wFmJiYmOzo6OgCNgNfiMiNQHcDeJnK9qwSkTcymcyh",
+  "ueK33Iaq+jowCLxF45Uz4DkRWZTNZl9qJW7LRZjL5XaJSGYOHxGRgVaTt0UAwMw2twBr61Rs9yC6fS6Amc2JqZVoPeOSJUu6YrHY",
+  "syLyYzabrS2klS3EXFX74HnePc65W6anp/eMjIwUZoObFWFEVX+ORqO9g4ODwwDV3t5mZoGIbKkhdNbMTjjnLgIHs9nscYB0Or20",
+  "VCodz+Vya6l0yGVSdwWqUgYKpVKpBxgGEJH1ZrZLRAAmarBpEXnEzKDSKccBpqam1jjnRhslhyY1oKo+cDNwbsYWhmHtFiyo0efP",
+  "KCJyQw3+HLDO87ygbQJm9hRwNpfLDdUE72+Er5GjM8rw8PAg8Ktz7rG2CYjI48DhWlsYhseoHDZNeFvfLNtXwKNtEejp6ZkPrACG",
+  "LgE7t53mhSvA9ksMIoVKyJ75jRzqiu/7f4rIdCQSeRC4WCqVHhKR3VT2vtHKlYFJM3uxXC7vj8ViKTP7CJBcLle3hZsR2CEie2dh",
+  "TlNpvQiVGzGs/qJAoapngDU1PqGZPTw0NLSvXp6Gt2GxWDzd1dV1zMwQkXPAPiAOrBWRg9UkPwAXgOVmdkBE1gHfAh9Qad2TYRju",
+  "zOfzBxvlaXodj42NnY/H418CCefc08AmMzsB/A5sAN4FfgO2ichRM5sSkbuBtJntN7M38/l8venpX2m4BalUamEYhi+b2ZNUlnsQ",
+  "eD8SiXxaLpe/AYqTk5OrRcTmzZt3BlgE9AIPAE8AHpVp+b1YLLZ7YGDg72ZELhNV/UxVx1X1neqM54Coqn6vqtO1I5fv+3dVbaeA",
+  "GJVjfKuqvq2qRVX9sK3kyWRypaqGyWRyfa3d9/3nVdWCIHimDuGdqmqq+sIs+22qWgqCwGuXwPAss6jqhWZfEwTBx6qaqeM30ohA",
+  "3X7OZDLngU9U9dVUKrUCwPd9H1hOpcIbyR4gmBlGgyC4XlVfA/Zls9l8E7/6kk6nu6l2Snd3d1xVR4Mg2NII7/v+JlUd479bNur7",
+  "vjbL0bQNR0dHC1TP/kKhUEokElFgRyKR+CMej5fHx8fHAJYtW5bs7Oy8SUReAfYWi8WvqyHCYrFYbOFbWxff9zcGQXAfl84SMVW9",
+  "v92/ZQD/AM0BbuQ6VK/3AAAAAElFTkSuQmCC",
+].join("");
+
+const SQUID_ICO_BYTES = /* @__PURE__ */ Uint8Array.from(atob(SQUID_ICO_BASE64), (c) => c.charCodeAt(0));
+const SQUID_PNG_BYTES = /* @__PURE__ */ Uint8Array.from(atob(SQUID_PNG_BASE64), (c) => c.charCodeAt(0));
+const SQUID_SVG_DATA_URL = `data:image/svg+xml,${/* @__PURE__ */ encodeURIComponent(SQUID_SVG)}`;
+
 export function faviconDataUrl(style: FaviconStyle): string {
+  if (style === 'squid') return SQUID_SVG_DATA_URL;
   if (style === 'yellow') return YELLOW_FAVICON_ICO_DATA_URL;
   if (style === 'totman') return FACE_FAVICON_PNG_DATA_URL;
   return FAVICON_ICO_DATA_URL;
@@ -632,14 +713,15 @@ export function faviconDataUrl(style: FaviconStyle): string {
 
 /** A style's icon as one PNG (what `/favicon.png` serves); the Inbox draws its tab-count badge over it. */
 export function faviconPngDataUrl(style: FaviconStyle): string {
+  if (style === 'squid') return `data:image/png;base64,${SQUID_PNG_BASE64}`;
   if (style === 'yellow') return YELLOW_FAVICON_PNG_DATA_URL;
   if (style === 'totman') return FACE_FAVICON_PNG_DATA_URL;
   return FAVICON_PNG_DATA_URL;
 }
 
 /** What a `<link rel="icon">` declares for a style: its type, and the sizes it holds. */
-export function faviconLinkType(style: FaviconStyle): { type: 'image/png' | 'image/x-icon'; sizes: string } {
-  if (style === 'yellow') return { type: 'image/x-icon', sizes: FAVICON_ICO_SIZES };
+export function faviconLinkType(style: FaviconStyle): { type: 'image/png' | 'image/x-icon' | 'image/svg+xml'; sizes: string } {
+  if (style === 'squid') return { type: 'image/svg+xml', sizes: 'any' };
   if (style === 'totman') return { type: 'image/png', sizes: '64x64' };
   return { type: 'image/x-icon', sizes: FAVICON_ICO_SIZES };
 }
@@ -651,7 +733,7 @@ export const FAVICON_ICO_SIZES = '16x16 32x32 48x48';
 export function faviconBody(style: unknown): { body: Uint8Array<ArrayBuffer>; contentType: 'image/png' } {
   if (style === 'yellow') return { body: YELLOW_FAVICON_PNG_BYTES, contentType: 'image/png' };
   if (style === 'totman') return { body: FACE_FAVICON_PNG_BYTES, contentType: 'image/png' };
-  return { body: FAVICON_PNG_BYTES, contentType: 'image/png' };
+  return { body: style === 'glass' ? FAVICON_PNG_BYTES : SQUID_PNG_BYTES, contentType: 'image/png' };
 }
 
 /**
@@ -662,5 +744,5 @@ export function faviconBody(style: unknown): { body: Uint8Array<ArrayBuffer>; co
 export function faviconIcoBody(style: unknown): { body: Uint8Array<ArrayBuffer>; contentType: 'image/png' | 'image/x-icon' } {
   if (style === 'yellow') return { body: YELLOW_FAVICON_ICO_BYTES, contentType: 'image/x-icon' };
   if (style === 'totman') return faviconBody(style);
-  return { body: FAVICON_ICO_BYTES, contentType: 'image/x-icon' };
+  return { body: style === 'glass' ? FAVICON_ICO_BYTES : SQUID_ICO_BYTES, contentType: 'image/x-icon' };
 }

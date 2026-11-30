@@ -5,6 +5,7 @@ import { configStore } from '../config/configStore';
 import { resetStorageBackend, setStorageBackend } from '../utils/storage';
 import { ThemeProvider } from './ThemeProvider';
 import {
+  faviconDataUrl,
   FACE_FAVICON_PNG_DATA_URL,
   FAVICON_ICO_DATA_URL,
   YELLOW_FAVICON_ICO_DATA_URL,
@@ -73,16 +74,20 @@ describe('ThemeProvider favicon synchronization', () => {
     resetStorageBackend();
   });
 
-  test.skipIf(!hasDom)('nothing stored draws Glass', async () => {
+  test.skipIf(!hasDom)('nothing stored upgrades the existing ICO link to the Asis SVG', async () => {
     configStore.loadFromBackend();
+    const fallback = document.createElement('link');
+    fallback.rel = 'icon';
+    fallback.href = '/favicon.ico';
+    document.head.append(fallback);
 
     await mount();
 
-    // The .ico with its three frames, so the tab takes the hand-pixelled 16 or 32.
-    const link = getFaviconLink();
-    expect(link?.href).toBe(FAVICON_ICO_DATA_URL);
-    expect(link?.type).toBe('image/x-icon');
-    expect(link?.getAttribute('sizes')).toBe('16x16 32x32 48x48');
+    expect(getFaviconLink()).toBe(fallback);
+    expect(fallback.href).toBe(faviconDataUrl('squid'));
+    expect(fallback.type).toBe('image/svg+xml');
+    expect(fallback.getAttribute('sizes')).toBe('any');
+    expect(document.head.querySelectorAll('link[rel="icon"]')).toHaveLength(1);
   });
 
   test.skipIf(!hasDom)('updates document link[rel="icon"] href, type, and sizes when faviconStyle changes', async () => {
@@ -117,7 +122,8 @@ describe('ThemeProvider favicon synchronization', () => {
     expect(glassLink?.getAttribute('sizes')).toBe('16x16 32x32 48x48');
   });
 
-  test.skipIf(!hasDom)('classic, stored by anyone who chose P before it was removed, reads as unset: Glass', async () => {
+  test.skipIf(!hasDom)('classic, stored by anyone who chose P before it was removed, reads as unset: Asis', async () => {
+    configStore.set('faviconStyle', 'squid');
     stored.set('plannotator-favicon', 'classic');
     configStore.loadFromBackend();
 
@@ -125,8 +131,8 @@ describe('ThemeProvider favicon synchronization', () => {
 
     const link = getFaviconLink();
     expect(link).not.toBeNull();
-    expect(link?.href).toBe(FAVICON_ICO_DATA_URL);
-    expect(link?.type).toBe('image/x-icon');
+    expect(link?.href).toBe(faviconDataUrl('squid'));
+    expect(link?.type).toBe('image/svg+xml');
   });
 });
 

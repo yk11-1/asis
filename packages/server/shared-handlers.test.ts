@@ -10,7 +10,7 @@ import {
   writeServerReadyMetadata,
 } from "./shared-handlers";
 import { saveConfig } from "./config";
-import { FACE_FAVICON_PNG_BYTES, FAVICON_ICO_BYTES, FAVICON_PNG_BYTES, YELLOW_FAVICON_ICO_BYTES, YELLOW_FAVICON_PNG_BYTES } from "@plannotator/shared/favicon";
+import { FACE_FAVICON_PNG_BYTES, faviconBody, faviconIcoBody, FAVICON_ICO_BYTES, FAVICON_PNG_BYTES, YELLOW_FAVICON_ICO_BYTES, YELLOW_FAVICON_PNG_BYTES } from "@plannotator/shared/favicon";
 
 function saveNotesRequest(body: unknown): Request {
   return new Request("http://localhost/api/save-notes", {
@@ -439,11 +439,11 @@ describe("handleFavicon", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test("serves the Glass PNG when no style is persisted", async () => {
+  test("serves the Asis PNG when no style is persisted", async () => {
     const response = handleFavicon();
     expect(response.headers.get("content-type")).toBe("image/png");
     const bytes = new Uint8Array(await response.arrayBuffer());
-    expect(bytes).toEqual(FAVICON_PNG_BYTES);
+    expect(bytes).toEqual(faviconBody("squid").body);
   });
 
   test("serves each persisted style's own PNG: glass, yellow, totman (Face); classic (the removed P) the default", async () => {
@@ -451,7 +451,8 @@ describe("handleFavicon", () => {
       ["glass", FAVICON_PNG_BYTES],
       ["yellow", YELLOW_FAVICON_PNG_BYTES],
       ["totman", FACE_FAVICON_PNG_BYTES],
-      ["classic", FAVICON_PNG_BYTES],
+      ["squid", faviconBody("squid").body],
+      ["classic", faviconBody("squid").body],
     ] as const) {
       saveConfig({ favicon: style as never });
       const response = handleFavicon();
@@ -462,15 +463,16 @@ describe("handleFavicon", () => {
   });
 
   test("/favicon.ico, what every page links: Glass's and Yellow's multi-size .ico, Face its PNG", async () => {
-    const glass = handleFavicon("/favicon.ico");
-    expect(glass.headers.get("content-type")).toBe("image/x-icon");
-    expect(glass.headers.get("cache-control")).toBe("no-cache");
-    expect(new Uint8Array(await glass.arrayBuffer())).toEqual(FAVICON_ICO_BYTES);
+    const defaultIcon = handleFavicon("/favicon.ico");
+    expect(defaultIcon.headers.get("content-type")).toBe("image/x-icon");
+    expect(defaultIcon.headers.get("cache-control")).toBe("no-cache");
+    expect(new Uint8Array(await defaultIcon.arrayBuffer())).toEqual(faviconIcoBody("squid").body);
     for (const [style, expected] of [
       ["glass", FAVICON_ICO_BYTES],
       ["yellow", YELLOW_FAVICON_ICO_BYTES],
       ["totman", FACE_FAVICON_PNG_BYTES],
-      ["classic", FAVICON_ICO_BYTES],
+      ["squid", faviconIcoBody("squid").body],
+      ["classic", faviconIcoBody("squid").body],
     ] as const) {
       saveConfig({ favicon: style as never });
       const response = handleFavicon("/favicon.ico");

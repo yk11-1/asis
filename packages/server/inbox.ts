@@ -2922,7 +2922,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   };
 
   const saveFavicon = (input: unknown, validateOnly = false): FaviconStyle => {
-    if (!isFaviconStyle(input)) throw new InboxError("validation_error", "favicon: glass, yellow or totman (Face).", { field: "favicon" });
+    if (!isFaviconStyle(input)) throw new InboxError("validation_error", "favicon: squid (Asis), glass, yellow or totman (Face).", { field: "favicon" });
     if (validateOnly) return faviconState();
     saveConfig({ favicon: input });
     if (loadConfig().favicon !== input) throw new InboxError("config_not_saved", "config.json could not be saved; nothing changed. A config.json that is not valid JSON is never written over: fix or remove it.");
@@ -4068,7 +4068,7 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     display_name: displayNameState(),
     /** The window's text size in px (config.json `inboxTextSize`), 14 unless chosen. */
     text_size: textSizeState(),
-    /** The favicon (config.json `favicon`), shared with plan review, code review and annotate: glass unless chosen. */
+    /** The favicon (config.json `favicon`), shared with plan review, code review and annotate: squid unless chosen. */
     favicon: faviconState(),
     /** The reaction tray's saved emoji (config.json `inboxReactions`): up to 5, in the order saved; [] until one is saved. `reactions_rev` counts the saves. */
     ...reactionsWire(reactionsState()),

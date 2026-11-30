@@ -9,6 +9,7 @@ import { INBOX_APP_ICON_PATHS, inboxAppIconResponse, inboxManifest } from "./inb
 
 // The studio's files. Never redrawn, resized or re-encoded here.
 const ICON_SHA256: Record<string, string> = {
+  "apple-touch-icon.png": "1ffcc135213ffdc414d85c08fb9b6862bf6398d357a274c96b22f66e46eb781c",
   // Glass: web/apple-touch-icon.png, web/icon-192.png, web/icon-512.png (the files plannotator.ai ships).
   "glass-180.png": "5f5d84c3c72bf0acbcc6e634e037108754794ff9f9c8e3b596d0e7b7c088f4fb",
   "glass-192.png": "f4616566aad3e00fc8c04ebb1dcae8e4ebcd671af99db7fc50e50eefa09a05a5",
@@ -35,7 +36,7 @@ async function served(path: string, style: unknown): Promise<{ status: number; t
 
 describe("the Inbox's web app manifest", () => {
   test("every icon it names is served as a PNG of the size it declares, in each favicon style", async () => {
-    for (const style of ["glass", "yellow", "totman"]) {
+    for (const style of ["squid", "glass", "yellow", "totman"]) {
       expect(icons(style).length).toBeGreaterThan(0);
       for (const icon of icons(style)) {
         const answer = await served(icon.src, style);
@@ -46,13 +47,14 @@ describe("the Inbox's web app manifest", () => {
     }
   });
 
-  test("the icons follow the favicon style, Glass for anything that is not a style", () => {
+  test("the installed app keeps the existing icons when the Asis squid is used in the tab", () => {
     const names = (style: unknown) => icons(style).map((icon) => icon.src);
     expect(names("glass")).toEqual(["/app-icon/glass-192.png", "/app-icon/glass-512.png"]);
     expect(names("yellow")).toEqual(["/app-icon/yellow-192.png"]);
     expect(names("totman")).toEqual(["/app-icon/face-256.png"]);
-    expect(names("classic")).toEqual(names("glass"));
-    expect(names(undefined)).toEqual(names("glass"));
+    expect(names("squid")).toEqual(names("glass"));
+    expect(names("classic")).toEqual(names("squid"));
+    expect(names(undefined)).toEqual(names("squid"));
   });
 
   test("the manifest is served as a manifest, and the touch icon is the style's", async () => {
@@ -63,6 +65,9 @@ describe("the Inbox's web app manifest", () => {
       short_name: "Asis",
       icons: [{ src: "/app-icon/yellow-192.png", sizes: "192x192" }],
     });
+    const defaultTouchIcon = (await served("/apple-touch-icon.png", undefined)).bytes;
+    expect(pngSize(defaultTouchIcon)).toBe("180x180");
+    expect(createHash("sha256").update(defaultTouchIcon).digest("hex")).toBe(ICON_SHA256["apple-touch-icon.png"]);
     expect(pngSize((await served("/apple-touch-icon.png", "glass")).bytes)).toBe("180x180");
     expect(pngSize((await served("/apple-touch-icon.png", "totman")).bytes)).toBe("256x256");
   });

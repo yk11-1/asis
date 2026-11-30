@@ -112,16 +112,16 @@ describe("favicon style switcher", () => {
     expect(faviconBody("glass")).toEqual({ body: FAVICON_PNG_BYTES, contentType: "image/png" });
     expect(faviconBody("totman")).toEqual({ body: FACE_FAVICON_PNG_BYTES, contentType: "image/png" });
     expect(faviconBody("yellow")).toEqual({ body: YELLOW_FAVICON_PNG_BYTES, contentType: "image/png" });
-    // Nothing stored, or a value from somewhere else: the default, Glass.
-    expect(faviconBody(undefined).body).toBe(FAVICON_PNG_BYTES);
-    expect(faviconBody("navy").body).toBe(FAVICON_PNG_BYTES);
-    // 0.28.57's P, still in some config.json files: the default, Glass, on both URLs.
-    expect(faviconBody("classic")).toEqual({ body: FAVICON_PNG_BYTES, contentType: "image/png" });
-    expect(faviconIcoBody("classic")).toEqual({ body: FAVICON_ICO_BYTES, contentType: "image/x-icon" });
-    expect(DEFAULT_FAVICON_STYLE).toBe("glass");
+    // Nothing stored, or a value from somewhere else: the default, Asis.
+    expect(faviconBody(undefined).body).toBe(faviconBody("squid").body);
+    expect(faviconBody("navy").body).toBe(faviconBody("squid").body);
+    // 0.28.57's P, still in some config.json files: the default, Asis, on both URLs.
+    expect(faviconBody("classic")).toEqual(faviconBody("squid"));
+    expect(faviconIcoBody("classic")).toEqual(faviconIcoBody("squid"));
+    expect(DEFAULT_FAVICON_STYLE).toBe("squid");
     // /favicon.ico: Glass's and Yellow's .ico; Face has none, so its PNG.
     expect(faviconIcoBody("glass")).toEqual({ body: FAVICON_ICO_BYTES, contentType: "image/x-icon" });
-    expect(faviconIcoBody(undefined).body).toBe(FAVICON_ICO_BYTES);
+    expect(faviconIcoBody(undefined).body).toBe(faviconIcoBody("squid").body);
     expect(faviconIcoBody("totman")).toEqual({ body: FACE_FAVICON_PNG_BYTES, contentType: "image/png" });
     expect(faviconIcoBody("yellow")).toEqual({ body: YELLOW_FAVICON_ICO_BYTES, contentType: "image/x-icon" });
     // The badge base is each style's one PNG.
@@ -133,8 +133,8 @@ describe("favicon style switcher", () => {
     expect(faviconLinkType("yellow")).toEqual({ type: "image/x-icon", sizes: "16x16 32x32 48x48" });
   });
 
-  test("the picker offers asis, Yellow and Face, in that order; P is gone", () => {
-    expect(FAVICON_STYLE_CHOICES.map(({ id, label }) => `${id}:${label}`)).toEqual(["glass:asis", "yellow:Yellow", "totman:Face"]);
+  test("the picker offers Asis, Glass, Yellow and Face, in that order; P is gone", () => {
+    expect(FAVICON_STYLE_CHOICES.map(({ id, label }) => `${id}:${label}`)).toEqual(["squid:Asis", "glass:Glass", "yellow:Yellow", "totman:Face"]);
     expect(FAVICON_STYLE_CHOICES.map(({ label }) => label).join(" ")).not.toContain("Totman");
   });
 
@@ -143,6 +143,7 @@ describe("favicon style switcher", () => {
   });
 
   test("isFaviconStyle validates only known styles", () => {
+    expect(isFaviconStyle("squid")).toBe(true);
     expect(isFaviconStyle("glass")).toBe(true);
     expect(isFaviconStyle("totman")).toBe(true);
     expect(isFaviconStyle("yellow")).toBe(true);
