@@ -48,6 +48,13 @@ test('canonical Planner URL and legacy redirect preserve the plan without errors
     expect(redirect.headers()['cache-control']).toBe('no-store');
     expect(redirect.headers()['referrer-policy']).toBe('no-referrer');
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
+    const header = page.locator('[data-asis-v2-header]');
+    await expect(header).toBeVisible();
+    await expect(header.locator('[data-asis-branch-pill], [data-asis-branch-popover]')).toHaveCount(0);
+    await expect(header.getByRole('button', { name: /copiar|renombrar|archivar/i })).toHaveCount(0);
+    await header.locator('[data-asis-user-title]').first().click();
+    await expect(header.locator('input')).toHaveCount(0);
+
     await expect(page).toHaveURL(gate.url);
     await page.reload();
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();

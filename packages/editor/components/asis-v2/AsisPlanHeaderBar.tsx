@@ -135,7 +135,8 @@ export interface AsisPlanHeaderBarProps {
   onToggleSettle?: () => void;
   isSettled?: boolean;
   callbackReturnLink?: { href: string; label: string } | null;
-  onOpenGitView: () => void;
+  showBranchControl?: boolean;
+  onOpenGitView?: () => void;
 }
 
 export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
@@ -157,6 +158,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   isSettled = status === 'settled',
   callbackReturnLink,
   onOpenGitView,
+  showBranchControl = true,
 }) => {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
@@ -316,7 +318,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
       {capsuleSlot}
 
       {/* Zone 3 (Right): Single-line Branch Pill + Popover */}
-      <div className="asis-v2-branch-slot">
+      {showBranchControl && <div className="asis-v2-branch-slot">
         <button
           ref={branchButtonRef}
           type="button"
@@ -354,7 +356,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
               data-asis-open-git-from-popover="true"
               onClick={() => {
                 setPopoverOpen(false);
-                onOpenGitView();
+                onOpenGitView?.();
                 branchButtonRef.current?.focus();
               }}
             >
@@ -363,7 +365,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             </button>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 };

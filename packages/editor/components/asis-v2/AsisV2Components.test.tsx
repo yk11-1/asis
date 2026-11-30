@@ -652,6 +652,17 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(selectedViews).toEqual(['git']);
   });
 
+  test('header can hide branch controls and keep its title read-only', async () => {
+    const container = await mount(<AsisPlanHeaderBar title="Session title" projectName="Project" version={1} status="active" branches={SAMPLE_BRANCHES} showBranchControl={false} />);
+    const header = container.querySelector('[data-asis-v2-header]')!;
+    expect(header.textContent).toContain('Session title');
+    expect(header.querySelector('[data-asis-branch-pill]')).toBeNull();
+    expect(header.querySelector('[data-asis-branch-popover]')).toBeNull();
+    expect(header.querySelectorAll('button')).toHaveLength(0);
+    await act(async () => { (header.querySelector('[data-asis-user-title]') as HTMLElement)?.click(); });
+    expect(header.querySelector('input')).toBeNull();
+  });
+
   test('AsisPlanHeaderBar: 3 zones, multi-branch (+2) pill, popover open/Escape/Abrir Git, and inline rename', async () => {
     const renamed: string[] = [];
     let openedGit = 0;

@@ -8472,15 +8472,6 @@ const App: React.FC = () => {
     [planner.deletePlan, showAsisToast],
   );
 
-  const handleRenameActivePlan = useCallback(
-    (nextTitle: string) => {
-      const targetId = planner.selectedPlanDetail?.plan.id ?? planner.selectedPlanId;
-      if (!targetId) return;
-      void planner.updatePlan(targetId, { title: nextTitle });
-    },
-    [planner],
-  );
-
   const useCallbackMode = Boolean(callbackConfig && !isApiMode && isSharedSession);
   const activeLegacyDecision = annotateMode ? annotateDecision : planDecision;
 
@@ -9188,24 +9179,18 @@ const App: React.FC = () => {
               headerRef={asisHeaderBarRef}
               title={activePlanTitle}
               projectName={activeProjectName}
-              planId={planner.selectedPlanId ?? undefined}
-              onCopyPlanId={planner.isUnifiedMode ? () => { void copyTextToClipboard(planner.selectedPlanId ?? '').then((ok) => showAsisToast(ok ? 'ok' : 'err', ok ? 'ID copiado' : 'No se pudo copiar el ID')); } : undefined}
+              planId={planner.isUnifiedMode ? undefined : planner.selectedPlanId ?? undefined}
               version={activePlanVersion}
               viewingVersion={activeViewingVersion}
               status={activePlanStatus}
               statusLabel={activeStatusLabel}
               hasConflict={Boolean(activeUnifiedConflict)}
               branches={activePlanBranches}
-              canRename={planner.isUnifiedMode && Boolean(activeUnifiedPlan)}
-              onRenameTitle={planner.isUnifiedMode ? handleRenameActivePlan : undefined}
-              onToggleSettle={
-                planner.isUnifiedMode && activeUnifiedPlan
-                  ? () => handleTogglePlanSettle(activeUnifiedPlan.id, activeUnifiedPlan.status !== 'settled')
-                  : undefined
-              }
+              canRename={false}
               isSettled={activePlanStatus === 'settled'}
               callbackReturnLink={callbackReturnLink}
-              onOpenGitView={() => setAsisView('git')}
+              showBranchControl={!planner.isUnifiedMode}
+              onOpenGitView={planner.isUnifiedMode ? undefined : () => setAsisView('git')}
               capsuleSlot={
                 <AsisDecisionCapsule
                   boundsRef={asisMainBoundsRef}
