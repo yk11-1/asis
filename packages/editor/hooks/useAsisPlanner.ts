@@ -116,6 +116,7 @@ interface PlannerGatePayloadDto {
 }
 
 interface PlannerSseMutationPayload {
+  planId?: string;
   type?: string;
   plan?: PlannerPlanDto;
   gate?: PlannerGatePayloadDto;
@@ -164,6 +165,7 @@ export interface UseAsisPlannerResult {
   selectPlan: (planId: string) => Promise<void>;
   refresh: () => Promise<void>;
   updatePlan: (planId: string, patch: PlannerPlanPatch) => Promise<PlannerPlanDto | null>;
+  deletePlan: (planId: string) => Promise<boolean>;
   submitFeedback: (input: { feedback?: string; annotations?: unknown[]; idempotencyKey: string }) => Promise<PlannerFeedbackResult>;
   submitDecision: (input: PlannerDecisionInput) => Promise<PlannerDecisionResult>;
   adoptLatestAfterConflict: () => Promise<void>;
@@ -175,6 +177,7 @@ const DEFAULT_BRANCH_NAMES = new Set(['main', 'master']);
 const SSE_MUTATION_EVENTS = [
   'plan.upserted',
   'plan.updated',
+  'plan.deleted',
   'gate.opened',
   'gate.resolved',
   'gate.orphaned',
@@ -182,6 +185,7 @@ const SSE_MUTATION_EVENTS = [
 const SSE_RECONNECT_BASE_MS = 1_000;
 const SSE_RECONNECT_MAX_MS = 10_000;
 const PROJECTS_REFRESH_COALESCE_MS = 50;
+const PLAN_DELETED = Symbol('plan deleted');
 
 export function detectUnifiedPlannerMode(loc?: Pick<Location, 'pathname' | 'search'> & Partial<Pick<Location, 'hostname'>>): boolean {
   const target = loc ?? (typeof window !== 'undefined' ? window.location : undefined);
@@ -326,14 +330,15 @@ function readPlanIdFromLocation(): string | null {
   return raw ? raw : null;
 }
 
-function syncPlanIdToLocation(planId: string): void {
+function syncPlanIdToLocation(planId: string | null): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   try {
     const url = new URL(window.location.href);
     const legacyPath = url.pathname === '/planner' || url.pathname.startsWith('/planner/');
     if (!legacyPath && url.searchParams.get('plan') === planId) return;
     if (legacyPath) url.pathname = '/';
-    url.searchParams.set('plan', planId);
+    if (planId === null) url.searchParams.delete('plan');
+    else url.searchParams.set('plan', planId);
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, '', nextUrl);
   } catch {
@@ -410,14 +415,13 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
 
   const workspaceSeqRef = useRef(0);
   const sseSequenceRef = useRef(0);
-  const ssePlanSequenceRef = useRef(new Map<string, number>());
-  const ssePlansRef = useRef(new Map<string, PlannerPlanDto>());
+  const planChangesRef = useRef(new Map<string, { sequence: number; plan: PlannerPlanDto | null }>());
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const initialLoadDoneRef = useRef(false);
   const hadDisconnectRef = useRef(false);
   const detailSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
-  const trackedControllersRef = useRef<Set<AbortController>>(new Set());
+  const trackedControllersRef = useRef(new Map<AbortController, string | undefined>());
   const projectsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectsInFlightRef = useRef<Promise<void> | null>(null);
   const projectsDirtyRef = useRef(false);
@@ -476,9 +480,9 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     [],
   );
 
-  const trackController = useCallback((): AbortController => {
+  const trackController = useCallback((planId?: string): AbortController => {
     const controller = new AbortController();
-    trackedControllersRef.current.add(controller);
+    trackedControllersRef.current.set(controller, planId);
     return controller;
   }, []);
 
@@ -495,7 +499,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       detailAbortRef.current.abort();
       detailAbortRef.current = null;
     }
-    for (const controller of trackedControllersRef.current) {
+    for (const controller of trackedControllersRef.current.keys()) {
       controller.abort();
     }
     trackedControllersRef.current.clear();
@@ -629,7 +633,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           ) {
             const revision = detailRevisionRef.current.get(planId);
             const expectedVersion = cached.currentRound.version;
-            const bgController = trackController();
+            const bgController = trackController(planId);
             detailAbortRef.current = bgController;
             void (async () => {
               try {
@@ -677,7 +681,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
         }
       }
 
-      const controller = trackController();
+      const controller = trackController(planId);
       detailAbortRef.current = controller;
       try {
         let revision: number | undefined;
@@ -760,6 +764,73 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     [loadPlanDetail],
   );
 
+  const removePlan = useCallback((planId: string) => {
+    planChangesRef.current.set(planId, { sequence: ++sseSequenceRef.current, plan: null });
+    for (const [controller, trackedPlanId] of trackedControllersRef.current) {
+      if (trackedPlanId === planId) controller.abort(PLAN_DELETED);
+    }
+    detailCacheRef.current.delete(planId);
+    detailRevisionRef.current.delete(planId);
+    previousRoundsRef.current.delete(planId);
+    knownActiveGateByPlanRef.current.delete(planId);
+    setIncomingNotificationsSync((prev) =>
+      removeNotificationsByPredicate(prev, (item) => item.planId === planId),
+    );
+    if (conflict409Ref.current?.plan.id === planId) setConflict409Sync(null);
+    if (incomingUpdateRef.current?.plan.id === planId) setIncomingUpdateSync(null);
+    if (selectedPlanDetailRef.current?.plan.id === planId) setSelectedPlanDetailSync(null);
+    setPlansSync((prev) => prev.filter((plan) => plan.id !== planId));
+    if (selectedPlanIdRef.current === planId) {
+      const fallbackId = pickDefaultPlanId(plansRef.current);
+      if (fallbackId) {
+        void loadPlanDetail(fallbackId, { useCache: true });
+      } else {
+        setSelectedPlanIdSync(null);
+        setSelectedPlanDetailSync(null);
+        syncPlanIdToLocation(null);
+      }
+    }
+    scheduleProjectsRefresh();
+  }, [
+    loadPlanDetail,
+    scheduleProjectsRefresh,
+    setConflict409Sync,
+    setIncomingNotificationsSync,
+    setIncomingUpdateSync,
+    setPlansSync,
+    setSelectedPlanDetailSync,
+    setSelectedPlanIdSync,
+  ]);
+
+  const deletePlan = useCallback(async (planId: string): Promise<boolean> => {
+    if (!enabledRef.current || !mountedRef.current) return false;
+    const controller = trackController(planId);
+    try {
+      const res = await fetch(`/api/planner/plans/${encodeURIComponent(planId)}`, {
+        method: 'DELETE',
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return controller.signal.reason === PLAN_DELETED;
+      if (!res.ok && res.status !== 404) {
+        const payload = await readJsonSafe<{ error?: string }>(res);
+        throw new Error(payload?.error ?? `Failed to delete plan (${res.status})`);
+      }
+      if (!mountedRef.current || !enabledRef.current) return false;
+      releaseController(controller);
+      removePlan(planId);
+      setError(null);
+      return true;
+    } catch (err) {
+      if (controller.signal.aborted) return controller.signal.reason === PLAN_DELETED;
+      if (mountedRef.current && enabledRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to delete plan');
+      }
+      return false;
+    } finally {
+      releaseController(controller);
+    }
+  }, [releaseController, removePlan, trackController]);
+
   const dismissNotification = useCallback(
     (id: string) => {
       setIncomingNotificationsSync((prev) =>
@@ -823,8 +894,10 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
         const nextProjects = Array.isArray(projectsPayload?.projects) ? projectsPayload.projects : [];
         const snapshotPlans = Array.isArray(plansPayload?.plans) ? plansPayload.plans : [];
         const mergedPlans = new Map(snapshotPlans.map(plan => [plan.id, plan]));
-        for (const [id, plan] of ssePlansRef.current) {
-          if ((ssePlanSequenceRef.current.get(id) ?? 0) > sseAtStart) mergedPlans.set(id, plan);
+        for (const [id, change] of planChangesRef.current) {
+          if (change.sequence <= sseAtStart) continue;
+          if (change.plan) mergedPlans.set(id, change.plan);
+          else mergedPlans.delete(id);
         }
         const nextPlans = sortPlans([...mergedPlans.values()]);
         const nextGateMap = new Map<string, string | null>();
@@ -846,7 +919,8 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           const merged = new Map(nextPlans.map((plan) => [plan.id, plan]));
           for (const plan of prev) {
             const fetched = merged.get(plan.id);
-            const receivedDuringFetch = (ssePlanSequenceRef.current.get(plan.id) ?? 0) > sseAtStart;
+            const change = planChangesRef.current.get(plan.id);
+            const receivedDuringFetch = Boolean(change?.plan && change.sequence > sseAtStart);
             if (fetched ? plan.version > fetched.version || plan.updatedAt > fetched.updatedAt : receivedDuringFetch) {
               merged.set(plan.id, plan);
             }
@@ -858,9 +932,12 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
 
         let targetPlanId: string | null = null;
         if (mode === 'initial') {
-          targetPlanId = initialUrlPlanId ?? pickDefaultPlanId(nextPlans);
-          if (initialUrlPlanId && !nextPlans.some((item) => item.id === initialUrlPlanId)) {
-            setSelectedPlanIdSync(initialUrlPlanId);
+          const urlChange = initialUrlPlanId ? planChangesRef.current.get(initialUrlPlanId) : undefined;
+          const deletedDuringLoad = urlChange && !urlChange.plan && urlChange.sequence > sseAtStart;
+          targetPlanId = (!deletedDuringLoad && initialUrlPlanId) || pickDefaultPlanId(nextPlans);
+          if (deletedDuringLoad && !targetPlanId) syncPlanIdToLocation(null);
+          if (targetPlanId && targetPlanId === initialUrlPlanId && !nextPlans.some((item) => item.id === targetPlanId)) {
+            setSelectedPlanIdSync(targetPlanId);
             setSelectedPlanDetailSync(null);
             return;
           }
@@ -934,7 +1011,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
   const updatePlan = useCallback(
     async (planId: string, patch: PlannerPlanPatch): Promise<PlannerPlanDto | null> => {
       if (!enabledRef.current || !mountedRef.current) return null;
-      const controller = trackController();
+      const controller = trackController(planId);
       try {
         const res = await fetch(`/api/planner/plans/${encodeURIComponent(planId)}`, {
           method: 'PATCH',
@@ -1001,7 +1078,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       }
 
       const expectedVersion = detail.currentRound.version;
-      const controller = trackController();
+      const controller = trackController(detail.plan.id);
       try {
         const res = await fetch(`/api/planner/gates/${encodeURIComponent(gateId)}/decision`, {
           method: 'POST',
@@ -1024,6 +1101,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
           feedbackTarget?: PlanFeedbackTarget;
         }>(res);
 
+        if (controller.signal.aborted) return { ok: false, error: 'decision_aborted' };
         if (
           res.status === 409 &&
           (payload?.error === 'version_conflict' || payload?.error === 'gate_superseded') &&
@@ -1105,13 +1183,14 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     const detail = selectedPlanDetailRef.current;
     if (!detail || !enabledRef.current) return { ok: false, error: 'no_selected_plan' };
     const expectedVersion = detail.currentRound.version;
-    const controller = trackController();
+    const controller = trackController(detail.plan.id);
     try {
       const res = await fetch(`/api/planner/plans/${encodeURIComponent(detail.plan.id)}/feedback`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...input, expectedVersion }), signal: controller.signal,
       });
       const payload = await readJsonSafe<{ ok?: boolean; error?: string; expectedVersion?: number; currentVersion?: number; plan?: PlannerPlanDto; currentRound?: PlannerRoundDto; delivery?: 'gate' | 't3_thread' | 'inbox' | 'stored'; deliveryNote?: string; wakes?: boolean; feedbackTarget?: PlanFeedbackTarget }>(res);
+      if (controller.signal.aborted) return { ok: false, error: 'feedback_aborted' };
       if (res.status === 409 && (payload?.error === 'version_conflict' || payload?.error === 'gate_superseded') && payload.plan && payload.currentRound) {
         if (mountedRef.current && enabledRef.current && !controller.signal.aborted) {
           invalidatePlanDetail(detail.plan.id);
@@ -1160,7 +1239,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     if (detailAbortRef.current) {
       detailAbortRef.current.abort();
     }
-    const controller = trackController();
+    const controller = trackController(conflict.plan.id);
     detailAbortRef.current = controller;
 
     try {
@@ -1321,6 +1400,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       hadDisconnectRef.current = false;
       abortAllTracked();
       knownActiveGateByPlanRef.current.clear();
+      planChangesRef.current.clear();
       detailCacheRef.current.clear();
       detailRevisionRef.current.clear();
       previousRoundsRef.current.clear();
@@ -1365,12 +1445,15 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       } catch {
         return;
       }
+      if (eventType === 'plan.deleted') {
+        if (typeof parsed?.planId === 'string') removePlan(parsed.planId);
+        return;
+      }
       const eventPlan = parsed?.plan;
       if (!eventPlan || typeof eventPlan.id !== 'string') return;
 
       invalidatePlanDetail(eventPlan.id);
-      ssePlanSequenceRef.current.set(eventPlan.id, ++sseSequenceRef.current);
-      ssePlansRef.current.set(eventPlan.id, eventPlan);
+      planChangesRef.current.set(eventPlan.id, { sequence: ++sseSequenceRef.current, plan: eventPlan });
       const prevGateId = knownActiveGateByPlanRef.current.get(eventPlan.id) ?? null;
       const nextGateId =
         eventType === 'gate.opened'
@@ -1402,7 +1485,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
               currentDetail.plan.latestThreadBinding !== eventPlan.latestThreadBinding) {
             const eventSequence = sseSequenceRef.current;
             const detailSequence = detailSeqRef.current;
-            const controller = trackController();
+            const controller = trackController(eventPlan.id);
             void (async () => {
               try {
                 const res = await fetch(`/api/planner/plans/${encodeURIComponent(eventPlan.id)}`, {
@@ -1412,7 +1495,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
                 const payload = await readJsonSafe<Pick<PlannerPlanDetailDto, 'currentRound' | 'feedbackTarget'>>(res);
                 if (disposed || controller.signal.aborted || detailSeqRef.current !== detailSequence ||
                     selectedPlanIdRef.current !== eventPlan.id ||
-                    ssePlanSequenceRef.current.get(eventPlan.id) !== eventSequence ||
+                    planChangesRef.current.get(eventPlan.id)?.sequence !== eventSequence ||
                     payload?.currentRound?.version !== viewingVersion ||
                     !payload.feedbackTarget) return;
                 // A destination refresh must leave the reviewed round and banners intact.
@@ -1562,6 +1645,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     loadPlanDetail,
     loadWorkspace,
     releaseController,
+    removePlan,
     scheduleProjectsRefresh,
     setIncomingNotificationsSync,
     setIncomingUpdateSync,
@@ -1613,6 +1697,7 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     selectPlan,
     refresh,
     updatePlan,
+    deletePlan,
     submitDecision,
     submitFeedback,
     adoptLatestAfterConflict,

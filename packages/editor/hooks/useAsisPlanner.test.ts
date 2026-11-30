@@ -516,6 +516,101 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.plans.map(({ id }) => id)).toEqual([selected.id]);
   });
 
+  test('deleting the selected plan loads the next plan and clears the URL after deleting the last', async () => {
+    const first = makePlan({ version: 1 });
+    const second = makePlan({ id: 'next plan', version: 1 });
+    const plans = new Map([first, second].map((plan) => [plan.id, plan]));
+    const deletions: string[] = [];
+    g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) return jsonResponse({ plans: [...plans.values()] });
+      const id = decodeURIComponent(url.split('/').at(-1)!);
+      const plan = plans.get(id);
+      if (init?.method === 'DELETE') {
+        deletions.push(url);
+        if (!plan) return jsonResponse({ error: 'plan_not_found' }, 404);
+        if (id === second.id) return jsonResponse({ error: 'storage unavailable' }, 500);
+        plans.delete(id);
+        return jsonResponse({ ok: true, planId: id, plan });
+      }
+      return jsonResponse({ plan, currentRound: makeRound(1, '# Current') });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    await act(async () => expect(await mounted.state.deletePlan(first.id)).toBe(true));
+    await flushMicrotasks();
+    expect(mounted.state.plans).toEqual([second]);
+    expect(mounted.state.selectedPlanId).toBe(second.id);
+    expect(mounted.state.selectedPlanDetail?.plan.id).toBe(second.id);
+    expect(window.location.search).toBe('?plan=next+plan');
+    await act(async () => expect(await mounted.state.deletePlan(second.id)).toBe(false));
+    expect(mounted.state.error).toBe('storage unavailable');
+    expect(mounted.state.selectedPlanId).toBe(second.id);
+    // Another client already removed this plan.
+    plans.delete(second.id);
+    await act(async () => expect(await mounted.state.deletePlan(second.id)).toBe(true));
+    expect(mounted.state.error).toBeNull();
+    expect(mounted.state.selectedPlanId).toBeNull();
+    expect(mounted.state.selectedPlanDetail).toBeNull();
+    expect(mounted.state.plans).toEqual([]);
+    expect(window.location.search).toBe('');
+    expect(deletions).toEqual([
+      '/api/planner/plans/plan-1',
+      '/api/planner/plans/next%20plan',
+      '/api/planner/plans/next%20plan',
+    ]);
+  });
+
+  test('live deletion drops notifications and banners without reviving a stale workspace response', async () => {
+    const selected = makePlan({ version: 1 });
+    const notified = makePlan({ id: 'notified', version: 1, activeGateId: null, status: 'active' });
+    const fallback = makePlan({ id: 'fallback', version: 1, activeGateId: null, status: 'approved' });
+    const newest = { ...selected, version: 2, activeGateId: 'next-gate' };
+    const staleList = Promise.withResolvers<Response>();
+    const stalePatch = Promise.withResolvers<Response>();
+    let listReads = 0;
+    g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) return jsonResponse({ projects: [makeProject()] });
+      if (url.endsWith('/plans')) {
+        return ++listReads === 1 ? jsonResponse({ plans: [selected, notified, fallback] }) : staleList.promise;
+      }
+      if (init?.method === 'PATCH') return stalePatch.promise;
+      const plan = url.endsWith(fallback.id) ? fallback : selected;
+      return jsonResponse({ plan, currentRound: makeRound(1, '# Current') });
+    };
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks();
+    const es = FakeEventSource.instances[0]!;
+    await act(async () => {
+      es.emitNamed('plan.upserted', { plan: newest });
+      es.emitNamed('gate.opened', {
+        plan: { ...notified, activeGateId: 'new-notification', status: 'waiting' },
+        gate: { gateId: 'new-notification' },
+      });
+    });
+    expect(mounted.state.incomingUpdate?.latestVersion).toBe(2);
+    expect(mounted.state.incomingNotifications.map((item) => item.planId)).toEqual([notified.id]);
+
+    await act(async () => {
+      const refresh = mounted.state.refresh();
+      const patch = mounted.state.updatePlan(selected.id, { title: 'Pending rename' });
+      es.emitNamed('plan.deleted', { planId: notified.id, plan: notified });
+      es.emitNamed('plan.deleted', { planId: selected.id, plan: newest });
+      staleList.resolve(jsonResponse({ plans: [selected, notified, fallback] }));
+      stalePatch.resolve(jsonResponse({ plan: { ...newest, title: 'Pending rename' } }));
+      await Promise.all([refresh, patch]);
+    });
+    expect(mounted.state.plans.map((plan) => plan.id)).toEqual([fallback.id]);
+    expect(mounted.state.selectedPlanDetail?.plan.id).toBe(fallback.id);
+    expect(mounted.state.incomingNotifications).toEqual([]);
+    expect(mounted.state.incomingUpdate).toBeNull();
+    await act(async () => es.emitNamed('plan.deleted', { planId: fallback.id, plan: fallback }));
+    expect(mounted.state.selectedPlanId).toBeNull();
+    expect(mounted.state.selectedPlanDetail).toBeNull();
+  });
+
   test('feedback posts an idempotent intention and retains the reviewed round on superseded gate', async () => {
     const plan = makePlan({ id: 'plan-1', version: 1 });
     const newer = makePlan({ id: 'plan-1', version: 2, updatedAt: '2026-11-27T12:00:00.000Z' });
