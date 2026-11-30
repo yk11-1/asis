@@ -5,7 +5,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startInboxServer, type InboxServer } from "../inbox";
-import type { PlannerT3LocalLike } from "./feedback.ts";
+import { createT3ReachabilityCache, type PlannerT3LocalLike } from "./feedback.ts";
 import type { PlannerStoreLike } from "./types.ts";
 import type { OpenedPlannerGate } from "./client";
 import { createGateHub } from "./gate-hub";
@@ -544,6 +544,131 @@ test("SSE pre-abort, peer abort, heartbeat and hub teardown own their subscripti
   hub.closeAll();
   expect(hub.clientCount()).toBe(0);
   expect(await second.read()).toMatchObject({ done: true });
+});
+
+test("plan reads stay below 50 ms while slow T3 probes deduplicate and cache both outcomes", async () => {
+  const probes: string[] = [];
+  let running = false;
+  const completions = new Map<string, Promise<boolean>>();
+  const t3Local: PlannerT3LocalLike = {
+    running: () => running,
+    async send() { return { unknown: "Thread thread-present was not found" }; },
+    has(threadId) {
+      probes.push(threadId);
+      const completion = Bun.sleep(1_500).then(() => threadId === "thread-present");
+      completions.set(threadId, completion);
+      return completion;
+    },
+  };
+  const { root, request, decide, post, token } = await fixture(makeRoot(), undefined, t3Local);
+  const paths = await Promise.all(["thread-missing", "thread-present"].map(async (threadId) => {
+    const opened = await post("/gates", {
+      cwd: root, markdown: `# ${threadId}`, threadId, threadProvider: "t3",
+    }, token);
+    expect(opened.status).toBe(201);
+    const gate = await opened.json() as OpenedPlannerGate;
+    expect((await decide(gate.gateId, { approved: true, expectedVersion: 1 })).status).toBe(200);
+    return `/plans/${gate.planId}`;
+  }));
+  running = true;
+
+  const coldReadTimes: number[] = [];
+  const read = async (path: string, cold = false) => {
+    const start = performance.now();
+    const response = await request(path);
+    expect(response.status).toBe(200);
+    const detail = await response.json();
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(50);
+    if (cold) coldReadTimes.push(elapsed);
+    return detail.feedbackTarget;
+  };
+  const cold = await Promise.all(paths.flatMap((path) => [read(path, true), read(path, true)]));
+  console.log(`Planner detail HTTP reads with a 1500 ms T3 probe (max of ${coldReadTimes.length}): ${Math.max(...coldReadTimes).toFixed(2)} ms`);
+  expect(cold.map((target) => target.reachable)).toEqual([true, true, true, true]);
+  expect(probes.toSorted()).toEqual(["thread-missing", "thread-present"]);
+  expect((await read(paths[0]!)).reachable).toBe(true);
+  expect(probes).toHaveLength(2);
+
+  await Promise.all(completions.values());
+  expect((await read(paths[0]!)).reachable).toBe(false);
+  expect((await read(paths[1]!)).reachable).toBe(true);
+  expect(probes).toHaveLength(2);
+
+  const response = await post(`${paths[1]}/feedback`, {
+    idempotencyKey: "gone", expectedVersion: 1, feedback: "Keep this feedback",
+  });
+  expect(await response.json()).toMatchObject({
+    delivery: "stored", deliveryNote: "t3_thread_gone", feedbackTarget: { reachable: false },
+  });
+  expect((await read(paths[1]!)).reachable).toBe(false);
+  expect(probes).toHaveLength(2);
+});
+
+test("expired T3 results are probed again and late probes cannot overwrite a delivery failure", async () => {
+  const expiredProbe = Promise.withResolvers<boolean>();
+  let now = 0;
+  let probes = 0;
+  const cache = createT3ReachabilityCache({
+    running: () => true,
+    async send() { return { sent: true }; },
+    async has() { return ++probes === 1 ? false : expiredProbe.promise; },
+  }, 5, () => now);
+  try {
+    expect(await cache.read("thread")).toBe(false);
+    now = 29_999;
+    expect(await cache.read("thread")).toBe(false);
+    expect(probes).toBe(1);
+    now++;
+    expect(await cache.read("thread")).toBe(true);
+    expect(probes).toBe(2);
+    const pending = cache.read("thread", true);
+    cache.remember("thread", false);
+    expiredProbe.resolve(true);
+    expect(await pending).toBe(false);
+    expect(await cache.read("thread")).toBe(false);
+    expect(probes).toBe(2);
+  } finally {
+    cache.stop();
+  }
+});
+
+test("T3 reachability cache prunes expired entries and bounds capacity by LRU", async () => {
+  let now = 0;
+  const probed: string[] = [];
+  const cache = createT3ReachabilityCache({
+    running: () => true,
+    async send() { return { sent: true }; },
+    async has(threadId) {
+      probed.push(threadId);
+      return true;
+    },
+  }, 5, () => now, 2);
+  try {
+    expect(await cache.read("thread-1")).toBe(true);
+    now = 1_000;
+    expect(await cache.read("thread-2")).toBe(true);
+    expect(cache.size()).toBe(2);
+
+    // Touch thread-1 so thread-2 becomes the least-recently-used entry.
+    expect(await cache.read("thread-1")).toBe(true);
+    expect(probed).toEqual(["thread-1", "thread-2"]);
+
+    // Adding thread-3 evicts thread-2 and keeps thread-1.
+    expect(await cache.read("thread-3")).toBe(true);
+    expect(cache.size()).toBe(2);
+    expect(await cache.read("thread-1")).toBe(true);
+    expect(probed).toEqual(["thread-1", "thread-2", "thread-3"]);
+
+    // Advance past thread-1 and thread-3 TTL; writing thread-4 prunes expired entries.
+    now = 32_000;
+    cache.remember("thread-4", false);
+    expect(cache.size()).toBe(1);
+    expect(await cache.read("thread-4")).toBe(false);
+    expect(probed).toEqual(["thread-1", "thread-2", "thread-3"]);
+  } finally {
+    cache.stop();
+  }
 });
 
 test("feedback prefers the waiter, then sends to the one exact T3 thread and persists replays", async () => {

@@ -13,6 +13,99 @@ import type {
 export type PlannerT3LocalLike = Pick<T3Local, "running" | "send"> &
   Partial<Pick<T3Local, "installed" | "read" | "has">>;
 
+const T3_REACHABILITY_TTL_MS = 30_000;
+const T3_REACHABILITY_MAX_ENTRIES = 256;
+
+export function createT3ReachabilityCache(
+  t3Local: PlannerT3LocalLike | undefined,
+  probeTimeoutMs = 20,
+  now = Date.now,
+  maxEntries = T3_REACHABILITY_MAX_ENTRIES,
+) {
+  const cap = Math.max(1, maxEntries);
+  const cache = new Map<string, { reachable: boolean; expiresAt: number }>();
+  const inFlight = new Map<string, Promise<boolean>>();
+  let stopped = false;
+
+  const pruneExpired = (currentTime: number) => {
+    for (const [id, entry] of cache) {
+      if (currentTime >= entry.expiresAt) cache.delete(id);
+    }
+  };
+
+  const remember = (threadId: string, reachable: boolean) => {
+    if (stopped) return;
+    const currentTime = now();
+    pruneExpired(currentTime);
+    cache.delete(threadId);
+    cache.set(threadId, { reachable, expiresAt: currentTime + T3_REACHABILITY_TTL_MS });
+    while (cache.size > cap) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
+
+  return {
+    async read(threadId: string, authoritative = false): Promise<boolean> {
+      if (stopped) return false;
+      const currentTime = now();
+      const cached = cache.get(threadId);
+      if (cached && currentTime >= cached.expiresAt) {
+        cache.delete(threadId);
+      } else if (!authoritative && cached) {
+        cache.delete(threadId);
+        cache.set(threadId, cached);
+        return cached.reachable;
+      }
+      if (cache.size >= cap) pruneExpired(currentTime);
+      if (!t3Local?.running()) return false;
+      const has = t3Local.has;
+      if (!has) return true;
+
+      let probe = inFlight.get(threadId);
+      if (!probe) {
+        const entryBeforeProbe = cache.get(threadId);
+        probe = Promise.resolve()
+          .then(() => has.call(t3Local, threadId))
+          .catch(() => false)
+          .then((reachable) => {
+            // An authoritative delivery failure can supersede an older probe.
+            if (cache.get(threadId) === entryBeforeProbe) remember(threadId, reachable);
+            inFlight.delete(threadId);
+            return stopped ? false : cache.get(threadId)?.reachable ?? reachable;
+          });
+        inFlight.set(threadId, probe);
+      }
+      if (authoritative) return probe;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // T3 is running. While the probe is pending, keep the destination usable.
+        return await Promise.race([
+          probe,
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => {
+              const latest = cache.get(threadId);
+              resolve(!stopped && (latest && now() < latest.expiresAt ? latest.reachable : true));
+            }, probeTimeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    remember,
+    size() {
+      return cache.size;
+    },
+    stop() {
+      stopped = true;
+      cache.clear();
+      inFlight.clear();
+    },
+  };
+}
+
 export interface PlannerInboxThreadMatch {
   inboxThreadId: string;
   targetMessageId: string;
@@ -179,7 +272,10 @@ export function createPlannerInboxBridge(
 
 export async function resolveFeedbackTarget(
   plan: PlanRecord,
-  deps: { t3Local?: PlannerT3LocalLike; inboxBridge?: PlannerInboxBridgeLike },
+  deps: {
+    inboxBridge?: PlannerInboxBridgeLike;
+    isT3Reachable: (threadId: string) => Promise<boolean>;
+  },
 ): Promise<PlanFeedbackTarget> {
   if (plan.activeGateId !== null) {
     return { kind: "gate", gateId: plan.activeGateId, version: plan.version };
@@ -191,9 +287,7 @@ export async function resolveFeedbackTarget(
       kind: "t3_thread",
       threadId: t3ThreadId,
       label: formatT3ThreadLabel(t3ThreadId),
-      reachable: deps.t3Local?.running()
-        ? await (deps.t3Local.has?.(t3ThreadId).catch(() => false) ?? true)
-        : false,
+      reachable: await deps.isT3Reachable(t3ThreadId),
     };
   }
   if (binding && deps.inboxBridge) {

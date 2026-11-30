@@ -77,6 +77,7 @@ export function createUnifiedPlannerHook({
       }
     },
     stop(): void {
+      router.stop();
       gateHub.stop();
       sse.closeAll();
     },

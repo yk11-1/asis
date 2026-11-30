@@ -3,10 +3,11 @@ import { resolve, sep } from "node:path";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
-import type { GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
+import type { GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
 import {
   buildFeedbackResponsePayload,
   createPlannerT3Claims,
+  createT3ReachabilityCache,
   deliverFeedbackViaT3,
   extractT3ThreadId,
   formatPlanFeedbackMessage,
@@ -112,6 +113,7 @@ interface RouterOptions {
   inboxBridge?: PlannerInboxBridgeLike;
   now?: () => number;
   browserOpenCooldownMs?: number;
+  probeTimeoutMs?: number;
 }
 
 export function createPlannerRouter({
@@ -126,6 +128,7 @@ export function createPlannerRouter({
   inboxBridge,
   now = Date.now,
   browserOpenCooldownMs = 3_000,
+  probeTimeoutMs,
 }: RouterOptions) {
   // The frozen store API exposes separate read and active-gate writes. Serialize
   // changes to that pointer across requests so orphan cleanup cannot clobber a new gate.
@@ -138,6 +141,9 @@ export function createPlannerRouter({
   }
 
   const t3Claims = createPlannerT3Claims(dataDir);
+  const reachability = createT3ReachabilityCache(t3Local, probeTimeoutMs, now);
+  const authoritativeTarget = (plan: PlanRecord) =>
+    resolveFeedbackTarget(plan, { inboxBridge, isT3Reachable: (threadId) => reachability.read(threadId, true) });
 
   const onOrphaned = (gate: GateRecord) => write(async () => {
     const current = await store.getPlan(gate.planId);
@@ -149,6 +155,7 @@ export function createPlannerRouter({
   });
 
   return {
+    stop: reachability.stop,
     async handle(req: Request, url?: URL): Promise<Response> {
       const forwardedFor = req.headers.get("x-forwarded-for");
       if (REMOTE_HEADERS.some((header) => req.headers.has(header)) || hasCfEdgeHeaders(req.headers) ||
@@ -216,7 +223,7 @@ export function createPlannerRouter({
           const result = await store.getPlan(id);
           if (!result) return fail("plan_not_found", 404);
           const [feedbackTarget, feedbackHistory] = await Promise.all([
-            resolveFeedbackTarget(result.plan, { t3Local, inboxBridge }),
+            resolveFeedbackTarget(result.plan, { inboxBridge, isT3Reachable: reachability.read }),
             store.listPlanFeedback(id),
           ]);
           const pendingFeedback = feedbackHistory.filter((entry) => entry.delivery === "stored");
@@ -292,10 +299,9 @@ export function createPlannerRouter({
             const current = await store.getPlan(id);
             if (!current) return fail("plan_not_found", 404);
             const { plan, currentRound } = current;
-            const target = () => resolveFeedbackTarget(plan, { t3Local, inboxBridge });
             const history = await store.listPlanFeedback(id);
             const previous = history.find((entry) => entry.idempotencyKey === idempotencyKey);
-            if (previous) return Response.json(buildFeedbackResponsePayload(previous, plan, await target(), true));
+            if (previous) return Response.json(buildFeedbackResponsePayload(previous, plan, await authoritativeTarget(plan), true));
             if (expectedVersion !== plan.version) {
               return Response.json({
                 error: "version_conflict", expectedVersion, currentVersion: plan.version, plan, currentRound,
@@ -310,17 +316,20 @@ export function createPlannerRouter({
               ...(annotations === undefined ? {} : { annotations }),
               createdAt: timestamp(),
             };
+            let t3DeliveryNote: PlanFeedbackDeliveryNote | undefined;
             const save = async (record: PlanFeedbackRecord, updatedPlan = plan) => {
               const result = await store.recordPlanFeedback(plan.id, record, { finalize: true });
               t3Claims?.drop(record.id, plan.id);
-              const feedbackTarget = await resolveFeedbackTarget(updatedPlan, { t3Local, inboxBridge });
+              const feedbackTarget = t3DeliveryNote
+                ? await resolveFeedbackTarget(updatedPlan, { inboxBridge, isT3Reachable: reachability.read })
+                : await authoritativeTarget(updatedPlan);
               return Response.json(buildFeedbackResponsePayload(result.record, updatedPlan, feedbackTarget, false));
             };
             // Preserve the feedback before any irreversible delivery. A retry
             // after interruption can recover the text without sending it twice.
             const reserved = await store.recordPlanFeedback(plan.id, { ...base, delivery: "stored" });
             if (reserved.replayed) {
-              return Response.json(buildFeedbackResponsePayload(reserved.record, plan, await target(), true));
+              return Response.json(buildFeedbackResponsePayload(reserved.record, plan, await authoritativeTarget(plan), true));
             }
             if (plan.activeGateId !== null && gateHub.isOpen(plan.activeGateId)) {
               const gateId = plan.activeGateId;
@@ -342,18 +351,19 @@ export function createPlannerRouter({
             const formattedBody = formatPlanFeedbackMessage({
               plan, version: expectedVersion, feedback: feedbackText, annotations, marker: base.id,
             });
-            let t3DeliveryNote: PlanFeedbackDeliveryNote | undefined;
             if (t3ThreadId) {
               const outcome = await deliverFeedbackViaT3({
                 t3Local, claims: t3Claims, planId: plan.id, idempotencyKey,
                 threadId: t3ThreadId, marker: base.id, body: formattedBody,
               });
               if (outcome.delivered) {
+                reachability.remember(t3ThreadId, true);
                 return save({
                   ...base, delivery: "t3_thread", threadId: t3ThreadId, label: formatT3ThreadLabel(t3ThreadId),
                 });
               }
               t3DeliveryNote = outcome.deliveryNote;
+              reachability.remember(t3ThreadId, false);
               // A timed-out send may still land. Do not send a second copy through Inbox.
               if (outcome.mayHaveSent) return save({ ...base, delivery: "stored", deliveryNote: t3DeliveryNote });
             }
@@ -457,7 +467,7 @@ export function createPlannerRouter({
           if ("gateStatus" in answer) return Response.json({ error: answer.error, status: answer.gateStatus }, { status: 409 });
           return fail(answer.error, answer.status);
         }
-        return Response.json({ ok: true, gateId: id, planId: answer.plan.id, version: expectedVersion, approved, plan: answer.plan, feedbackTarget: await resolveFeedbackTarget(answer.plan, { t3Local, inboxBridge }) });
+        return Response.json({ ok: true, gateId: id, planId: answer.plan.id, version: expectedVersion, approved, plan: answer.plan, feedbackTarget: await authoritativeTarget(answer.plan) });
       }
 
       return fail("not_found", 404);
