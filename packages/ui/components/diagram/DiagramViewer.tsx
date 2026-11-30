@@ -264,6 +264,9 @@ export function DiagramViewer({
   useEffect(() => {
     onComposerAnchorRef.current?.(openComposer === null ? null : buildDiagramAnchorValue(openComposer.primary.target, openComposer.sourceLine));
   }, [openComposer]);
+  useEffect(() => () => {
+    onComposerAnchorRef.current?.(null);
+  }, []);
   useEffect(() => {
     const report = onHostDraftRef.current;
     if (!report) return;

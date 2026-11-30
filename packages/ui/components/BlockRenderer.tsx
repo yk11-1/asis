@@ -50,7 +50,11 @@ export const RoundInlineSegments: React.FC<{
   segments: readonly RoundInlineSegment[];
   activeRoundFilter: RoundFilter;
   inlineProps: RoundInlineProps;
-}> = ({ segments, activeRoundFilter, inlineProps }) => (
+  blockId?: string;
+  onInspectRound?: (blockId: string, round: number) => void;
+  inspectableRounds?: readonly number[];
+  inspectedRound?: number | null;
+}> = ({ segments, activeRoundFilter, inlineProps, blockId, onInspectRound, inspectableRounds, inspectedRound }) => (
   <>
     {segments.map((seg, idx) => {
       if (seg.round === null) {
@@ -62,12 +66,22 @@ export const RoundInlineSegments: React.FC<{
       }
       const palette = roundPaletteIndex(seg.round);
       const active = isRoundHighlightVisible(seg.round, activeRoundFilter);
+      const interactive = active && onInspectRound && blockId && (!inspectableRounds || inspectableRounds.includes(seg.round));
       return (
         <span
           key={idx}
           className={`asis-round-hl asis-round-r${palette}`}
           data-asis-round={String(seg.round)}
           data-asis-round-active={active ? 'true' : 'false'}
+          data-asis-round-interactive={interactive ? 'true' : undefined}
+          role={interactive ? 'button' : undefined}
+          tabIndex={interactive ? 0 : undefined}
+          aria-expanded={interactive ? inspectedRound === seg.round : undefined}
+          onKeyDown={interactive ? event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound!(blockId!, seg.round!); } } : undefined}
+          onClick={interactive ? (event) => {
+            if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
+            event.stopPropagation(); onInspectRound!(blockId!, seg.round!);
+          } : undefined}
         >
           <InlineMarkdown {...inlineProps} text={seg.text} />
           <sup
@@ -86,17 +100,31 @@ export const RoundInlineSegments: React.FC<{
 const wholeBlockRoundAttrs = (
   roundHighlight: BlockRoundHighlight | undefined,
   activeRoundFilter: RoundFilter,
+  blockId: string,
+  onInspectRound?: (blockId: string, round: number) => void,
+  inspectableRounds?: readonly number[],
+  inspectedRound?: number | null,
 ) => {
   const r = roundHighlight?.wholeBlockRound;
   if (r == null) return { className: '', attrs: {} as Record<string, string | undefined>, badge: null as React.ReactNode };
   const palette = roundPaletteIndex(r);
   const active = isRoundHighlightVisible(r, activeRoundFilter);
+  const interactive = active && onInspectRound && (!inspectableRounds || inspectableRounds.includes(r));
   return {
     className: ` asis-round-block asis-round-r${palette}`,
     attrs: {
       'data-asis-round': String(r),
       'data-asis-round-block': String(r),
       'data-asis-round-active': active ? 'true' : 'false',
+      'data-asis-round-interactive': interactive ? 'true' : undefined,
+      role: interactive ? 'button' : undefined,
+      tabIndex: interactive ? 0 : undefined,
+      'aria-expanded': interactive ? inspectedRound === r : undefined,
+      onKeyDown: interactive ? (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound!(blockId, r); } } : undefined,
+      onClick: interactive ? (event: React.MouseEvent) => {
+        if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
+        event.stopPropagation(); onInspectRound!(blockId, r);
+      } : undefined,
     },
     badge: (
       <span
@@ -112,6 +140,9 @@ const wholeBlockRoundAttrs = (
 
 const BlockRendererBody: React.FC<{
   block: Block;
+  onInspectRound?: (blockId: string, round: number) => void;
+  inspectableRounds?: readonly number[];
+  inspectedRound?: number | null;
   roundHighlight?: BlockRoundHighlight;
   activeRoundFilter?: RoundFilter;
   onOpenLinkedDoc?: (path: string) => void;
@@ -169,11 +200,11 @@ const BlockRendererBody: React.FC<{
   questionPictureSize?: QuestionBlockProps['pictureSize'];
   /** Accept recommended, gentler (see `QuestionBlock` `acceptBehavior`). */
   questionAcceptBehavior?: QuestionBlockProps['acceptBehavior'];
-}> = ({ block, roundHighlight, activeRoundFilter = 'all', onOpenLinkedDoc, onOpenCodeFile, imageBaseDir, onImageClick, onToggleCheckbox, checkboxOverrides, orderedIndex, githubRepo, repoHost, headingAnchorId, onNavigateAnchor, question, questionTotal, questionAnswer, onAnswerQuestion, onSaveQuestionAnswer, saveQuestionAnswerLabel, renderQuestionFooter, questionDecisionRecording, questionDecisionScope, onToggleQuestionDecisionRecording, onOpenQuestionDecision, questionStatusTag, questionStatusLabel, renderQuestionBelowPrompt, renderQuestionAfterChoices, questionContractLines = false, questionPictureChoices, questionPictureBadge, onQuestionPictureZoom, questionPictureSize, questionAcceptBehavior }) => {
+}> = ({ block, onInspectRound, inspectableRounds, inspectedRound, roundHighlight, activeRoundFilter = 'all', onOpenLinkedDoc, onOpenCodeFile, imageBaseDir, onImageClick, onToggleCheckbox, checkboxOverrides, orderedIndex, githubRepo, repoHost, headingAnchorId, onNavigateAnchor, question, questionTotal, questionAnswer, onAnswerQuestion, onSaveQuestionAnswer, saveQuestionAnswerLabel, renderQuestionFooter, questionDecisionRecording, questionDecisionScope, onToggleQuestionDecisionRecording, onOpenQuestionDecision, questionStatusTag, questionStatusLabel, renderQuestionBelowPrompt, renderQuestionAfterChoices, questionContractLines = false, questionPictureChoices, questionPictureBadge, onQuestionPictureZoom, questionPictureSize, questionAcceptBehavior }) => {
   const imageRows = React.useContext(ImageRowsContext);
   const sourceLike = React.useContext(SourceLikeInlineContext);
   const inlineProps: RoundInlineProps = { imageBaseDir, onImageClick, onOpenLinkedDoc, onOpenCodeFile, githubRepo, repoHost, onNavigateAnchor };
-  const wholeBlock = wholeBlockRoundAttrs(roundHighlight, activeRoundFilter);
+  const wholeBlock = wholeBlockRoundAttrs(roundHighlight, activeRoundFilter, block.id, onInspectRound, inspectableRounds, inspectedRound);
   switch (block.type) {
     case 'heading': {
       const Tag = `h${block.level || 1}` as React.ElementType;
@@ -193,6 +224,10 @@ const BlockRendererBody: React.FC<{
         >
           {roundHighlight?.segments ? (
             <RoundInlineSegments
+              blockId={block.id}
+              onInspectRound={onInspectRound}
+              inspectableRounds={inspectableRounds}
+              inspectedRound={inspectedRound}
               segments={roundHighlight.segments}
               activeRoundFilter={activeRoundFilter}
               inlineProps={inlineProps}
@@ -235,6 +270,9 @@ const BlockRendererBody: React.FC<{
         <BlockquoteBlock
           block={block}
           roundHighlight={roundHighlight}
+          onInspectRound={onInspectRound}
+          inspectableRounds={inspectableRounds}
+              inspectedRound={inspectedRound}
           activeRoundFilter={activeRoundFilter}
           onOpenLinkedDoc={onOpenLinkedDoc}
           onOpenCodeFile={onOpenCodeFile}
@@ -285,6 +323,10 @@ const BlockRendererBody: React.FC<{
               if (segs && segs.length > 0) {
                 return (
                   <RoundInlineSegments
+                    blockId={block.id}
+                    onInspectRound={onInspectRound}
+              inspectableRounds={inspectableRounds}
+              inspectedRound={inspectedRound}
                     segments={segs}
                     activeRoundFilter={activeRoundFilter}
                     inlineProps={inlineProps}
@@ -417,6 +459,10 @@ const BlockRendererBody: React.FC<{
       >
         {roundHighlight?.segments ? (
           <RoundInlineSegments
+            blockId={block.id}
+            onInspectRound={onInspectRound}
+              inspectableRounds={inspectableRounds}
+              inspectedRound={inspectedRound}
             segments={roundHighlight.segments}
             activeRoundFilter={activeRoundFilter}
             inlineProps={inlineProps}

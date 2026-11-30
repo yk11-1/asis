@@ -66,6 +66,9 @@ export const useAtQuoteDepthCap = (): boolean => useContext(QuoteDepthContext) +
 export interface BlockquoteBlockProps {
   block: Block;
   roundHighlight?: BlockRoundHighlight;
+  onInspectRound?: (blockId: string, round: number) => void;
+  inspectableRounds?: readonly number[];
+  inspectedRound?: number | null;
   activeRoundFilter?: RoundFilter;
   onOpenLinkedDoc?: (path: string) => void;
   onOpenCodeFile?: (path: string) => void;
@@ -89,6 +92,9 @@ export interface BlockquoteBlockProps {
 export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({
   block,
   roundHighlight,
+  onInspectRound,
+  inspectableRounds,
+  inspectedRound,
   activeRoundFilter = 'all',
   ...inlineProps
 }) => {
@@ -106,6 +112,15 @@ export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({
           'data-asis-round': String(wholeRound),
           'data-asis-round-block': String(wholeRound),
           'data-asis-round-active': isRoundHighlightVisible(wholeRound, activeRoundFilter) ? 'true' : 'false',
+          'data-asis-round-interactive': isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 'true' : undefined,
+          role: isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 'button' : undefined,
+          tabIndex: isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 0 : undefined,
+          'aria-expanded': onInspectRound ? inspectedRound === wholeRound : undefined,
+          onKeyDown: (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && onInspectRound && isRoundHighlightVisible(wholeRound, activeRoundFilter) && (!inspectableRounds || inspectableRounds.includes(wholeRound)) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound(block.id, wholeRound); } },
+          onClick: (event: React.MouseEvent) => {
+            if (!onInspectRound || !isRoundHighlightVisible(wholeRound, activeRoundFilter) || (inspectableRounds && !inspectableRounds.includes(wholeRound)) || (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false)) return;
+            event.stopPropagation(); onInspectRound(block.id, wholeRound);
+          },
         }
       : {};
   const wholeBadge =
@@ -144,6 +159,10 @@ export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({
             <p key={i} className={i > 0 ? 'mt-2' : ''}>
               {segs && segs.length > 0 ? (
                 <RoundInlineSegments
+                  blockId={block.id}
+                  onInspectRound={onInspectRound}
+                  inspectableRounds={inspectableRounds}
+                  inspectedRound={inspectedRound}
                   segments={segs}
                   activeRoundFilter={activeRoundFilter}
                   inlineProps={inlineProps}

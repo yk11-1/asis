@@ -1,3 +1,4 @@
+import { computeRoundFeedbackContext, type RoundFeedbackEntryInput, type RoundFeedbackItem, type RoundRemovedItem } from '../utils/roundFeedbackContext';
 import { generateId } from '../utils/generateId';
 import React, { useRef, useState, useEffect, useLayoutEffect, useMemo, forwardRef, useImperativeHandle, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
@@ -553,6 +554,9 @@ export interface ViewerProps {
   hideDocumentActions?: boolean;
   /** Chronological saved snapshots (v1..vN) for cumulative round highlighting. */
   roundSnapshots?: readonly RoundSnapshot[];
+  roundFeedbackHistory?: readonly RoundFeedbackEntryInput[];
+  onHasActiveDraftChange?: (active: boolean) => void;
+  roundCloseIcon?: React.ReactNode;
   /** Optional controlled filter for round highlights ('all' | 'clean' | roundNumber). */
   roundFilter?: RoundFilter;
   /** Optional callback when the user switches the round highlight filter. */
@@ -1006,6 +1010,9 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
   belowTitle,
   hideDocumentActions = false,
   roundSnapshots,
+  roundFeedbackHistory,
+  onHasActiveDraftChange,
+  roundCloseIcon,
   roundFilter: controlledRoundFilter,
   onRoundFilterChange,
 }, ref) => {
@@ -1163,10 +1170,12 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
   viewerCommentPopoverRef.current = viewerCommentPopover;
   /** The part each diagram's composer is on while it is open (DiagramBlock's onComposerAnchor), for `peekComment`. */
   const diagramComposers = useRef(new Map<string, { blockId: string; anchor: DiagramAnchor }>());
+  const [hasDiagramComposerOpen, setHasDiagramComposerOpen] = useState(false);
   const onDiagramComposer = useCallback((blockId: string, where: 'inline' | 'popout', anchor: DiagramAnchor | null) => {
     const key = `${blockId}:${where}`;
     if (anchor) diagramComposers.current.set(key, { blockId, anchor });
     else diagramComposers.current.delete(key);
+    setHasDiagramComposerOpen(diagramComposers.current.size > 0);
   }, []);
   // Viewer-specific quick label state (code blocks)
   const [codeBlockQuickLabelPicker, setCodeBlockQuickLabelPicker] = useState<{
@@ -1965,6 +1974,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
 
   // Cumulative per-round highlights (Asis Fase 2 · R4): only active when 2+
   // chronological snapshots are supplied and at least one round has changes.
+  const hasActiveDraft = Boolean(toolbarState || viewerCommentPopover || hookCommentPopover || hookQuickLabelPicker || codeBlockQuickLabelPicker || hasDiagramComposerOpen || commentDrafts.length > 0);
+  useEffect(() => { onHasActiveDraftChange?.(hasActiveDraft); }, [onHasActiveDraftChange, hasActiveDraft]);
   const [internalRoundFilter, setInternalRoundFilter] = useState<RoundFilter>('all');
   const roundSnapshotsCount = roundSnapshots?.length ?? 0;
   useEffect(() => {
@@ -1988,19 +1999,105 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     return computeRoundHighlights(roundSnapshots, markdown, visibleBlocks);
   }, [roundSnapshots, markdown, visibleBlocks]);
 
+  const roundFeedbackContext = useMemo(() => {
+    if (!roundHighlights || !roundSnapshots || roundSnapshots.length < 2 || !roundFeedbackHistory?.length) return null;
+    return computeRoundFeedbackContext({ snapshots: roundSnapshots, feedbackHistory: roundFeedbackHistory, currentBlocks: visibleBlocks, roundHighlights });
+  }, [roundHighlights, roundSnapshots, roundFeedbackHistory, visibleBlocks]);
+  const availableRounds = [...new Set([...(roundHighlights?.rounds ?? []), ...(roundFeedbackContext?.removedItems.map(item => item.round) ?? [])])].sort((a, b) => a - b);
+  const [activeRoundInspect, setActiveRoundInspect] = useState<{ kind: 'block'; blockId: string; round: number } | { kind: 'removed'; id: string } | null>(null);
+  useEffect(() => { setActiveRoundInspect(null); }, [markdown]);
+  useEffect(() => {
+    setActiveRoundInspect(prev => {
+      if (!prev || activeRoundFilter === 'clean') return null;
+      const round = prev.kind === 'block' ? prev.round : roundFeedbackContext?.removedItems.find(item => item.id === prev.id)?.round;
+      return round && isRoundHighlightVisible(round, activeRoundFilter) ? prev : null;
+    });
+  }, [activeRoundFilter, roundFeedbackContext]);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setActiveRoundInspect(null); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+  const suppressNextRoundClickRef = useRef(false);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let down: { x: number; y: number } | null = null;
+    let clearTimer: ReturnType<typeof setTimeout> | undefined;
+    const onDown = (event: MouseEvent | PointerEvent) => {
+      down = { x: event.clientX, y: event.clientY };
+      suppressNextRoundClickRef.current = false;
+      if (clearTimer) clearTimeout(clearTimer);
+    };
+    const onUp = (event: MouseEvent) => {
+      if (!down) return;
+      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4;
+      down = null;
+      if (moved || window.getSelection()?.isCollapsed === false) {
+        suppressNextRoundClickRef.current = true;
+        clearTimer = setTimeout(() => { suppressNextRoundClickRef.current = false; }, 0);
+      }
+    };
+    container.addEventListener('pointerdown', onDown, true);
+    container.addEventListener('mousedown', onDown, true);
+    container.addEventListener('mouseup', onUp, true);
+    return () => {
+      container.removeEventListener('pointerdown', onDown, true);
+      container.removeEventListener('mousedown', onDown, true);
+      container.removeEventListener('mouseup', onUp, true);
+      if (clearTimer) clearTimeout(clearTimer);
+    };
+  }, []);
+  const inspectRound = (blockId: string, round: number) => {
+    if (suppressNextRoundClickRef.current) { suppressNextRoundClickRef.current = false; return; }
+    if (toolbarState) return;
+    if (!roundFeedbackContext?.byBlockId.get(blockId)?.some(item => item.round === round)) return;
+    setActiveRoundInspect(prev => prev?.kind === 'block' && prev.blockId === blockId && prev.round === round ? null : { kind: 'block', blockId, round });
+  };
+  const whyCard = (items: readonly (RoundFeedbackItem | RoundRemovedItem)[]) => {
+    const first = items[0];
+    if (!first) return null;
+    return <div className={`asis-round-why-card asis-round-r${roundPaletteIndex(first.round)} annotation-exclude`} data-asis-round-why-card="true" data-asis-round={first.round} data-pinpoint-ignore="" data-print-hide="">
+      <div><span className="asis-round-dot" /> {'matchKind' in first && first.matchKind === 'round' ? `Feedback de la ronda R${first.round}` : `Ronda ${first.round}`} · v{first.fromVersion} -&gt; v{first.toVersion}
+        <button type="button" aria-label="Cerrar" onClick={() => setActiveRoundInspect(null)}>{roundCloseIcon ?? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>}</button></div>
+      {items.map(item => <div key={item.id}><p>{item.why}</p>{item.previousText && <p className="asis-round-previous">En v{item.fromVersion} decía: &quot;{item.previousText}&quot;</p>}</div>)}
+    </div>;
+  };
+  const afterRoundBlock = (blockId: string | null) => <>
+    {blockId && activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && whyCard((roundFeedbackContext?.byBlockId.get(blockId) ?? []).filter(item => item.round === activeRoundInspect.round))}
+    {availableRounds.filter(round => isRoundHighlightVisible(round, activeRoundFilter)).map(round => {
+      const items = (roundFeedbackContext?.removedByAnchorBlockId.get(blockId) ?? []).filter(item => item.round === round);
+      if (!items.length) return null;
+      const id = items[0].id;
+      return <React.Fragment key={id}>
+        <button type="button" className={`asis-round-removed-chip asis-round-r${roundPaletteIndex(round)} annotation-exclude`} data-asis-round-removed-chip={id} data-asis-round={round} data-pinpoint-ignore="" aria-expanded={activeRoundInspect?.kind === 'removed' && activeRoundInspect.id === id} onClick={() => setActiveRoundInspect(prev => prev?.kind === 'removed' && prev.id === id ? null : { kind: 'removed', id })}><span className="asis-round-dot" /> {items.length === 1 ? 'Punto retirado' : `${items.length} puntos retirados`} en R{round}</button>
+        {activeRoundInspect?.kind === 'removed' && activeRoundInspect.id === id && whyCard(items)}
+      </React.Fragment>;
+    })}
+  </>;
+
   const wrapWholeBlockRound = (blockId: string, node: React.ReactNode): React.ReactNode => {
     const hl = roundHighlights?.byBlockId.get(blockId);
-    if (!hl || hl.wholeBlockRound === null) return node;
+    if (!hl || hl.wholeBlockRound === null) return <React.Fragment key={blockId}>{node}{afterRoundBlock(blockId)}</React.Fragment>;
     const r = hl.wholeBlockRound;
     const palette = roundPaletteIndex(r);
     const active = isRoundHighlightVisible(r, activeRoundFilter);
+    const interactive = active && roundFeedbackContext?.byBlockId.get(blockId)?.some(item => item.round === r);
     return (
-      <div
-        key={`round-wrap-${blockId}`}
+      <React.Fragment key={`round-wrap-${blockId}`}><div
         className={`relative asis-round-block asis-round-r${palette}`}
         data-asis-round={String(r)}
         data-asis-round-block={String(r)}
         data-asis-round-active={active ? 'true' : 'false'}
+        data-asis-round-interactive={interactive ? 'true' : undefined}
+        role={interactive ? 'button' : undefined}
+        tabIndex={interactive ? 0 : undefined}
+        aria-expanded={interactive ? activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && activeRoundInspect.round === r : undefined}
+        onKeyDown={interactive ? event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); inspectRound(blockId, r); } } : undefined}
+        onClick={interactive ? event => {
+          if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
+          event.stopPropagation(); inspectRound(blockId, r);
+        } : undefined}
       >
         {node}
         <span
@@ -2010,7 +2107,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
         >
           R{r}
         </span>
-      </div>
+      </div>{afterRoundBlock(blockId)}</React.Fragment>
     );
   };
 
@@ -2137,7 +2234,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
             )}
           </>
         )}
-        {roundHighlights && roundHighlights.rounds.length > 0 && (
+        {availableRounds.length > 0 && (
           <div
             className="asis-round-filter-bar annotation-exclude select-none"
             data-asis-round-filter-bar="true"
@@ -2155,7 +2252,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
             >
               Todas
             </button>
-            {roundHighlights.rounds.map((r) => {
+            {availableRounds.map((r) => {
               const palette = roundPaletteIndex(r);
               const selected = activeRoundFilter === r;
               return (
@@ -2185,6 +2282,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
         )}
         {frontmatter && <><div className="clear-right md:hidden" /><FrontmatterCard frontmatter={frontmatter} markdown={markdown} /></>}
         {!frontmatter && blocks.length > 0 && blocks[0].type !== 'heading' && <div className="mt-4" />}
+        {afterRoundBlock(null)}
         {withBelowTitle(groupBlocks(visibleBlocks).map(group =>
           group.type === 'list-group' ? (
             (() => {
@@ -2192,13 +2290,16 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
               return (
                 <div key={group.key} data-pinpoint-group="list" className="py-1 -mx-2 px-2">
                   {group.blocks.map((block, i) => (
-                    <BlockRenderer
+                    <React.Fragment key={block.id}><BlockRenderer
                       imageBaseDir={imageBaseDir}
                       onImageClick={onBlockImageClick}
                       key={block.id}
                       block={block}
                       roundHighlight={roundHighlights?.byBlockId.get(block.id)}
                       activeRoundFilter={activeRoundFilter}
+                      onInspectRound={roundFeedbackContext?.byBlockId.has(block.id) ? inspectRound : undefined}
+                      inspectableRounds={roundFeedbackContext?.byBlockId.get(block.id)?.map(item => item.round)}
+                      inspectedRound={activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === block.id ? activeRoundInspect.round : null}
                       orderedIndex={indices[i]}
                       onOpenLinkedDoc={onOpenLinkedDoc}
                       onOpenCodeFile={onOpenCodeFile}
@@ -2208,7 +2309,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                       repoHost={linkRepo?.host}
                       headingAnchorId={headingSlugMap.get(block.id)}
                       onNavigateAnchor={scrollToAnchor}
-                    />
+                    />{afterRoundBlock(block.id)}</React.Fragment>
                   ))}
                 </div>
               );
@@ -2365,6 +2466,9 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   block={group.block}
                   roundHighlight={roundHighlights?.byBlockId.get(group.block.id)}
                   activeRoundFilter={activeRoundFilter}
+                  onInspectRound={roundFeedbackContext?.byBlockId.has(group.block.id) ? inspectRound : undefined}
+                  inspectableRounds={roundFeedbackContext?.byBlockId.get(group.block.id)?.map(item => item.round)}
+                  inspectedRound={activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === group.block.id ? activeRoundInspect.round : null}
                   onOpenLinkedDoc={onOpenLinkedDoc}
                   onOpenCodeFile={onOpenCodeFile}
                   onNavigateAnchor={scrollToAnchor}
@@ -2407,7 +2511,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   </div>
                 );
               }
-              return rendered;
+              return <React.Fragment key={group.block.id}>{rendered}{afterRoundBlock(group.block.id)}</React.Fragment>;
             })()
           )
         ))}

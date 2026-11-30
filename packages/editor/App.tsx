@@ -8222,7 +8222,45 @@ const App: React.FC = () => {
 
   const hasUnifiedCommentDraft = activeCommentDraft.trim().length > 0;
   const unifiedNoteCount = allAnnotations.length - questionAnswerCount;
-  const hasUnsentUnifiedFeedback = questionAnswerCount > 0 || allAnnotations.length > 0 || hasUnifiedCommentDraft;
+  const [hasViewerActiveDraft, setHasViewerActiveDraft] = useState(false);
+  const hasUnsentUnifiedFeedback = questionAnswerCount > 0 || allAnnotations.length > 0 || hasUnifiedCommentDraft || hasViewerActiveDraft;
+  const canAutoAdoptUnifiedRef = useRef(false);
+  canAutoAdoptUnifiedRef.current = planner.isUnifiedMode && selectedDetailMatches && !hasUnsentUnifiedFeedback && !planner.conflict409 && !isEditingMarkdown && !isUnifiedSubmitting;
+  const autoAdoptedRoundRef = useRef<string | null>(null);
+  const failedAutoAdoptKeyRef = useRef<string | null>(null);
+  const prevSseConnectedRef = useRef(planner.isConnectedSse);
+  const incomingForAutoAdopt = planner.incomingUpdate?.plan.id === planner.selectedPlanId ? planner.incomingUpdate : null;
+  useEffect(() => {
+    autoAdoptedRoundRef.current = null;
+    failedAutoAdoptKeyRef.current = null;
+  }, [planner.selectedPlanId]);
+  useEffect(() => {
+    if (!prevSseConnectedRef.current && planner.isConnectedSse) {
+      failedAutoAdoptKeyRef.current = null;
+    }
+    prevSseConnectedRef.current = planner.isConnectedSse;
+  }, [planner.isConnectedSse]);
+  useEffect(() => {
+    if (!incomingForAutoAdopt) {
+      autoAdoptedRoundRef.current = null;
+      failedAutoAdoptKeyRef.current = null;
+      return;
+    }
+    if (!planner.isUnifiedMode || !selectedDetailMatches ||
+      incomingForAutoAdopt.viewingVersion >= incomingForAutoAdopt.latestVersion || hasUnsentUnifiedFeedback ||
+      planner.conflict409 || isEditingMarkdown || isUnifiedSubmitting) return;
+    const key = `${incomingForAutoAdopt.plan.id}:${incomingForAutoAdopt.latestVersion}`;
+    if (autoAdoptedRoundRef.current === key || failedAutoAdoptKeyRef.current === key) return;
+    autoAdoptedRoundRef.current = key;
+    void planner.adoptLatestAfterConflict({ shouldApply: () => canAutoAdoptUnifiedRef.current }).then((adopted) => {
+      if (!adopted && canAutoAdoptUnifiedRef.current) {
+        failedAutoAdoptKeyRef.current = key;
+      }
+    }).finally(() => {
+      if (autoAdoptedRoundRef.current === key) autoAdoptedRoundRef.current = null;
+    });
+  }, [planner.isUnifiedMode, planner.adoptLatestAfterConflict, planner.conflict409, planner.isConnectedSse, selectedDetailMatches,
+    incomingForAutoAdopt, hasUnsentUnifiedFeedback, isEditingMarkdown, isUnifiedSubmitting]);
   const unifiedApprovalKey =
     planner.isUnifiedMode && selectedDetailMatches && !activeUnifiedConflict && planner.selectedPlanDetail?.plan.activeGateId
       ? JSON.stringify([
@@ -9681,10 +9719,13 @@ const App: React.FC = () => {
                               onAskAI={canUseDocumentAskAI ? handleAskAI : undefined}
                               readOnly={documentReadOnly}
                               hideDocumentActions
+                              roundCloseIcon={<AsisV2Icon id="iconoir-xmark" />}
+                              onHasActiveDraftChange={setHasViewerActiveDraft}
+                              roundFeedbackHistory={planner.isUnifiedMode && selectedDetailMatches && !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode ? planner.selectedPlanDetail?.feedbackHistory : undefined}
                               roundSnapshots={
-                                !planner.isUnifiedMode && !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && roundSnapshots.length >= 2
-                                  ? roundSnapshots
-                                  : undefined
+                                planner.isUnifiedMode
+                                  ? (selectedDetailMatches && !linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && (planner.selectedPlanDetail?.roundSnapshots.length ?? 0) >= 2 ? planner.selectedPlanDetail?.roundSnapshots : undefined)
+                                  : (!linkedDocHook.isActive && !archive.archiveMode && !goalSetupMode && roundSnapshots.length >= 2 ? roundSnapshots : undefined)
                               }
                             />
                           )}

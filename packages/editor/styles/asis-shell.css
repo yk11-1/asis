@@ -2768,6 +2768,8 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
 .asis-round-block[data-asis-round-active="false"] {
   background-color: transparent;
   border-left-color: transparent;
+  border-left-width: 0;
+  padding: 0;
 }
 
 .asis-round-block[data-asis-round-active="false"] > .asis-round-block-badge {
@@ -4825,3 +4827,18 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   border-bottom: 1px solid var(--border, var(--asis-v2-border));
   padding-bottom: 0.35em;
 }
+
+.asis-round-hl[data-asis-round-interactive="true"],
+.asis-round-block[data-asis-round-interactive="true"] { cursor: pointer; }
+.asis-round-why-card, .asis-round-removed-chip { --round-color: var(--asis-r1-dot); --round-border: var(--asis-r1-border); }
+.asis-round-why-card.asis-round-r2, .asis-round-removed-chip.asis-round-r2 { --round-color: var(--asis-r2-dot); --round-border: var(--asis-r2-border); }
+.asis-round-why-card.asis-round-r3, .asis-round-removed-chip.asis-round-r3 { --round-color: var(--asis-r3-dot); --round-border: var(--asis-r3-border); }
+.asis-round-why-card.asis-round-r4, .asis-round-removed-chip.asis-round-r4 { --round-color: var(--asis-r4-dot); --round-border: var(--asis-r4-border); }
+.asis-round-why-card { border: 1px solid var(--asis-border); border-left: 3px solid var(--round-color); border-radius: 8px; padding: .75rem 1rem; margin: .5rem 0; color: var(--asis-text); background: var(--asis-surface-raised); box-shadow: var(--asis-popover-shadow); font-size: .875rem; }
+.asis-round-why-card > div:first-child { display: flex; align-items: center; gap: .45rem; color: var(--asis-text-muted); }
+.asis-round-why-card button { margin-left: auto; padding: .25rem; border-radius: 5px; color: var(--asis-text-muted); }
+.asis-round-why-card button:hover { background: var(--asis-surface); color: var(--asis-text); }
+.asis-round-why-card p { margin: .45rem 0 0; }
+.asis-round-why-card .asis-round-previous { color: var(--asis-text-muted); }
+.asis-round-removed-chip { display: flex; align-items: center; gap: .4rem; margin: .4rem 0; padding: .25rem .6rem; border: 1px solid var(--round-border); border-radius: 999px; background: var(--asis-surface); color: var(--asis-text-muted); font-size: .8rem; }
+.asis-round-removed-chip:hover { background: var(--asis-surface-raised); color: var(--asis-text); }

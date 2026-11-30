@@ -5,6 +5,7 @@ import React, { act, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ThemeProvider } from '@plannotator/ui/components/ThemeProvider';
 import { Viewer } from '@plannotator/ui/components/Viewer';
+import { parseMarkdownToBlocks } from '@plannotator/ui/utils/parser';
 import { configStore } from '@plannotator/ui/config';
 import { resetSkillCatalogCache } from '@plannotator/ui/utils/skillCatalog';
 import { resetStorageBackend, setStorageBackend } from '@plannotator/ui/utils/storage';
@@ -2237,7 +2238,7 @@ export interface PlannerApiMockController {
   getPlanState(planId: string): PlanRecord | undefined;
 }
 
-export function createPlannerApiMock(): PlannerApiMockController {
+export function createPlannerApiMock(withRoundFeedback = false): PlannerApiMockController {
   const calls: PlannerApiMockCall[] = [];
   const now = '2026-11-27T14:00:00.000Z';
 
@@ -2484,7 +2485,12 @@ export function createPlannerApiMock(): PlannerApiMockController {
         const planRounds = rounds.get(planId) ?? [];
         const currentRound = planRounds[planRounds.length - 1]!;
         const summaries = planRounds.map(({ content: _omit, ...meta }) => meta);
-        return Response.json({ plan, currentRound, rounds: summaries });
+        return Response.json({ plan, currentRound, rounds: summaries,
+          ...(withRoundFeedback ? {
+            roundSnapshots: planRounds.map(r => ({ version: r.version, plan: r.content, round: r.version > 1 ? r.version - 1 : null })),
+            feedbackHistory: [{ id: 'f1', version: 1, feedback: 'Improve the engine', annotations: [{ id: 'a1', type: 'COMMENT', originalText: 'Motor unificado', text: 'Improve the engine' }] }, { id: 'f2', version: 2, feedback: 'Add clarity' }],
+          } : {}),
+        });
       }
       if (method === 'DELETE') {
         plans.delete(planId);
@@ -2625,6 +2631,72 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
 
   afterAll(() => {
     restorePlannerGlobals();
+  });
+
+  test.skipIf(!hasDom)('round feedback opens only on a clean click and closes with Escape', async () => {
+    const before = 'Keep this.\n\nOld sentence.\n\nRemove this.';
+    const markdown = 'Keep this.\n\nNew sentence.';
+    host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'f', version: 1, feedback: '', annotations: [{ id: 'a', type: 'COMMENT', originalText: 'Old sentence.', text: 'Change it' }, { id: 'b', type: 'DELETION', originalText: 'Remove this.' }] }]} />));
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    const highlight = host.querySelector<HTMLElement>('[data-asis-round-interactive="true"]');
+    expect(highlight).not.toBeNull();
+    const selection = spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection);
+    await act(async () => highlight!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    selection.mockRestore();
+    await act(async () => highlight!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(host.querySelector('[data-asis-round-why-card]')).not.toBeNull();
+    await act(async () => highlight!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => {
+      highlight!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 }));
+      highlight!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 25, clientY: 10 }));
+      highlight!.click();
+    });
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => highlight!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Change it');
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Old sentence.');
+    expect(window.getComputedStyle(host.querySelector('[data-asis-round-why-card]')!).textDecorationLine).not.toContain('line-through');
+    await act(async () => highlight!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => highlight!.click());
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => host!.querySelector<HTMLElement>('[data-asis-round-removed-chip]')!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Remove this.');
+    expect(host.querySelector('del')).toBeNull();
+    await act(async () => host!.querySelector<HTMLElement>('[data-round-filter="clean"]')!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    expect(host.querySelector('[data-asis-round-removed-chip]')).toBeNull();
+  });
+
+  test.skipIf(!hasDom)('a deletion-only round groups removed points and clean mode hides them', async () => {
+    const before = 'Keep this.\n\nRemove first.\n\nRemove second.';
+    const markdown = 'Keep this.';
+    host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'f', version: 1, feedback: '', annotations: [{ id: 'a', type: 'DELETION', originalText: 'Remove first.' }, { id: 'b', type: 'DELETION', originalText: 'Remove second.' }] }]} />));
+    expect([...host.querySelectorAll('[data-asis-round-filter-bar] button')].map(b => b.textContent?.trim())).toEqual(['Todas', 'R1', 'Limpia']);
+    const chips = host.querySelectorAll<HTMLElement>('[data-asis-round-removed-chip]');
+    expect(chips).toHaveLength(1);
+    expect(chips[0].textContent).toContain('2 puntos retirados en R1');
+    await act(async () => chips[0].click());
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Remove first.');
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Remove second.');
+    await act(async () => host!.querySelector<HTMLElement>('[data-round-filter="clean"]')!.click());
+    expect(host.querySelector('[data-asis-round-removed-chip]')).toBeNull();
+  });
+
+  test.skipIf(!hasDom)('a highlighted code block opens its feedback below the block', async () => {
+    const before = '```ts\nconst old = 1;\n```';
+    const markdown = '```ts\nconst newer = 1;\n```';
+    host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'code', version: 1, feedback: 'Rename the variable' }]} />));
+    const block = host.querySelector<HTMLElement>('.asis-round-block[data-asis-round-interactive="true"]');
+    expect(block).not.toBeNull();
+    await act(async () => block!.click());
+    expect(block!.nextElementSibling?.getAttribute('data-asis-round-why-card')).toBe('true');
   });
 
   test.skipIf(!hasDom)(
@@ -3788,9 +3860,10 @@ describe('Unified planner App regressions', () => {
     question?: boolean;
     deferFeedback?: () => Promise<void>;
     t3Threads?: Record<string, { provider: string; threadId: string }>;
+    roundFeedback?: boolean;
   } = {}) {
     if (!App) throw new Error('DOM required');
-    const api = createPlannerApiMock();
+    const api = createPlannerApiMock(options.roundFeedback);
     const feedback: Array<{ feedback: string; annotations: unknown[]; idempotencyKey: string }> = [];
     const requests: string[] = [];
     previousUrl = window.location.href;
@@ -3940,6 +4013,26 @@ describe('Unified planner App regressions', () => {
     resetSkillCatalogCache();
     MockEventSource.reset();
     restorePlannerGlobals();
+  });
+
+  test.skipIf(!hasDom)('unified rounds arrive through SSE and preserve unsent feedback', async () => {
+    const { api } = await mountApp({ roundFeedback: true });
+    await act(async () => { api.bumpPlanVersion(planA, '# 🐙 Bloque 1\n\nMotor mejorado + SSE en vivo.\n'); });
+    await waitForCondition(() => host.textContent?.includes('Motor mejorado') === true, 'automatic adoption');
+    expect(host.querySelector('[data-asis-conflict-banner="true"]')).toBeNull();
+    expect(host.querySelector('.asis-round-r1[data-asis-round-active="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => { api.bumpPlanVersion(planA, '# 🐙 Bloque 1\n\nMotor mejorado + SSE claro en vivo.\n'); });
+    await waitForCondition(() => host.textContent?.includes('SSE claro') === true, 'second adoption');
+    expect(host.querySelector('.asis-round-r1[data-asis-round-active="true"]')).not.toBeNull();
+    expect(host.querySelector('.asis-round-r2[data-asis-round-active="true"]')).not.toBeNull();
+    expect([...host.querySelectorAll('[data-asis-round-filter-bar] button')].map(b => b.textContent?.trim())).toEqual(['Todas', 'R1', 'R2', 'Limpia']);
+    expect(host.querySelector('del')).toBeNull();
+    await attachAnnotation('Keep this draft');
+    await act(async () => { api.bumpPlanVersion(planA, '# New version awaiting review'); });
+    await waitForCondition(() => !!host.querySelector('[data-asis-conflict-adopt="true"]'), 'unsent feedback banner');
+    expect(host.textContent).toContain('SSE claro');
+    expect(host.textContent).toContain('Keep this draft');
   });
 
   test.skipIf(!hasDom)('the unified rail switches and deletes plans and the capsule opens the referenced skills', async () => {
