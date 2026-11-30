@@ -22,14 +22,14 @@ function getFaviconLink(): HTMLLinkElement | null {
   return document.head.querySelector<HTMLLinkElement>('link[rel="icon"]');
 }
 
-async function mount(manageFavicon = true): Promise<void> {
+async function mount(manageFavicon = true, fixedFaviconStyle?: 'squid'): Promise<void> {
   if (!hasDom) return;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
     root!.render(
-      <ThemeProvider manageFavicon={manageFavicon}>
+      <ThemeProvider manageFavicon={manageFavicon} fixedFaviconStyle={fixedFaviconStyle}>
         <div>App</div>
       </ThemeProvider>,
     );
@@ -72,6 +72,17 @@ describe('ThemeProvider favicon synchronization', () => {
       if (existing) existing.remove();
     }
     resetStorageBackend();
+  });
+
+  test.skipIf(!hasDom)('fixed favicon overrides a saved preference without changing it', async () => {
+    stored.set('plannotator-favicon', 'glass');
+    configStore.loadFromBackend();
+    await mount(true, 'squid');
+    expect(getFaviconLink()?.href).toBe(faviconDataUrl('squid'));
+    expect(getFaviconLink()?.type).toBe('image/svg+xml');
+    expect(getFaviconLink()?.getAttribute('sizes')).toBe('any');
+    expect(stored.get('plannotator-favicon')).toBe('glass');
+    configStore.set('faviconStyle', 'squid');
   });
 
   test.skipIf(!hasDom)('nothing stored upgrades the existing ICO link to the Asis SVG', async () => {

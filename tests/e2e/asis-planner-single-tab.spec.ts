@@ -1,3 +1,4 @@
+import { faviconDataUrl } from '../../packages/core/favicon';
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -35,6 +36,7 @@ test('canonical Planner URL and legacy redirect preserve the plan without errors
     const project = world.createProject('project-alpha');
     const gate = await world.pushPlan({ cwd: project, filePath: join(project, 'plan.md'), markdown: alpha });
     expect(gate.url).toBe(`${world.plannerUrl}?plan=${gate.planId}`);
+    await context.addCookies([{ name: 'plannotator-favicon', value: 'glass', url: world.plannerUrl }]);
     const page = await context.newPage();
     const errors = watchPlannerPageErrors(page);
     const legacyUrl = `${world.plannerUrl}planner?plan=${gate.planId}`;
@@ -50,6 +52,11 @@ test('canonical Planner URL and legacy redirect preserve the plan without errors
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
     const header = page.locator('[data-asis-v2-header]');
     await expect(header).toBeVisible();
+    const icon = page.locator('link[rel="icon"]');
+    await expect(icon).toHaveAttribute('type', 'image/svg+xml');
+    await expect(icon).toHaveAttribute('sizes', 'any');
+    await expect(icon).toHaveAttribute('href', faviconDataUrl('squid'));
+
     await expect(header.locator('[data-asis-branch-pill], [data-asis-branch-popover]')).toHaveCount(0);
     await expect(header.getByRole('button', { name: /copiar|renombrar|archivar/i })).toHaveCount(0);
     await header.locator('[data-asis-user-title]').first().click();

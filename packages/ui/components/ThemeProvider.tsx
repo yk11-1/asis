@@ -1,3 +1,4 @@
+import type { FaviconStyle } from '@plannotator/core/favicon-style';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { configStore } from '../config/configStore';
 import { readThemePairCookies, writeThemePairCookies } from '../config/settings';
@@ -155,6 +156,7 @@ interface ThemeProviderProps {
   defaultColorTheme?: string;
   /** Render this palette without changing saved palette preferences. */
   fixedColorTheme?: string;
+  fixedFaviconStyle?: FaviconStyle;
   /**
    * Where the mode is stored. Read when resolving the initial pair and written
    * by the legacy mirror, so a host's already-stored preference survives the
@@ -189,6 +191,7 @@ export function ThemeProvider({
   defaultTheme = 'light',
   defaultColorTheme = 'papel-puro',
   fixedColorTheme,
+  fixedFaviconStyle,
   storageKey = 'plannotator-theme',
   colorThemeStorageKey = 'plannotator-color-theme',
   manageFavicon = false,
@@ -223,6 +226,7 @@ export function ThemeProvider({
     // host's bundle (the guides.show viewer has a size budget). The page's first
     // frame already shows the chosen icon from the server's /favicon.ico. Glass
     // is a data URL of its .ico with its sizes, so the tab keeps the 16 or 32 frame.
+    const effectiveFaviconStyle = fixedFaviconStyle ?? faviconStyle;
     let cancelled = false;
     void import('@plannotator/core/favicon').then(({ faviconDataUrl, faviconLinkType }) => {
       if (cancelled) return;
@@ -232,15 +236,15 @@ export function ThemeProvider({
         link.rel = 'icon';
         document.head.appendChild(link);
       }
-      const { type, sizes } = faviconLinkType(faviconStyle);
+      const { type, sizes } = faviconLinkType(effectiveFaviconStyle);
       link.type = type;
       link.setAttribute('sizes', sizes);
-      link.href = faviconDataUrl(faviconStyle);
+      link.href = faviconDataUrl(effectiveFaviconStyle);
     });
     return () => {
       cancelled = true;
     };
-  }, [faviconStyle, manageFavicon]);
+  }, [faviconStyle, fixedFaviconStyle, manageFavicon]);
 
   // Hand the resolved pair to the store as a SEED, not a user choice: seeding
   // writes memory + cookies only. Routing it through set() would queue a

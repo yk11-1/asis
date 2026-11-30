@@ -8992,7 +8992,7 @@ const App: React.FC = () => {
   }
 
   return (
-    <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro" fixedColorTheme={isUnifiedPlannerRoute ? "papel-puro" : undefined} manageFavicon>
+    <ThemeProvider defaultTheme="light" defaultColorTheme="papel-puro" fixedColorTheme={isUnifiedPlannerRoute ? "papel-puro" : undefined} fixedFaviconStyle={isUnifiedPlannerRoute ? "squid" : undefined} manageFavicon>
       <AsisThemeModeSync />
       <TooltipProvider disableHoverableContent>
       <div
