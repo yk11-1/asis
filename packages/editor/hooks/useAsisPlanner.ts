@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PLANNER_MUTATION_EVENTS, subscribePlannerEvents } from './plannerSharedEvents';
 
 export type PlannerPlanStatus = 'waiting' | 'active' | 'approved' | 'settled';
 
@@ -174,16 +175,6 @@ export interface UseAsisPlannerResult {
 }
 
 const DEFAULT_BRANCH_NAMES = new Set(['main', 'master']);
-const SSE_MUTATION_EVENTS = [
-  'plan.upserted',
-  'plan.updated',
-  'plan.deleted',
-  'gate.opened',
-  'gate.resolved',
-  'gate.orphaned',
-] as const;
-const SSE_RECONNECT_BASE_MS = 1_000;
-const SSE_RECONNECT_MAX_MS = 10_000;
 const PROJECTS_REFRESH_COALESCE_MS = 50;
 const PLAN_DELETED = Symbol('plan deleted');
 
@@ -418,7 +409,6 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
   const planChangesRef = useRef(new Map<string, { sequence: number; plan: PlannerPlanDto | null }>());
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const initialLoadDoneRef = useRef(false);
-  const hadDisconnectRef = useRef(false);
   const detailSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
   const trackedControllersRef = useRef(new Map<AbortController, string | undefined>());
@@ -1397,7 +1387,6 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
         projectsTimerRef.current = null;
       }
       initialLoadDoneRef.current = false;
-      hadDisconnectRef.current = false;
       abortAllTracked();
       knownActiveGateByPlanRef.current.clear();
       planChangesRef.current.clear();
@@ -1411,33 +1400,29 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
     }
 
     let disposed = false;
-    let currentEs: EventSource | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let reconnectAttempt = 0;
+    let initialWorkspacePending = true;
+    let catchUpPending = false;
+
+    const refreshAfterGap = () => {
+      if (disposed || !mountedRef.current) return;
+      // A follower can hear from its leader before the initial URL selection is loaded.
+      // Let the initial snapshot finish so refresh cannot cancel that selection.
+      if (initialWorkspacePending) {
+        catchUpPending = true;
+        return;
+      }
+      for (const planId of [...detailCacheRef.current.keys()]) invalidatePlanDetail(planId);
+      if (selectedPlanIdRef.current) invalidatePlanDetail(selectedPlanIdRef.current);
+      void loadWorkspace('refresh');
+    };
 
     initialLoadDoneRef.current = false;
-    hadDisconnectRef.current = false;
-    void loadWorkspace('initial');
+    void loadWorkspace('initial').then(() => {
+      initialWorkspacePending = false;
+      if (catchUpPending) refreshAfterGap();
+    });
 
-    const cleanupEventSource = () => {
-      if (!currentEs) return;
-      currentEs.onopen = null;
-      currentEs.onerror = null;
-      currentEs.close();
-      currentEs = null;
-    };
-
-    const scheduleReconnect = () => {
-      if (disposed || reconnectTimer !== null) return;
-      const delayMs = Math.min(SSE_RECONNECT_BASE_MS * 2 ** reconnectAttempt, SSE_RECONNECT_MAX_MS);
-      reconnectAttempt += 1;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        if (!disposed) connectSse();
-      }, delayMs);
-    };
-
-    const handleMutationEvent = (eventType: (typeof SSE_MUTATION_EVENTS)[number], rawData: string) => {
+    const handleMutationEvent = (eventType: (typeof PLANNER_MUTATION_EVENTS)[number], rawData: string) => {
       if (disposed || !mountedRef.current) return;
       let parsed: PlannerSseMutationPayload | null = null;
       try {
@@ -1578,64 +1563,23 @@ export function useAsisPlanner({ enabled }: UseAsisPlannerOptions): UseAsisPlann
       }
     };
 
-    const connectSse = () => {
-      if (disposed || typeof EventSource === 'undefined') return;
-      cleanupEventSource();
-
-      const es = new EventSource('/api/planner/events');
-      currentEs = es;
-
-      const markConnected = () => {
-        if (disposed || !mountedRef.current || currentEs !== es) return;
-        reconnectAttempt = 0;
-        setIsConnectedSse(true);
-        if (hadDisconnectRef.current) {
-          hadDisconnectRef.current = false;
-          for (const planId of [...detailCacheRef.current.keys()]) invalidatePlanDetail(planId);
-          if (selectedPlanIdRef.current) invalidatePlanDetail(selectedPlanIdRef.current);
-          void loadWorkspace('refresh');
-        }
-      };
-
-      es.onopen = markConnected;
-      es.addEventListener('ready', markConnected);
-      es.addEventListener('heartbeat', markConnected);
-
-      for (const eventType of SSE_MUTATION_EVENTS) {
-        es.addEventListener(eventType, (evt) => {
-          if (disposed || currentEs !== es) return;
-          const messageEvent = evt as MessageEvent;
-          if (typeof messageEvent.data === 'string') {
-            handleMutationEvent(eventType, messageEvent.data);
-          }
-        });
-      }
-
-      es.onerror = () => {
-        if (disposed || !mountedRef.current || currentEs !== es) return;
-        hadDisconnectRef.current = true;
-        setIsConnectedSse(false);
-        const closedState = typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2;
-        if (es.readyState === closedState) {
-          cleanupEventSource();
-          scheduleReconnect();
-        }
-      };
-    };
-
-    connectSse();
+    const unsubscribe = subscribePlannerEvents({
+      onFrame(name, data) {
+        if (name !== 'ready' && name !== 'heartbeat') handleMutationEvent(name, data);
+      },
+      onStatus(connected) {
+        if (!disposed && mountedRef.current) setIsConnectedSse(connected);
+      },
+      onCatchUp: refreshAfterGap,
+    });
 
     return () => {
       disposed = true;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
       if (projectsTimerRef.current !== null) {
         clearTimeout(projectsTimerRef.current);
         projectsTimerRef.current = null;
       }
-      cleanupEventSource();
+      unsubscribe();
       abortAllTracked();
     };
   }, [

@@ -98,6 +98,8 @@ const SAVED_GLOBAL_KEYS = [
   'history',
   'HTMLElement',
   'EventSource',
+  'BroadcastChannel',
+  'navigator',
   'fetch',
   'IS_REACT_ACT_ENVIRONMENT',
 ] as const;
@@ -352,6 +354,62 @@ describe('derivePlanBranches', () => {
 });
 
 describe('useAsisPlanner', () => {
+  test('a follower catches up after initial URL selection and applies relayed mutations without opening SSE', async () => {
+    let broadcast!: (data: unknown) => void;
+    class LeaderChannel {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor() {
+        broadcast = data => this.onmessage?.({ data } as MessageEvent);
+      }
+      postMessage(message: { type: string }) {
+        if (message.type === 'join') {
+          queueMicrotask(() => broadcast({ type: 'leader', term: 'leader', connected: true }));
+        }
+      }
+      close() { this.onmessage = null; }
+    }
+    defineGlobalValue('BroadcastChannel', LeaderChannel);
+    defineGlobalValue('navigator', {
+      locks: {
+        request: (_name: string, options: LockOptions) => new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }),
+      },
+    });
+
+    const requested = makePlan();
+    const other = makePlan({ id: 'other', updatedAt: '2026-11-27T15:00:00.000Z' });
+    const round = makeRound(requested.version, '# Requested plan');
+    let finishInitial!: (response: Response) => void;
+    const initial = new Promise<Response>(resolve => { finishInitial = resolve; });
+    let plansReads = 0;
+    g.fetch = async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case '/api/planner/projects': return jsonResponse({ projects: [makeProject()] });
+        case '/api/planner/plans': return ++plansReads === 1 ? initial : jsonResponse({ plans: [requested, other] });
+        case '/api/planner/plans/plan-1':
+          return jsonResponse({ plan: requested, currentRound: round, rounds: [makeRoundSummary(round)] });
+        default: return jsonResponse({ error: 'not_found' }, 404);
+      }
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(4);
+    expect(mounted.state.isConnectedSse).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(plansReads).toBe(1);
+    await act(async () => finishInitial(jsonResponse({ plans: [requested] })));
+    await flushMicrotasks(6);
+    expect(plansReads).toBe(2);
+    expect(mounted.state.selectedPlanId).toBe(requested.id);
+    expect(mounted.state.plans.map(plan => plan.id)).toContain(other.id);
+
+    act(() => broadcast({
+      type: 'frame', term: 'leader', name: 'plan.deleted', data: JSON.stringify({ planId: other.id }),
+    }));
+    expect(mounted.state.plans.map(plan => plan.id)).toEqual([requested.id]);
+  });
+
   for (const [duringInitial, event] of [[false, 'plan.upserted'], [false, 'gate.opened'], [true, 'plan.upserted']] as const) {
     test(`loads a requested plan arriving via ${event} ${duringInitial ? 'during' : 'after'} the initial snapshot`, async () => {
       window.history.replaceState(null, '', '/planner?plan=plan-live');
