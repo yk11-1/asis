@@ -3757,6 +3757,9 @@ describe('Unified planner App regressions', () => {
   const planA = 'pln_alpha_bloque1';
   const planB = 'pln_alpha_feedcolors';
   const commentField = 'textarea[aria-label="Escribir comentario general"]';
+  const approveButton = '[data-asis-capsule-approve="true"]';
+  const feedbackButton = '[data-asis-capsule-feedback="true"]';
+  const questionChoice = 'fieldset[data-question-key] [data-question-option] input[type="radio"]';
   let root: Root | null = null;
   let host: HTMLElement;
   let previousUrl: string;
@@ -3768,6 +3771,8 @@ describe('Unified planner App regressions', () => {
   async function mountApp(options: {
     delivery?: 't3_thread' | 'stored';
     linkedDoc?: boolean;
+    question?: boolean;
+    deferFeedback?: () => Promise<void>;
   } = {}) {
     if (!App) throw new Error('DOM required');
     const api = createPlannerApiMock();
@@ -3801,12 +3806,16 @@ describe('Unified planner App regressions', () => {
       }
       if (url.pathname === `/api/planner/plans/${planA}/feedback` && init?.method === 'POST') {
         feedback.push(JSON.parse(String(init.body)));
+        if (options.deferFeedback) await options.deferFeedback();
         return Response.json({ ok: true, plan: api.getPlanState(planA), delivery: options.delivery });
       }
       const res = await api.fetch(input, init);
-      if (url.pathname === `/api/planner/plans/${planA}` && options.linkedDoc) {
+      if (url.pathname === `/api/planner/plans/${planA}` && (options.linkedDoc || options.question)) {
         const detail = await res.json();
-        detail.currentRound.content += '\n[Read design](./design.md)\n';
+        if (options.linkedDoc) detail.currentRound.content += '\n[Read design](./design.md)\n';
+        if (options.question) {
+          detail.currentRound.content += '\n\n:::question\nWhich rollout?\n\n- [ ] Start with a pilot\n- [ ] Roll out to everyone\n:::\n';
+        }
         return Response.json(detail);
       }
       return res;
@@ -3818,7 +3827,13 @@ describe('Unified planner App regressions', () => {
     await waitForCondition(() => !!host.querySelector(`[data-asis-plan-row="${planA}"] button[aria-current="page"]`),
       'the selected planner workspace');
     await waitForCondition(() => !!host.querySelector('h1')?.textContent?.includes('Bloque 1'), 'initial document');
-    return { options, feedback, requests };
+    return {
+      api,
+      options,
+      feedback,
+      requests,
+      approvals: () => api.calls.filter(({ method, path }) => method === 'POST' && path.endsWith('/decision')),
+    };
   }
 
   async function click<T extends HTMLElement>(selector: string) {
@@ -3832,6 +3847,28 @@ describe('Unified planner App regressions', () => {
     const field = host.querySelector<HTMLTextAreaElement>(commentField);
     expect(field).not.toBeNull();
     return field!;
+  }
+
+  function approvalGuard() {
+    return document.querySelector('[role="alertdialog"]');
+  }
+
+  async function chooseGuardAction(label: string) {
+    const button = [...(approvalGuard()?.querySelectorAll('button') ?? [])]
+      .find((candidate) => candidate.textContent?.trim() === label);
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+  }
+
+  async function pressKey(target: EventTarget, key: string, ctrlKey = false) {
+    await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', {
+      key, ctrlKey, bubbles: true, cancelable: true,
+    })));
+  }
+
+  async function attachAnnotation(text: string) {
+    await setInputText(await openDrawer(), text);
+    await click('[data-asis-drawer-attach="true"]');
   }
 
   async function switchPlan(id: string, heading: string) {
@@ -3852,6 +3889,197 @@ describe('Unified planner App regressions', () => {
     resetSkillCatalogCache();
     MockEventSource.reset();
     restorePlannerGlobals();
+  });
+
+  test.skipIf(!hasDom)('clean unified approval submits with one click, including a whitespace-only draft', async () => {
+    const { approvals } = await mountApp({ question: true });
+    await setInputText(await openDrawer(), '   ');
+    await click(approveButton);
+    expect(approvalGuard()).toBeNull();
+    expect(approvals().map(({ body }) => body)).toEqual([{ approved: true, expectedVersion: 1 }]);
+  });
+
+  test.skipIf(!hasDom)('the approve shortcut submits a clean plan directly', async () => {
+    const { approvals } = await mountApp();
+    await pressKey(document.body, 'Enter', true);
+    expect(approvalGuard()).toBeNull();
+    expect(approvals().map(({ body }) => body)).toEqual([{ approved: true, expectedVersion: 1 }]);
+  });
+
+  test.skipIf(!hasDom)('the approve shortcut protects an answer and offers to send it', async () => {
+    const { approvals, feedback } = await mountApp({ question: true, delivery: 't3_thread' });
+    await click(questionChoice);
+    expect(host.querySelector(feedbackButton)?.textContent?.trim()).toBe('Enviar respuestas');
+
+    await pressKey(document.body, 'Enter', true);
+    expect(approvalGuard()?.textContent).toContain('1 respuesta');
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(0);
+
+    await chooseGuardAction('Enviar respuestas');
+    expect(approvalGuard()).toBeNull();
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(1);
+    expect(feedback[0]?.feedback).toContain('Start with a pilot');
+    expect(feedback[0]?.annotations).toHaveLength(1);
+  });
+
+  test.skipIf(!hasDom)('an annotation alone requires explicit approval without sending', async () => {
+    const { approvals, feedback } = await mountApp();
+    await attachAnnotation('Keep the rollout gradual.');
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('1 anotación');
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(0);
+
+    await chooseGuardAction('Aprobar sin enviar');
+    expect(approvalGuard()).toBeNull();
+    expect(approvals().map(({ body }) => body)).toEqual([{ approved: true, expectedVersion: 1 }]);
+    expect(feedback).toHaveLength(0);
+  });
+
+  test.skipIf(!hasDom)('Cancel and Escape keep a draft, and sending from the guard includes the draft, annotation and answer', async () => {
+    const { approvals, feedback } = await mountApp({ question: true, delivery: 't3_thread' });
+    const draft = 'Please also include a fallback.';
+    await setInputText(await openDrawer(), draft);
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('comentario en borrador');
+    expect(approvals()).toHaveLength(0);
+    await chooseGuardAction('Cancelar');
+    expect(approvalGuard()).toBeNull();
+    expect((await openDrawer()).value).toBe(draft);
+
+    const annotation = 'Document the rollout criteria.';
+    await attachAnnotation(annotation);
+    await setInputText(await openDrawer(), draft);
+    await click(questionChoice);
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('1 respuesta');
+    expect(approvalGuard()?.textContent).toContain('1 anotación');
+    await pressKey(document.activeElement!, 'Escape');
+    expect(approvalGuard()).toBeNull();
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(0);
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(true);
+    expect((await openDrawer()).value).toBe(draft);
+
+    await click(approveButton);
+    await chooseGuardAction('Enviar feedback');
+    expect(approvalGuard()).toBeNull();
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(1);
+    for (const text of [draft, annotation, 'Start with a pilot']) {
+      expect(feedback[0]?.feedback).toContain(text);
+    }
+    expect(feedback[0]?.annotations).toHaveLength(2);
+  });
+
+  test.skipIf(!hasDom)('switching plans or receiving a new round closes the approval guard and preserves unsent question answers by plan and round', async () => {
+    const { api, approvals, feedback } = await mountApp({ question: true, delivery: 't3_thread' });
+    const draft = 'Revisit the rollback steps.';
+    await click(questionChoice);
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(true);
+    await setInputText(await openDrawer(), draft);
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('1 respuesta');
+
+    await switchPlan(planB, 'feedcolors');
+    expect(approvalGuard()).toBeNull();
+    expect(host.querySelector<HTMLInputElement>(questionChoice)).toBeNull();
+
+    await switchPlan(planA, 'Bloque 1');
+    expect(approvalGuard()).toBeNull();
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(true);
+    expect((await openDrawer()).value).toBe(draft);
+
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('1 respuesta');
+    await chooseGuardAction('Enviar feedback');
+    expect(approvalGuard()).toBeNull();
+    expect(feedback).toHaveLength(1);
+    expect(feedback[0]?.feedback).toContain('Start with a pilot');
+    expect(feedback[0]?.feedback).toContain(draft);
+    expect(feedback[0]?.annotations).toHaveLength(1);
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(false);
+
+    // Sent answers stay cleared after another switch away and back.
+    await switchPlan(planB, 'feedcolors');
+    await switchPlan(planA, 'Bloque 1');
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(false);
+
+    // A new round closes the guard and does not carry over prior round answers.
+    await click(questionChoice);
+    await click(approveButton);
+    expect(approvalGuard()).not.toBeNull();
+    await act(async () => { api.bumpPlanVersion(planA, '# Revised plan'); });
+    expect(approvalGuard()).toBeNull();
+    expect(host.querySelector('[data-asis-conflict-adopt="true"]')).not.toBeNull();
+    await click('[data-asis-conflict-adopt="true"]');
+    await click('[data-asis-conflict-adopt="true"]');
+    await waitForCondition(() => host.textContent?.includes('Revised plan') === true, 'adopted v2');
+    expect(host.querySelector<HTMLInputElement>(questionChoice)?.checked).toBe(false);
+    expect(approvals()).toHaveLength(0);
+    expect(feedback).toHaveLength(1);
+  });
+
+  test.skipIf(!hasDom)('editing a question answer while feedback delivery is pending preserves the newer choice after completion', async () => {
+    let releaseDelivery: (() => void) | null = null;
+    const { approvals, feedback } = await mountApp({
+      question: true,
+      delivery: 't3_thread',
+      deferFeedback: () => new Promise<void>((resolve) => { releaseDelivery = resolve; }),
+    });
+    const choices = () => [...host.querySelectorAll<HTMLInputElement>(questionChoice)];
+    expect(choices()).toHaveLength(2);
+
+    // Select the first choice and start feedback delivery.
+    await act(async () => choices()[0]!.click());
+    expect(choices()[0]?.checked).toBe(true);
+    await click(feedbackButton);
+    await waitForCondition(() => releaseDelivery !== null && feedback.length === 1, 'deferred feedback request');
+    expect(feedback[0]?.feedback).toContain('Start with a pilot');
+
+    // Change the choice while delivery is still in flight, then complete delivery.
+    await act(async () => choices()[1]!.click());
+    expect(choices()[1]?.checked).toBe(true);
+    await act(async () => { releaseDelivery?.(); releaseDelivery = null; });
+    await settleDom();
+
+    // Completion must not erase the newer choice; it stays checked, guarded, and sendable across switches.
+    expect(choices()[0]?.checked).toBe(false);
+    expect(choices()[1]?.checked).toBe(true);
+    await switchPlan(planB, 'feedcolors');
+    await switchPlan(planA, 'Bloque 1');
+    expect(choices()[1]?.checked).toBe(true);
+
+    await click(approveButton);
+    expect(approvalGuard()?.textContent).toContain('1 respuesta');
+    expect(approvals()).toHaveLength(0);
+
+    // Sending the edited choice clears it once delivery finishes without further edits.
+    await chooseGuardAction('Enviar respuestas');
+    await waitForCondition(() => releaseDelivery !== null && feedback.length === 2, 'second feedback request');
+    expect(feedback[1]?.feedback).toContain('Roll out to everyone');
+    await act(async () => { releaseDelivery?.(); releaseDelivery = null; });
+    await settleDom();
+    expect(choices()[1]?.checked).toBe(false);
+  });
+
+  test.skipIf(!hasDom)('a 409 on approval leaves the guard closed and keeps the draft for the conflict flow', async () => {
+    const { api, approvals, feedback } = await mountApp();
+    const draft = 'Verify the recovery steps.';
+    await setInputText(await openDrawer(), draft);
+    await click(approveButton);
+    expect(approvalGuard()).not.toBeNull();
+    api.bumpPlanVersion(planA, '# Revised plan', { silent: true });
+
+    await chooseGuardAction('Aprobar sin enviar');
+    await waitForCondition(() => host.querySelector('[data-asis-conflict-adopt="true"]')?.textContent?.includes('Cargar v2') === true,
+      '409 conflict prompt');
+    expect(approvalGuard()).toBeNull();
+    expect(approvals().map(({ body }) => body)).toEqual([{ approved: true, expectedVersion: 1 }]);
+    expect(feedback).toHaveLength(0);
+    expect((await openDrawer()).value).toBe(draft);
   });
 
   test.skipIf(!hasDom)('drawer clears a padded draft on delivery and preserves a failed clipboard intent for retry', async () => {

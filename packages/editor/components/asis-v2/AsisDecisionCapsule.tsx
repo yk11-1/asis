@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Annotation } from '@plannotator/ui/types';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@plannotator/ui/components/ui/dialog';
 import {
   AsisV2Icon,
   type AsisV2ApprovalOption,
@@ -39,6 +40,11 @@ export interface AsisDecisionCapsuleProps {
   approveLabel?: string;
   approveTitle?: string;
   approveDisabled?: boolean;
+  approveGuard?: {
+    summary: string;
+    onCancel: () => void;
+    onConfirm: () => void;
+  };
   approvalOptions?: AsisV2ApprovalOption[];
   isSubmitting?: boolean;
   commentDraft?: string;
@@ -95,6 +101,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   approveLabel,
   approveTitle,
   approveDisabled = false,
+  approveGuard,
   approvalOptions,
   isSubmitting = false,
   commentDraft: controlledDraft,
@@ -107,6 +114,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const optionsTriggerRef = useRef<HTMLButtonElement>(null);
   const optionsMenuRef = useRef<HTMLDivElement>(null);
+  const cancelApprovalRef = useRef<HTMLButtonElement>(null);
 
   const [floatingPos, setFloatingPos] = useState<FloatingPosition | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -142,6 +150,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
 
   const isDetached = floatingPos !== null;
   const isConflict = conflict !== null;
+  const activeApproveGuard = approveDisabled || isConflict || isSubmitting ? undefined : approveGuard;
   const cannotSendFeedback = feedbackDisabled || isSubmitting || isConflict;
   const drawerSendDisabled =
     cannotSendFeedback ||
@@ -234,7 +243,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
 
   // Close comment drawer or approval options on Escape / outside click
   useEffect(() => {
-    if (!drawerOpen && !optionsOpen) return;
+    if (activeApproveGuard || (!drawerOpen && !optionsOpen)) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
@@ -269,7 +278,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('click', handleClick);
     };
-  }, [drawerOpen, optionsOpen]);
+  }, [activeApproveGuard, drawerOpen, optionsOpen]);
 
   const applyDragMove = useCallback(
     (clientX: number, clientY: number, pointerId: number) => {
@@ -595,6 +604,52 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
           </div>
         )}
       </div>
+
+      {activeApproveGuard && (
+        <Dialog
+          open
+          disablePointerDismissal
+          onOpenChange={(open) => {
+            if (!open) activeApproveGuard.onCancel();
+          }}
+        >
+          <DialogContent
+            role="alertdialog"
+            hideClose
+            initialFocus={cancelApprovalRef}
+            className="max-w-md gap-3 p-5 transition-none"
+            data-plannotator-confirm-dialog="true"
+          >
+            <DialogTitle className="flex items-center gap-2">
+              <AsisV2Icon id="iconoir-warning-triangle" size={18} />
+              Feedback sin enviar
+            </DialogTitle>
+            <DialogDescription>
+              Tienes {activeApproveGuard.summary} sin enviar. Si apruebas ahora, el agente no recibirá ese feedback.
+            </DialogDescription>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button ref={cancelApprovalRef} type="button" className="asis-v2-btn" onClick={activeApproveGuard.onCancel}>
+                Cancelar
+              </button>
+              <button type="button" className="asis-v2-btn" onClick={activeApproveGuard.onConfirm}>
+                Aprobar sin enviar
+              </button>
+              <button
+                type="button"
+                className="asis-v2-btn asis-v2-btn-primary"
+                disabled={cannotSendFeedback || !onFeedback}
+                onClick={() => {
+                  activeApproveGuard.onCancel();
+                  void handleCapsuleFeedbackClick();
+                }}
+              >
+                <AsisV2Icon id="iconoir-send" size={13} />
+                {feedbackLabel === 'Feedback' ? 'Enviar feedback' : feedbackLabel}
+              </button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* Optional Approval Options Menu */}
       {optionsOpen && approvalOptions && approvalOptions.length > 0 && (

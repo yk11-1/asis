@@ -191,6 +191,11 @@ export async function startAsisPlannerWorld(prefix = 'asis-planner-e2e-') {
         if (!plan?.activeGateId) throw new Error(`No waiting gate for ${planId}`);
         return request(`/api/planner/gates/${plan.activeGateId}/decision`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved: true, expectedVersion: plan.version }) });
       },
+      async waitForDecision(gateId: string, signal: AbortSignal): Promise<{
+        gateId: string; planId: string; version: number; approved: boolean; feedback?: string; annotations?: unknown[];
+      }> {
+        return request(`/api/planner/gates/${gateId}/wait`, { headers: { Authorization: `Bearer ${token}` }, signal });
+      },
       async listPlans() { return await request('/api/planner/plans'); },
       close,
     };

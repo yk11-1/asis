@@ -2778,18 +2778,55 @@ const App: React.FC = () => {
   const selectedDetailMatches = Boolean(
     planner.selectedPlanDetail && planner.selectedPlanDetail.plan.id === planner.selectedPlanId,
   );
+  const unifiedRoundKey =
+    planner.isUnifiedMode && selectedDetailMatches && planner.selectedPlanDetail
+      ? `${planner.selectedPlanDetail.plan.id}:v${planner.selectedPlanDetail.currentRound.version}`
+      : null;
   const selectedPlanIdRef = useRef(planner.selectedPlanId);
+  const activeUnifiedRoundKeyRef = useRef<string | null>(unifiedRoundKey);
+  const questionAnswersByRoundRef = useRef<Map<string, Annotation[]>>(new Map());
   useLayoutEffect(() => {
     const previousId = selectedPlanIdRef.current;
+    const previousRoundKey = activeUnifiedRoundKeyRef.current;
     selectedPlanIdRef.current = planner.selectedPlanId;
-    if (planner.isUnifiedMode && previousId && previousId !== planner.selectedPlanId) {
+    activeUnifiedRoundKeyRef.current = unifiedRoundKey;
+    if (!planner.isUnifiedMode) {
+      questionAnswersByRoundRef.current.clear();
+      return;
+    }
+
+    const planChanged = Boolean(previousId && previousId !== planner.selectedPlanId);
+    const roundChanged = previousRoundKey !== unifiedRoundKey;
+    if (roundChanged && previousRoundKey) {
+      const savedAnswers = annotationsRef.current.filter(isQuestionAnswerRow);
+      if (savedAnswers.length > 0) {
+        questionAnswersByRoundRef.current.set(previousRoundKey, savedAnswers);
+      } else {
+        questionAnswersByRoundRef.current.delete(previousRoundKey);
+      }
+    }
+
+    if (planChanged) {
       if (linkedDocHook.isActive) linkedDocHook.back({ restoreScroll: false });
-      setAnnotations([]);
+      const restored = unifiedRoundKey ? (questionAnswersByRoundRef.current.get(unifiedRoundKey) ?? []) : [];
+      annotationsRef.current = restored;
+      setAnnotations(restored);
       setGlobalAttachments([]);
       setSelectedAnnotationId(null);
       annotationHistory.clear();
+    } else if (roundChanged) {
+      const restored = unifiedRoundKey ? (questionAnswersByRoundRef.current.get(unifiedRoundKey) ?? []) : [];
+      const nonAnswers = annotationsRef.current.filter((item) => !isQuestionAnswerRow(item));
+      const next = [...nonAnswers, ...restored];
+      const same =
+        next.length === annotationsRef.current.length &&
+        next.every((item, idx) => item === annotationsRef.current[idx]);
+      if (!same) {
+        annotationsRef.current = next;
+        setAnnotations(next);
+      }
     }
-  }, [planner.selectedPlanId, planner.isUnifiedMode, annotationHistory]);
+  }, [planner.selectedPlanId, planner.isUnifiedMode, unifiedRoundKey, annotationHistory]);
 
   // Synchronize markdown/blocks/frontmatter with the active Unified Planner round.
   const lastUnifiedPlanSyncRef = useRef<string | null>(null);
@@ -8241,6 +8278,27 @@ const App: React.FC = () => {
     selectedDetailMatches,
   ]);
 
+  const hasUnifiedCommentDraft = activeCommentDraft.trim().length > 0;
+  const unifiedNoteCount = allAnnotations.length - questionAnswerCount;
+  const hasUnsentUnifiedFeedback = questionAnswerCount > 0 || allAnnotations.length > 0 || hasUnifiedCommentDraft;
+  const unifiedApprovalKey =
+    planner.isUnifiedMode && selectedDetailMatches && !activeUnifiedConflict && planner.selectedPlanDetail?.plan.activeGateId
+      ? JSON.stringify([
+          planner.selectedPlanId,
+          planner.selectedPlanDetail.currentRound.version,
+          planner.selectedPlanDetail.plan.activeGateId,
+        ])
+      : null;
+  const [pendingUnifiedApproval, setPendingUnifiedApproval] = useState<string | null>(null);
+  const closeUnifiedApproval = useCallback(() => setPendingUnifiedApproval(null), []);
+  useEffect(closeUnifiedApproval, [closeUnifiedApproval, hasUnsentUnifiedFeedback, unifiedApprovalKey]);
+  const showUnifiedApprovalGuard =
+    pendingUnifiedApproval !== null && pendingUnifiedApproval === unifiedApprovalKey && hasUnsentUnifiedFeedback;
+  const unifiedFeedbackLabel =
+    planner.isUnifiedMode && answersOnlyFeedback && !hasUnifiedCommentDraft
+      ? 'Enviar respuestas'
+      : undefined;
+
   const handleOpenNotificationPlan = useCallback(
     (notificationId: string) => {
       void planner.openNotificationPlan(notificationId).then(() => {
@@ -8284,7 +8342,18 @@ const App: React.FC = () => {
       detail.currentRound.version < completedAdoption.version
     ) return;
 
-    setAnnotations((prev) => prev.filter((item) => !completedAdoption.annotationIds.includes(item.id)));
+    const adoptedRoundKey = `${completedAdoption.planId}:v${detail.currentRound.version}`;
+    const planKeyPrefix = `${completedAdoption.planId}:v`;
+    for (const key of [...questionAnswersByRoundRef.current.keys()]) {
+      if (key.startsWith(planKeyPrefix) && key !== adoptedRoundKey) {
+        questionAnswersByRoundRef.current.delete(key);
+      }
+    }
+    setAnnotations((prev) => {
+      const next = prev.filter((item) => !completedAdoption.annotationIds.includes(item.id));
+      annotationsRef.current = next;
+      return next;
+    });
     setGlobalAttachments((prev) => prev.filter((item) => !completedAdoption.attachmentPaths.includes(item.path)));
     setSelectedAnnotationId(null);
     annotationHistory.clear();
@@ -8303,12 +8372,17 @@ const App: React.FC = () => {
     showAsisToast,
   ]);
 
-  const handleUnifiedApprove = useCallback(async () => {
+  const handleUnifiedApprove = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
     if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return;
     if (!planner.selectedPlanDetail?.plan.activeGateId) {
       showAsisToast('warn', 'No hay una compuerta activa para aprobar este plan.');
       return;
     }
+    if (!force && hasUnsentUnifiedFeedback) {
+      setPendingUnifiedApproval(unifiedApprovalKey);
+      return;
+    }
+    closeUnifiedApproval();
     setIsUnifiedSubmitting(true);
     try {
       const result = await planner.submitDecision({ approved: true });
@@ -8322,7 +8396,16 @@ const App: React.FC = () => {
     } finally {
       setIsUnifiedSubmitting(false);
     }
-  }, [activeUnifiedConflict, isUnifiedSubmitting, planner, selectedDetailMatches, showAsisToast]);
+  }, [
+    activeUnifiedConflict,
+    closeUnifiedApproval,
+    hasUnsentUnifiedFeedback,
+    isUnifiedSubmitting,
+    planner,
+    selectedDetailMatches,
+    showAsisToast,
+    unifiedApprovalKey,
+  ]);
 
   const [feedbackDeliveryNotes, setFeedbackDeliveryNotes] = useState<Record<string, string>>({});
   const feedbackIntentRef = useRef<{ signature: string; key: string } | null>(null);
@@ -8349,6 +8432,13 @@ const App: React.FC = () => {
         feedbackIntentRef.current = { signature, key: crypto.randomUUID() };
       }
 
+      const submittedRoundKey = `${submittedPlanId}:v${detail.currentRound.version}`;
+      const submittedSnapshotsById = new Map(allAnnotations.map((item) => [item.id, JSON.stringify(item)]));
+      const matchesSubmitted = (item: Annotation) => {
+        const snapshot = submittedSnapshotsById.get(item.id);
+        return snapshot !== undefined && JSON.stringify(item) === snapshot;
+      };
+
       setIsUnifiedSubmitting(true);
       try {
         const result = await planner.submitFeedback({
@@ -8364,9 +8454,18 @@ const App: React.FC = () => {
           }
           feedbackIntentRef.current = null;
           setCommentDraftsByPlanId((prev) => prev[submittedPlanId]?.trim() === trimmedExtra ? { ...prev, [submittedPlanId]: '' } : prev);
-          if (selectedPlanIdRef.current === submittedPlanId) {
-            const submittedIds = new Set(allAnnotations.map((item) => item.id));
-            setAnnotations((prev) => prev.filter((item) => !submittedIds.has(item.id)));
+          const savedRoundAnswers = questionAnswersByRoundRef.current.get(submittedRoundKey);
+          if (savedRoundAnswers) {
+            const remaining = savedRoundAnswers.filter((item) => !matchesSubmitted(item));
+            if (remaining.length > 0) questionAnswersByRoundRef.current.set(submittedRoundKey, remaining);
+            else questionAnswersByRoundRef.current.delete(submittedRoundKey);
+          }
+          if (activeUnifiedRoundKeyRef.current === submittedRoundKey) {
+            setAnnotations((prev) => {
+              const next = prev.filter((item) => !matchesSubmitted(item));
+              annotationsRef.current = next;
+              return next;
+            });
           }
           showAsisToast('ok', result.delivery === 'stored' ? (result.deliveryNote === 't3_unreachable' ? 'Hilo T3 no alcanzable; feedback guardado y copiado' : result.deliveryNote === 't3_thread_gone' ? 'Hilo T3 no disponible; feedback guardado y copiado' : 'Feedback guardado y copiado') : result.delivery === 'inbox' ? (result.wakes ? 'Feedback enviado al Inbox; se notificó al agente' : 'Feedback enviado al Inbox') : result.delivery === 't3_thread' ? 'Feedback enviado al hilo T3' : 'Feedback enviado a la compuerta');
         } else if (result.conflict409) {
@@ -8393,8 +8492,20 @@ const App: React.FC = () => {
   );
 
   unifiedShortcutRef.current = () => {
-    if (!activeUnifiedConflict) void handleUnifiedApprove();
+    void handleUnifiedApprove();
   };
+
+  const unifiedApprovalGuard = showUnifiedApprovalGuard ? {
+    summary: new Intl.ListFormat('es').format([
+      ...(questionAnswerCount ? [`${questionAnswerCount} ${questionAnswerCount === 1 ? 'respuesta' : 'respuestas'}`] : []),
+      ...(unifiedNoteCount > 0
+        ? [`${unifiedNoteCount} ${unifiedNoteCount === 1 ? 'anotación' : 'anotaciones'}`]
+        : []),
+      ...(hasUnifiedCommentDraft ? ['un comentario en borrador'] : []),
+    ]),
+    onCancel: closeUnifiedApproval,
+    onConfirm: () => { void handleUnifiedApprove({ force: true }); },
+  } : undefined;
 
   const handleTogglePlanPin = useCallback(
     (planId: string, nextPinned: boolean) => {
@@ -9115,7 +9226,7 @@ const App: React.FC = () => {
                     }
                     handleLegacyFeedback();
                   }}
-                  feedbackLabel="Feedback"
+                  feedbackLabel={unifiedFeedbackLabel}
                   feedbackTitle={capsuleFeedbackTitle}
                   feedbackDisabled={capsuleFeedbackDisabled}
                   hasActiveGate={planner.isUnifiedMode ? hasActiveUnifiedGate : true}
@@ -9129,6 +9240,7 @@ const App: React.FC = () => {
                   approveLabel={capsuleApproveLabel}
                   approveTitle={capsuleApproveTitle}
                   approveDisabled={capsuleApproveDisabled}
+                  approveGuard={unifiedApprovalGuard}
                   approvalOptions={capsuleApprovalOptions}
                   isSubmitting={
                     planner.isUnifiedMode
