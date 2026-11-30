@@ -224,7 +224,7 @@ export function createPlannerRouter({
           if (!result) return fail("plan_not_found", 404);
           const [feedbackTarget, feedbackHistory] = await Promise.all([
             resolveFeedbackTarget(result.plan, { inboxBridge, isT3Reachable: reachability.read }),
-            store.listPlanFeedback(id),
+            store.listPlanFeedback(id).catch(() => []),
           ]);
           const pendingFeedback = feedbackHistory.filter((entry) => entry.delivery === "stored");
           return Response.json({

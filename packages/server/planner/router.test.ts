@@ -890,3 +890,28 @@ test("browser launch cooldown expires according to its injected clock", async ()
     expect((await open('third')).shouldOpenBrowser).toBe(true);
   } finally { gateHub.stop(); sse.closeAll(); }
 });
+
+test("plan detail exposes bounded ordered snapshots", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore({ dataDir: root });
+  const first = await store.upsertPlanRound({ cwd: root, filePath: "plan.md", markdown: "v1" });
+  for (let version = 2; version <= 14; version++) {
+    await store.upsertPlanRound({ cwd: root, explicitPlanId: first.plan.id, markdown: `v${version}` });
+  }
+  const { request } = await fixture(root, store);
+  const detail = await (await request(`/plans/${first.plan.id}`)).json();
+  expect(detail.roundSnapshots).toEqual(Array.from({ length: 12 }, (_, i) => ({ version: i + 3, plan: `v${i + 3}`, round: null })));
+});
+
+test("plan detail stays readable when feedback.json on disk is corrupt", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore({ dataDir: root });
+  const first = await store.upsertPlanRound({ cwd: root, filePath: "plan.md", markdown: "v1" });
+  writeFileSync(join(root, "planner", "plans", first.plan.id, "feedback.json"), "{corrupt json");
+  const { request } = await fixture(root, store);
+  const response = await request(`/plans/${first.plan.id}`);
+  expect(response.status).toBe(200);
+  const detail = await response.json();
+  expect(detail.roundSnapshots).toEqual([{ version: 1, plan: "v1", round: null }]);
+  expect(detail.feedbackHistory).toBeUndefined();
+});

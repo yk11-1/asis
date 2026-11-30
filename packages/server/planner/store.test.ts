@@ -460,3 +460,48 @@ test("moving a binding to a different plan leaves a renamed legacy plan unable t
   expect(await store.updatePlan(first.id, { bindThread: binding })).toMatchObject({ latestThreadBinding: binding });
   expect((await store.getPlan(second.id))?.plan).toMatchObject({ latestThreadBinding: null, threadBindings: [] });
 });
+
+test("feedback rounds survive clean edits, deduplication and legacy records", async () => {
+  const first = await store.upsertPlanRound({ cwd: project, filePath: "plan.md", markdown: "v1" });
+  const id = first.plan.id;
+  const save = (markdown: string) => store.upsertPlanRound({ cwd: project, explicitPlanId: id, markdown });
+  const feedback = async (version: number) => store.recordPlanFeedback(id, {
+    id: `f${version}`, planId: id, version, idempotencyKey: `f${version}`,
+    feedback: "change", delivery: "stored", createdAt: new Date().toISOString(),
+  });
+  await feedback(1);
+  expect((await save("v2")).round.feedbackRound).toBe(1);
+  expect((await save("v2")).isNewVersion).toBe(false);
+  await feedback(2);
+  expect((await save("v3")).round.feedbackRound).toBe(2);
+  expect((await save("v4")).round.feedbackRound).toBeNull();
+  await feedback(4);
+  expect((await save("v5")).round.feedbackRound).toBe(3);
+  const path = join(dataDir, "planner", "plans", id, "rounds", "v2.json");
+  const legacy = JSON.parse(readFileSync(path, "utf8"));
+  delete legacy.feedbackRound;
+  writeFileSync(path, JSON.stringify(legacy));
+  expect((await store.getPlan(id))?.roundSnapshots.map(({ round }) => round)).toEqual([null, 1, 2, null, 3]);
+  expect(JSON.parse(readFileSync(path, "utf8")).feedbackRound).toBeUndefined();
+});
+
+test("snapshot history keeps the newest contiguous window within version and byte limits", async () => {
+  const first = await store.upsertPlanRound({ cwd: project, filePath: "plan.md", markdown: "v1" });
+  for (let i = 2; i <= 15; i++) await store.upsertPlanRound({ cwd: project, explicitPlanId: first.plan.id, markdown: `v${i}` });
+  expect((await store.getPlan(first.plan.id))?.roundSnapshots.map((s) => s.version)).toEqual(Array.from({ length: 12 }, (_, i) => i + 4));
+  await store.upsertPlanRound({ cwd: project, explicitPlanId: first.plan.id, markdown: "é".repeat(1024 * 1024) });
+  expect((await store.getPlan(first.plan.id))?.roundSnapshots.map((s) => s.version)).toEqual([16]);
+  await store.upsertPlanRound({ cwd: project, explicitPlanId: first.plan.id, markdown: "x".repeat(2 * 1024 * 1024 + 1) });
+  expect((await store.getPlan(first.plan.id))?.roundSnapshots.map((s) => s.version)).toEqual([17]);
+});
+
+test("corrupt feedback.json does not block publishing a new revision or reading plan detail", async () => {
+  const first = await store.upsertPlanRound({ cwd: project, filePath: "plan.md", markdown: "v1" });
+  const feedbackFile = join(dataDir, "planner", "plans", first.plan.id, "feedback.json");
+  writeFileSync(feedbackFile, "{not valid json");
+  const second = await store.upsertPlanRound({ cwd: project, explicitPlanId: first.plan.id, markdown: "v2" });
+  expect(second.round.version).toBe(2);
+  expect(second.round.feedbackRound).toBeNull();
+  const detail = await store.getPlan(first.plan.id);
+  expect(detail?.roundSnapshots.map((s) => s.version)).toEqual([1, 2]);
+});

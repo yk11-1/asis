@@ -154,6 +154,15 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     return raw;
   }
 
+  function readFeedbackRecordsForRounds(planId: string): PlanFeedbackRecord[] {
+    try {
+      return readFeedbackRecords(planId);
+    } catch (error) {
+      if (error instanceof InvalidPlannerRecord) return [];
+      throw error;
+    }
+  }
+
   function releaseBindingFromOtherPlans(projectId: string, keepPlanId: string, binding: string | null): void {
     if (!binding) return;
     for (const other of listPlansOnDisk()) {
@@ -184,6 +193,22 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     if (round === undefined) throw new Error(`Plan ${planId} is missing round ${version}`);
     if (!isRoundRecord(round, version)) throw new InvalidPlannerRecord(`Invalid round ${version} for plan ${planId}`);
     return round;
+  }
+
+  function deriveRounds(rounds: PlanRoundRecord[], feedback: PlanFeedbackRecord[]): PlanRoundRecord[] {
+    let maxRound = 0;
+    let lastRoundVersion = 0;
+    return rounds.map((round) => {
+      const assigned = round.feedbackRound === undefined
+        ? (round.version >= 2 && (Boolean(round.appliedFeedbackRef?.trim()) || feedback.some((entry) =>
+          entry.version < round.version && entry.version >= Math.max(1, lastRoundVersion))) ? maxRound + 1 : null)
+        : round.feedbackRound;
+      if (assigned !== null) {
+        maxRound = Math.max(maxRound, assigned);
+        lastRoundVersion = round.version;
+      }
+      return { ...round, feedbackRound: assigned };
+    });
   }
 
   function listPlansOnDisk(): PlanRecord[] {
@@ -323,6 +348,8 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
           createdAt: existing?.createdAt ?? updatedAt,
           updatedAt,
         };
+        const priorRounds = Array.from({ length: version - 1 }, (_, i) => readRound(id, i + 1));
+        const feedback = readFeedbackRecordsForRounds(id);
         const round: PlanRoundRecord = {
           version,
           content: input.markdown,
@@ -331,6 +358,8 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
           agentMeta,
           ...(input.appliedFeedbackRef !== undefined && { appliedFeedbackRef: input.appliedFeedbackRef }),
         };
+
+        round.feedbackRound = deriveRounds([...priorRounds, round], feedback).at(-1)!.feedbackRound;
 
         privateDir(plannerDir);
         privateDir(plansDir);
@@ -374,13 +403,18 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     async getPlan(planId) {
       const plan = readPlan(planId);
       if (!plan) return null;
-      const currentRound = readRound(planId, plan.version);
-      const rounds = Array.from({ length: plan.version }, (_, index) => {
-        const version = index + 1;
-        const { content: _content, ...metadata } = version === plan.version ? currentRound : readRound(planId, version);
-        return metadata;
-      });
-      return { plan, currentRound, rounds };
+      const allRounds = deriveRounds(Array.from({ length: plan.version }, (_, index) => readRound(planId, index + 1)), readFeedbackRecordsForRounds(planId));
+      const currentRound = allRounds[allRounds.length - 1]!;
+      const rounds = allRounds.map(({ content: _content, ...metadata }) => metadata);
+      const roundSnapshots: { version: number; plan: string; round: number | null }[] = [];
+      let bytes = 0;
+      for (const round of allRounds.slice(-12).reverse()) {
+        const size = Buffer.byteLength(round.content, "utf8");
+        if (roundSnapshots.length && bytes + size > 2 * 1024 * 1024) break;
+        roundSnapshots.unshift({ version: round.version, plan: round.content, round: round.feedbackRound ?? null });
+        bytes += size;
+      }
+      return { plan, currentRound, rounds, roundSnapshots };
     },
 
     async getRound(planId, version) {

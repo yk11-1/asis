@@ -49,8 +49,11 @@ export interface PlanRoundRecord {
   contentSha256: string;
   createdAt: string;
   appliedFeedbackRef?: string | null;
+  feedbackRound?: number | null;
   agentMeta?: PlannerAgentMeta | null;
 }
+
+export type PlannerRoundSnapshot = { version: number; plan: string; round: number | null };
 
 export type GateStatus = "waiting" | "approved" | "feedback" | "orphaned" | "cancelled" | "superseded";
 
@@ -124,6 +127,7 @@ export interface PlannerStoreLike {
     plan: PlanRecord;
     currentRound: PlanRoundRecord;
     rounds: Array<Omit<PlanRoundRecord, "content">>;
+    roundSnapshots: PlannerRoundSnapshot[];
   } | null>;
   getRound(planId: string, version: number): Promise<PlanRoundRecord | null>;
   updatePlan(
