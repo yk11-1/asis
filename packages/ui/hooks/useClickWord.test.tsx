@@ -30,7 +30,7 @@ function Harness({ enabled = true, clicksEnabled = true, annotationUiOpen = fals
     <div>
       <div ref={containerRef} data-testid="doc">
         <p>{TEXT}</p>
-        <p><a href="#x">linked words</a> <button type="button">Press</button> <mark className="annotation-highlight">marked words</mark></p>
+        <p><span data-asis-round-interactive="true">round words</span> <a href="#x">linked words</a> <button type="button">Press</button> <mark className="annotation-highlight">marked words</mark></p>
       </div>
       <p data-testid="outside">outside words</p>
     </div>
@@ -107,6 +107,15 @@ const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeo
 const AFTER = CLICK_WORD_WAIT_MS + 60;
 
 describe.if(hasDom)('useClickWord: a click on a word', () => {
+  test('does not select a word from an interactive round highlight', async () => {
+    const { picked } = await mount();
+    const span = host!.querySelector<HTMLElement>('[data-asis-round-interactive]')!;
+    click(span, { node: span.firstChild!, offset: 2 });
+    await wait(AFTER);
+    expect(picked).toEqual([]);
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+  });
+
   test('selects the word at once and hands it over after the wait', async () => {
     const { first, text, picked } = await mount();
 

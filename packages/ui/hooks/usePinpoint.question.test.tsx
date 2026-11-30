@@ -57,6 +57,7 @@ function Harness() {
     setAnnotations((current) => upsertQuestionAnswerAnnotation(current, blockId, answer, key));
   return (
     <div ref={containerRef}>
+      <p data-block-id="round-test"><span className="asis-round-hl" data-asis-round-interactive="true">Highlighted text</span> outside text</p>
       {blocks.map((block) => {
         const question = index.find((q) => q.blockId === block.id);
         return (
@@ -98,6 +99,17 @@ const row = (el: HTMLElement, label: string) =>
   Array.from(el.querySelectorAll<HTMLLabelElement>('label[data-question-option]')).find((l) => l.textContent?.includes(label))!;
 
 describe('usePinpoint over a question card', () => {
+  test.skipIf(!hasDom)('interactive round spans do not trigger pinpoint hover or selection', async () => {
+    const el = await mount();
+    const span = el.querySelector<HTMLElement>('.asis-round-hl')!;
+    await act(async () => {
+      span.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      span.click();
+    });
+    expect(pinned).toEqual([]);
+    expect(el.querySelector('[data-pinpoint-hover]')).toBeNull();
+  });
+
   test.skipIf(!hasDom)('a click on option text pins it and does not pick the option', async () => {
     const el = await mount();
     const text = row(el, 'Server-side').querySelector('span')!;

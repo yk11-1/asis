@@ -2333,7 +2333,8 @@ export function useAnnotationHighlighter({
       // links and scrollbars keep the browser's own handling.
       const target = event.target instanceof Element ? event.target : null;
       if (event.detail > 1 || event.shiftKey || event.altKey || event.metaKey) return;
-      if (!target || target.closest(NOT_A_TEXT_PRESS) || isScrollbarPress(event)) return;
+      const control = target?.closest(NOT_A_TEXT_PRESS);
+      if (!target || (control && !control.matches('[data-asis-round-interactive="true"]')) || isScrollbarPress(event)) return;
       const anchor = textCaretAt(container, event.clientX, event.clientY);
       if (anchor) caretDrag = { x0: event.clientX, y0: event.clientY, anchor, moved: false, caretMoves: 0, driving: false };
     };

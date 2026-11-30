@@ -102,6 +102,7 @@ export function usePinpoint({
     };
 
     const handleMouseMove = (e: MouseEvent) => {
+      if ((e.target as HTMLElement).closest?.('[data-asis-round-interactive="true"]')) { clearHover(); return; }
       updateHover(e.clientX, e.clientY, e.target as HTMLElement);
     };
 
@@ -109,6 +110,7 @@ export function usePinpoint({
       if (e.touches.length !== 1) return;
       const touch = e.touches[0];
       const target = document.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement;
+      if (target?.closest?.('[data-asis-round-interactive="true"]')) { clearHover(); return; }
       if (target) updateHover(touch.clientX, touch.clientY, target);
     };
 
@@ -137,6 +139,7 @@ export function usePinpoint({
 
     const handleClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
+      if (target.closest?.('[data-asis-round-interactive="true"]')) return;
       // A `:::question` card's form controls are the answer UI, never a pin
       // target: a click on a radio, a checkbox or a text box answers.
       const inQuestion = !!target.closest?.('fieldset.question-block');

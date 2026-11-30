@@ -27,6 +27,7 @@ const NOT_A_WORD_CLICK = [
   '[data-highlight-id]',
   'button',
   '[data-pinpoint-ignore]',
+  '[data-asis-round-interactive="true"]',
   'a',
   '[role="button"]',
   '[role="link"]',
