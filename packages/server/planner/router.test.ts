@@ -110,7 +110,7 @@ test("all planner reads and writes round-trip a real Markdown document with matc
 
   let sent = performance.now();
   const gate = await open("plan-with-spaces", await Bun.file(doc).text());
-  expect(gate.url).toBe(`http://asis.localhost:${inbox.port}/planner?plan=${gate.planId}`);
+  expect(gate.url).toBe(`http://asis.localhost:${inbox.port}/?plan=${gate.planId}`);
   expect(await sse.next("plan.upserted")).toMatchObject({ isNewVersion: true, plan: { activeGateId: gate.gateId } });
   expect(await sse.next("gate.opened")).toMatchObject({ gate: { gateId: gate.gateId, status: "waiting" } });
   expect(performance.now() - sent).toBeLessThan(100);

@@ -2,6 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve, delimiter } from 'node:path';
+import type { Page } from '@playwright/test';
 import { inboxScratch, scratchEnv, rememberInboxOf, removeInboxScratch } from './inbox-scratch';
 import { stopOwnedInboxChild } from '../helpers/inbox-process';
 import { NO_BROWSER } from '../helpers/no-browser';
@@ -26,6 +27,20 @@ export interface PlannerGateReceipt {
   version: number;
   isNewVersion: boolean;
   url: string;
+}
+
+export function watchPlannerPageErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  page.on('response', response => {
+    if (response.status() === 404 || (new URL(response.url()).pathname.startsWith('/api/') && response.status() >= 400)) {
+      errors.push(`${response.status()} ${response.url()}`);
+    }
+  });
+  return errors;
 }
 
 export function resolveBinaryOverride(env: NodeJS.ProcessEnv): string | undefined {
@@ -138,7 +153,7 @@ export async function startAsisPlannerWorld(prefix = 'asis-planner-e2e-') {
     const health = await request('/api/inbox/health') as { pid?: number };
     if (health.pid !== child.pid) throw new Error('Scratch Inbox health did not identify the owned child');
     return {
-      root, dataDir, origin, plannerUrl: `${origin}/planner`, port, token,
+      root, dataDir, origin, plannerUrl: `http://asis.localhost:${port}/`, port, token,
       createProject(name: string) {
         if (!/^[\w-]+$/.test(name)) throw new Error('Invalid scratch project name');
         const path = join(root, 'projects', name);

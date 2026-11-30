@@ -164,6 +164,7 @@ import { combineArchiveAgain, combineArchiveSkip } from "./inbox-combine-guard";
 import { inboxSkillsBlockFor, inboxSkillsRoute } from "./inbox-skills";
 import { assertTestHome } from "./test-home-guard";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
+import { hostnameFromHostHeader } from "@plannotator/shared/request-host";
 import { answerSemDiffRequest, createSemDiffAssets, isSemDiffRequest, type SemDiffSource } from "@plannotator/shared/sem-diff-assets";
 import { isInboxPermissionSession } from "@plannotator/core/inbox-permission";
 import { inboxLaunchedWakeOf } from "@plannotator/core/inbox-run-line";
@@ -5828,6 +5829,8 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     ? localPlannerName : "asis.localhost";
   const plannerBaseUrl = () => `http://${plannerHost}:${port}/`;
   const isPlannerHost = (req: Request) => isLoopbackHostHeader(req.headers.get("host"), port, plannerHost);
+  const plannerHasDedicatedHost = plannerHost === "asis.localhost" ||
+    (Boolean(options.plannerHtmlContent) && isLocalhostSubdomain(plannerHost));
   const plannerHook = createUnifiedPlannerHook({
     dataDir,
     store: options.plannerStore,
@@ -5848,15 +5851,27 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       ? options.plannerHtmlContent()
       : options.plannerHtmlContent;
     plannerAppCache = raw
-      ? openPackedApp(raw, { page: (html) => pageWithCustomThemes(html, dataDir) })
+      ? openPackedApp(raw, {
+        page: (html) => pageWithCustomThemes(
+          html.replace(/<\/head>/i, '<meta name="asis-planner" content="unified"></head>'),
+          dataDir,
+        ),
+      })
       : null;
     return plannerAppCache;
   };
-  const plannerCanonicalRedirect = (req: Request, url: URL, via: "local" | "tailnet"): Response | null => {
-    const redirected = inboxCanonicalRedirect(req, new URL("/", url.origin), plannerBaseUrl(), via, { allowIframe: true });
-    if (!redirected) return null;
-    redirected.headers.set("Location", new URL(url.pathname + url.search, plannerBaseUrl()).href);
-    return redirected;
+  const legacyPlannerRedirect = (req: Request, url: URL): Response | null => {
+    const dest = req.headers.get("sec-fetch-dest");
+    if (req.method !== "GET" || req.headers.get("sec-fetch-mode") !== "navigate" ||
+        (dest !== "document" && dest !== "iframe")) return null;
+    return new Response(null, {
+      status: 307,
+      headers: {
+        Location: `${plannerBaseUrl()}${url.search}`,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
   };
   // The page as it goes out (the person's themes written in), and a number that changes with it: a compressed
   // body made for one page is ready only for that page.
@@ -5966,6 +5981,13 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
     }
     const path = url.pathname;
     const isLocalPlannerCaller = via === "local" && !fromDeviceDoor.has(req) && !fromCfDoor.has(req);
+    const legacyPlannerPath = path === "/planner" || path === "/planner/";
+    const host = req.headers.get("host");
+    const acceptedPlannerHost = isLocalPlannerCaller && isPlannerHost(req);
+    const dedicatedPlannerRequest = plannerHasDedicatedHost && acceptedPlannerHost &&
+      !isLoopbackHostHeader(host, port);
+    const plannerRoot = path === "/" && isLocalPlannerCaller &&
+      (dedicatedPlannerRequest || url.searchParams.has("plan"));
     if (isPlannerPath(path)) {
       if (!isLocalPlannerCaller) {
         return Response.json({ error: "local_only" }, { status: 403 });
@@ -5973,10 +5995,12 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
       return plannerHook.handle(req, url);
     }
     if (via === "local") {
-      const plannerPage = isLocalPlannerCaller && (path === "/planner" || path === "/planner/" || (path === "/" && url.searchParams.has("plan")));
-      const host = req.headers.get("host");
-      const acceptedPlannerHost = isLocalPlannerCaller && isPlannerHost(req);
-      if (plannerPage && host && !acceptedPlannerHost) return json({ error: "forbidden_host" }, 403);
+      const unrecognizedLocalhostRoot = path === "/" && Boolean(options.plannerHtmlContent) &&
+        isLocalhostSubdomain(hostnameFromHostHeader(host) ?? "") &&
+        host?.trim().toLowerCase() !== new URL(baseUrl).host;
+      if (!acceptedPlannerHost && host && (plannerRoot || (isLocalPlannerCaller && legacyPlannerPath) || unrecognizedLocalhostRoot)) {
+        return json({ error: "forbidden_host" }, 403);
+      }
       const refused = acceptedPlannerHost ? null : hostGuard.check(req);
       if (refused) return refused;
     }
@@ -8231,31 +8255,24 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
         }
       }
 
-      if ((path === "/planner" || path === "/planner/") && (req.method === "GET" || req.method === "HEAD")) {
+      if ((legacyPlannerPath || plannerRoot) && (req.method === "GET" || req.method === "HEAD")) {
         if (!isLocalPlannerCaller) return localOnly();
-        const canonical = plannerCanonicalRedirect(req, url, via);
+        const canonical = legacyPlannerPath
+          ? legacyPlannerRedirect(req, url)
+          : inboxCanonicalRedirect(req, url, plannerBaseUrl(), "local", { allowIframe: true });
         if (canonical) return canonical;
         const plannerApp = getPlannerApp();
-        if (!plannerApp) {
+        if (plannerApp) {
+          return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
+        }
+        if (legacyPlannerPath || dedicatedPlannerRequest) {
           return new Response(req.method === "HEAD" ? null : "Planner UI not built", {
             status: 404,
             headers: { ...WINDOW_PAGE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
           });
         }
-        return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
       }
       if (path === "/" && (req.method === "GET" || req.method === "HEAD")) {
-        if (isLocalPlannerCaller && url.searchParams.has("plan")) {
-          const plannerApp = getPlannerApp();
-          if (plannerApp !== null) {
-            const canonical = plannerCanonicalRedirect(req, new URL(`/planner${url.search}`, url.origin), via);
-            if (canonical) return canonical;
-            if (req.method === "GET" && req.headers.get("sec-fetch-mode") === "navigate" && (req.headers.get("sec-fetch-dest") === "document" || req.headers.get("sec-fetch-dest") === "iframe") && isPlannerHost(req)) {
-              return new Response(null, { status: 307, headers: { Location: new URL(`/planner${url.search}`, plannerBaseUrl()).href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
-            }
-            return windowPage(req, plannerApp.page(), req.headers.has("x-forwarded-for"), framers);
-          }
-        }
         // One origin: notification permission and storage are per origin (inbox-canonical.ts).
         const canonical = inboxCanonicalRedirect(req, url, baseUrl, via);
         if (canonical) return canonical;
@@ -8426,6 +8443,9 @@ export async function startInboxServer(options: InboxServerOptions = {}): Promis
   portChanged = started.portChanged;
   port = server.port as number;
   baseUrl = inboxCanonicalBaseUrl(port);
+  if (plannerHasDedicatedHost && baseUrl === plannerBaseUrl()) {
+    baseUrl = `http://localhost:${port}/`;
+  }
 
   const registry: InboxRegistryEntry = {
     v: 1,

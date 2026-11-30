@@ -414,7 +414,7 @@ export function createPlannerRouter({
           return Response.json({
             gateId: gate.gateId, planId: activePlan.id, projectId: activePlan.projectId,
             projectName: activePlan.projectName, version: activePlan.version, isNewVersion, activeClients, shouldOpenBrowser,
-            url: `http://${localHost}:${port}/planner?plan=${encodeURIComponent(activePlan.id)}`,
+            url: `http://${localHost}:${port}/?plan=${encodeURIComponent(activePlan.id)}`,
           }, { status: 201 });
         });
       }

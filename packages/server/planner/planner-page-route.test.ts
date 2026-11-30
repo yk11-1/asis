@@ -86,7 +86,7 @@ describe("unified planner page routes and dual PackedApp assets", () => {
     });
     expect(notModifiedPlanner.status).toBe(304);
 
-    // /?plan=... serves planner HTML directly without canonical redirect even on localhost Host.
+    // Requests without browser navigation metadata can read Planner on loopback.
     const queryPlanRes = await fetch(`${localhostOrigin}/?plan=plan-123`, { redirect: "manual" });
     expect(queryPlanRes.status).toBe(200);
     const queryPlanBody = await queryPlanRes.text();
@@ -100,6 +100,7 @@ describe("unified planner page routes and dual PackedApp assets", () => {
     expect(inboxEtag).toBeTruthy();
     expect(inboxEtag).not.toBe(plannerEtag);
     expect(await inboxRes.text()).toContain("INBOX_APP");
+    expect(await (await fetch(`${localhostOrigin}/`)).text()).toContain("INBOX_APP");
 
     const recheckPlanner = await fetch(`${origin}/planner`, {
       headers: { "If-None-Match": plannerEtag! },
@@ -126,7 +127,7 @@ describe("unified planner page routes and dual PackedApp assets", () => {
   });
 
   test("without plannerHtmlContent, /planner returns 404 with security headers and /?plan= falls back to Inbox", async () => {
-    const { origin } = await startServer({ includePlanner: false });
+    const { origin, server } = await startServer({ includePlanner: false });
 
     const plannerRes = await fetch(`${origin}/planner`);
     expect(plannerRes.status).toBe(404);
@@ -139,6 +140,9 @@ describe("unified planner page routes and dual PackedApp assets", () => {
     const headMissing = await fetch(`${origin}/planner`, { method: "HEAD" });
     expect(headMissing.status).toBe(404);
     expect(await headMissing.text()).toBe("");
+
+    const dedicatedRoot = await fetch(`${origin}/`, { headers: { Host: `asis.localhost:${server.port}` } });
+    expect(dedicatedRoot.status).toBe(404);
 
     const fallbackRes = await fetch(`${origin}/?plan=abc`);
     expect(fallbackRes.status).toBe(200);
@@ -230,18 +234,22 @@ test("the canonical Planner origin lazily serves first-request assets after a da
       redirect: "manual", headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" },
     });
     expect(redirected.status).toBe(307);
-    expect(redirected.headers.get("Location")).toBe(`http://${host}/planner?plan=selected`);
+    expect(redirected.headers.get("Location")).toBe(`http://${host}/?plan=selected`);
     expect(loads).toBe(0);
     // A tab that survived a daemon restart can request its chunks before requesting HTML.
     const asset = await fetch(`${address}/assets/planner-entry-test.js`, { headers: { Host: host } });
     expect(asset.status).toBe(200);
     expect(await asset.text()).toContain("export const app = 'planner';");
     expect((await fetch(`${address}/assets/missing.js`)).status).toBe(404);
-    for (const path of ["/planner", "/?plan=selected"]) {
+    for (const path of ["/", "/?plan=selected"]) {
       const page = await fetch(address + path, { headers: { Host: host } });
       expect(page.status).toBe(200);
       expect(await page.text()).toContain("PLANNER_APP");
     }
+    const inbox = await fetch(address + "/", { redirect: "manual", headers: {
+      "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+    } });
+    expect(inbox.headers.get("Location")).toBe(`http://localhost:${server.port}/`);
     expect(loads).toBe(1);
   } finally {
     if (previousHost === undefined) delete process.env.ASIS_URL_HOST;
@@ -252,7 +260,7 @@ test("the canonical Planner origin lazily serves first-request assets after a da
 
 test("dedicated Planner host accepts pages and assets but rejects other subdomains", async () => {
   const { server, origin } = await startServer({ includePlanner: true });
-  for (const path of ["/planner", "/planner/", "/?plan=missing", "/assets/planner-entry-test.js", "/api/planner/health"]) {
+  for (const path of ["/", "/planner", "/planner/", "/?plan=missing", "/assets/planner-entry-test.js", "/api/planner/health"]) {
     expect((await fetch(origin + path, { headers: { Host: `asis.localhost:${server.port}` }, redirect: "manual" })).status).toBe(200);
     expect((await fetch(origin + path, { headers: { Host: `sub.localhost:${server.port}` }, redirect: "manual" })).status).toBe(403);
   }
@@ -290,8 +298,9 @@ for (const [override, expected] of [['auto', 'asis.localhost'], ['foreign.exampl
       expect(new URL(gate.url).hostname).toBe(expected);
       const host = `${expected}:${server.port}`;
       expect((await fetch(origin + '/api/planner/health', { headers: { Host: host, Origin: `http://${host}` } })).status).toBe(200);
-      const page = await fetch(origin + '/planner?plan=test', { headers: { Host: host, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }, redirect: 'manual' });
+      const page = await fetch(origin + '/?plan=test', { headers: { Host: host, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }, redirect: 'manual' });
       expect(page.status).toBe(200);
+      expect(await page.text()).toContain('PLANNER_APP');
     } finally {
       if (prior === undefined) delete process.env.ASIS_URL_HOST; else process.env.ASIS_URL_HOST = prior;
     }
@@ -311,11 +320,11 @@ test('browser Planner entry points converge on the configured origin', async () 
         } });
         if (host === 'asis.localhost') {
           expect(response.status).toBe(403);
-        } else if (host === '127.0.0.1' && path.startsWith('/planner')) {
+        } else if (host === '127.0.0.1' && path.startsWith('/?')) {
           expect(response.status).toBe(200);
         } else {
           expect(response.status).toBe(307);
-          expect(response.headers.get('Location')).toBe(`http://127.0.0.1:${server.port}/planner?plan=selected`);
+          expect(response.headers.get('Location')).toBe(`http://127.0.0.1:${server.port}/?plan=selected`);
         }
       }
     }
@@ -329,15 +338,20 @@ test('default Planner origin canonicalizes both navigation entry points', async 
   delete process.env.ASIS_URL_HOST;
   try {
     const { origin, server } = await startServer({ includePlanner: true });
-    for (const path of ['/planner?plan=selected', '/?plan=selected']) {
+    for (const path of ['/planner', '/planner/?plan=selected%2Fid&other=1', '/?plan=selected']) {
       for (const host of ['localhost', '127.0.0.1', 'asis.localhost']) {
         const response = await fetch(origin + path, { redirect: 'manual', headers: {
           Host: `${host}:${server.port}`, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
         } });
-        if (host === 'asis.localhost' && path.startsWith('/planner')) expect(response.status).toBe(200);
-        else {
+        if (host === 'asis.localhost' && path.startsWith('/?')) {
+          expect(response.status).toBe(200);
+          expect(await response.text()).toContain('PLANNER_APP');
+        } else {
           expect(response.status).toBe(307);
-          expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/planner?plan=selected`);
+          const query = new URL(path, origin).search;
+          expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/${query}`);
+          expect(response.headers.get('Cache-Control')).toBe('no-store');
+          expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
         }
       }
     }
@@ -357,7 +371,7 @@ test('Planner iframe navigations canonicalize to the Planner origin', async () =
           Host: `${host}:${server.port}`, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe',
         } });
         expect(response.status).toBe(307);
-        expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/planner?plan=selected`);
+        expect(response.headers.get('Location')).toBe(`http://asis.localhost:${server.port}/?plan=selected`);
       }
     }
   } finally {

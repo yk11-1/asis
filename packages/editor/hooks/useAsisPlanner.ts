@@ -183,13 +183,16 @@ const SSE_RECONNECT_BASE_MS = 1_000;
 const SSE_RECONNECT_MAX_MS = 10_000;
 const PROJECTS_REFRESH_COALESCE_MS = 50;
 
-export function detectUnifiedPlannerMode(loc?: Pick<Location, 'pathname' | 'search'>): boolean {
+export function detectUnifiedPlannerMode(loc?: Pick<Location, 'pathname' | 'search'> & Partial<Pick<Location, 'hostname'>>): boolean {
   const target = loc ?? (typeof window !== 'undefined' ? window.location : undefined);
   if (!target) return false;
-  if (target.pathname === '/planner' || target.pathname.startsWith('/planner/')) {
+  if (target.hostname?.toLowerCase() === 'asis.localhost' ||
+      target.pathname === '/planner' || target.pathname.startsWith('/planner/')) {
     return true;
   }
-  return new URLSearchParams(target.search).has('plan');
+  return new URLSearchParams(target.search).has('plan') ||
+    (loc === undefined && typeof document !== 'undefined' &&
+      document.querySelector('meta[name="asis-planner"][content="unified"]') !== null);
 }
 
 function isDefaultBranchName(branch: string): boolean {
@@ -327,7 +330,9 @@ function syncPlanIdToLocation(planId: string): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   try {
     const url = new URL(window.location.href);
-    if (url.searchParams.get('plan') === planId) return;
+    const legacyPath = url.pathname === '/planner' || url.pathname.startsWith('/planner/');
+    if (!legacyPath && url.searchParams.get('plan') === planId) return;
+    if (legacyPath) url.pathname = '/';
     url.searchParams.set('plan', planId);
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, '', nextUrl);

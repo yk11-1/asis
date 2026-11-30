@@ -284,12 +284,23 @@ afterEach(() => {
 });
 
 describe('detectUnifiedPlannerMode', () => {
-  test('matches /planner, /planner/*, and ?plan=, and rejects unrelated routes', () => {
+  test('matches the Asis origin, legacy routes, and ?plan=', () => {
+    expect(detectUnifiedPlannerMode({ hostname: 'ASIS.LOCALHOST', pathname: '/', search: '' })).toBe(true);
     expect(detectUnifiedPlannerMode({ pathname: '/planner', search: '' })).toBe(true);
     expect(detectUnifiedPlannerMode({ pathname: '/planner/sub', search: '' })).toBe(true);
     expect(detectUnifiedPlannerMode({ pathname: '/', search: '?plan=abc' })).toBe(true);
     expect(detectUnifiedPlannerMode({ pathname: '/', search: '' })).toBe(false);
     expect(detectUnifiedPlannerMode({ pathname: '/', search: '?foo=bar' })).toBe(false);
+  });
+
+  test('recognizes a server-marked Planner page on a custom hostname', () => {
+    installDomEnv('http://custom.localhost:43123/');
+    expect(detectUnifiedPlannerMode()).toBe(false);
+    const marker = document.createElement('meta');
+    marker.name = 'asis-planner';
+    marker.content = 'unified';
+    document.head.appendChild(marker);
+    expect(detectUnifiedPlannerMode()).toBe(true);
   });
 });
 
@@ -595,6 +606,7 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.projects).toEqual([project]);
     expect(mounted.state.plans.map((p) => p.id)).toEqual(['plan-2', 'plan-1']);
     expect(mounted.state.selectedPlanId).toBe('plan-1');
+    expect(window.location.pathname).toBe('/');
     expect(mounted.state.selectedPlanDetail?.currentRound.content).toBe('# Plan 1 v2');
     expect(mounted.state.selectedPlanDetail?.previousRound?.version).toBe(1);
     expect(mounted.state.selectedPlanDetail?.previousRound?.content).toBe('# Plan 1 v1');

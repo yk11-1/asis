@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { startAsisPlannerWorld } from './asis-planner-world';
+import { startAsisPlannerWorld, watchPlannerPageErrors } from './asis-planner-world';
 
 test.setTimeout(30_000);
 
@@ -27,24 +27,44 @@ async function readyPlan(run: ReturnType<Awaited<ReturnType<typeof startAsisPlan
 }
 
 
-test('dedicated origin loads and reloads without errors', async ({ browser }) => {
+test('canonical Planner URL and legacy redirect preserve the plan without errors', async ({ browser }) => {
   const world = await startAsisPlannerWorld('asis-single-tab-');
   let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
   try {
     context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const project = world.createProject('project-alpha');
     const gate = await world.pushPlan({ cwd: project, filePath: join(project, 'plan.md'), markdown: alpha });
-    expect(new URL(gate.url).hostname).toBe('asis.localhost');
+    expect(gate.url).toBe(`${world.plannerUrl}?plan=${gate.planId}`);
     const page = await context.newPage();
-    const errors: string[] = [];
-    page.on('pageerror', e => errors.push(e.message));
-    page.on('response', r => { if (r.status() === 404 || (new URL(r.url()).pathname.startsWith('/api/') && r.status() >= 400)) errors.push(`${r.status()} ${r.url()}`); });
-    await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()), page.goto(gate.url)]);
+    const errors = watchPlannerPageErrors(page);
+    const legacyUrl = `${world.plannerUrl}planner?plan=${gate.planId}`;
+    const [redirect] = await Promise.all([
+      page.waitForResponse(r => r.url() === legacyUrl),
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
+      page.goto(legacyUrl),
+    ]);
+    expect(redirect.status()).toBe(307);
+    expect(redirect.headers().location).toBe(gate.url);
+    expect(redirect.headers()['cache-control']).toBe('no-store');
+    expect(redirect.headers()['referrer-policy']).toBe('no-referrer');
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
+    await expect(page).toHaveURL(gate.url);
     await page.reload();
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
     expect(page.url()).toBe(gate.url);
     expect(errors).toEqual([]);
+
+    const inbox = await page.goto(`http://localhost:${world.port}/`);
+    expect(inbox?.status()).toBe(200);
+    await expect(page.locator('body[data-pn-inbox]')).toBeAttached();
+    await expect(page.locator('[data-asis-v2-sidebar]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+
+    for (const path of ['/', '/api/planner/plans']) {
+      const rejected = await page.goto(`http://sub.localhost:${world.port}${path}`);
+      expect(rejected?.status()).toBe(403);
+      expect(await rejected?.json()).toEqual({ error: 'forbidden_host' });
+    }
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });
 
@@ -56,11 +76,16 @@ test('connected tab prevents a CLI browser launch', async ({ browser }) => {
     const a = world.createProject('project-alpha');
     const b = world.createProject('project-beta');
     const page = await context.newPage();
-    await Promise.all([
+    const errors = watchPlannerPageErrors(page);
+    const [, , root] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
       page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/plans' && r.ok()),
       page.goto(world.plannerUrl),
     ]);
+    expect(root?.status()).toBe(200);
+    expect(root?.request().redirectedFrom()).toBeNull();
+    await expect(page).toHaveURL(world.plannerUrl);
+    await expect(page.locator('[data-asis-v2-sidebar]')).toBeVisible();
     const gate = await world.pushPlan({ cwd: a, filePath: join(a, 'a.md'), markdown: alpha });
     expect(gate.activeClients).toBe(1);
     expect(gate.shouldOpenBrowser).toBe(false);
@@ -69,12 +94,15 @@ test('connected tab prevents a CLI browser launch', async ({ browser }) => {
     await expect(page.locator('[data-asis-gate-toast]').filter({ hasText: 'Beta incoming plan' })).toBeVisible();
     const ready = await readyPlan(run);
     expect(ready.browserOpenSkipped).toBe(true);
+    expect(ready.url).toBe(`${world.plannerUrl}?plan=${new URL(ready.url).searchParams.get('plan')}`);
     await world.resolvePlan(new URL(ready.url).searchParams.get('plan')!);
     await run.exited;
     expect(run.cli.exitCode).toBe(0);
     expect(run.stderr).toContain('Plannotator session ready:');
     expect(run.stderr).not.toMatch(/Could not open|could not launch/);
     expect(world.browserCalls()).toHaveLength(0);
+    expect(context.pages()).toEqual([page]);
+    expect(errors).toEqual([]);
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });
 
@@ -91,7 +119,7 @@ test('concurrent cold gates launch one browser', async () => {
     for (const run of [first, second]) expect(run.stderr).not.toMatch(/Could not open|could not launch/);
     expect(records.filter(record => record.browserOpenSkipped === true)).toHaveLength(1);
     const winner = records.find(record => record.browserOpenSkipped !== true)!;
-    expect(new URL(winner.url).hostname).toBe('asis.localhost');
+    expect(winner.url).toBe(`${world.plannerUrl}?plan=${new URL(winner.url).searchParams.get('plan')}`);
     await expect.poll(() => world.browserCalls()).toEqual([winner.url]);
   } finally { await world.close(); }
 });
@@ -105,6 +133,7 @@ test('incoming gate preserves reading position and opens on demand', async ({ br
     const b = world.createProject('project-beta');
     const first = await world.pushPlan({ cwd: a, filePath: join(a, 'a.md'), markdown: alpha });
     const page = await context.newPage();
+    const errors = watchPlannerPageErrors(page);
     await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()), page.goto(`http://localhost:${world.port}/planner?plan=${first.planId}`)]);
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
     const scroller = page.locator('main[data-print-region="document"]');
@@ -115,7 +144,7 @@ test('incoming gate preserves reading position and opens on demand', async ({ br
     const toast = page.locator('[data-asis-gate-toast]').filter({ hasText: 'Beta incoming plan' });
     await expect(toast).toBeVisible();
     expect(await scroller.evaluate(el => el.scrollTop)).toBe(before);
-    expect(new URL(page.url()).searchParams.get('plan')).toBe(first.planId);
+    await expect(page).toHaveURL(first.url);
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeAttached();
     const box = await toast.boundingBox();
     expect(box && box.y >= 0 && box.y + box.height <= 900).toBe(true);
@@ -123,8 +152,10 @@ test('incoming gate preserves reading position and opens on demand', async ({ br
     await page.screenshot({ path: join(proof, 'reading-preserved.png') });
     await toast.locator('[data-asis-gate-toast-open]').click();
     await expect(page.getByText('Beta body.')).toBeVisible();
-    expect(new URL(page.url()).searchParams.get('plan')).toBe(second.planId);
+    await expect(page).toHaveURL(second.url);
     await page.screenshot({ path: join(proof, 'switched-to-plan-b.png') });
+    expect(context.pages()).toEqual([page]);
+    expect(errors).toEqual([]);
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });
 
@@ -136,7 +167,7 @@ test('missing plan is explicit and sidebar selection recovers', async ({ browser
     const a = world.createProject('project-alpha');
     const gate = await world.pushPlan({ cwd: a, filePath: join(a, 'a.md'), markdown: alpha });
     const page = await context.newPage();
-    await page.goto(`http://localhost:${world.port}/planner?plan=pln_missing_step1`);
+    await page.goto(`${world.plannerUrl}?plan=pln_missing_step1`);
     await expect(page.getByText('Plan no encontrado')).toBeVisible();
     await expect(page.getByText('Paragraph 0:', { exact: false })).not.toBeVisible();
     expect(new URL(page.url()).searchParams.get('plan')).toBe('pln_missing_step1');
@@ -144,7 +175,7 @@ test('missing plan is explicit and sidebar selection recovers', async ({ browser
     await page.screenshot({ path: join(proof, 'missing-plan.png') });
     await page.getByText('Alpha reading plan').first().click();
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
-    expect(new URL(page.url()).searchParams.get('plan')).toBe(gate.planId);
+    await expect(page).toHaveURL(gate.url);
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });
 
@@ -156,7 +187,7 @@ test('missing plan renders live when its gate arrives', async ({ browser }) => {
     context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const id = 'pln_1234567890abcdef12345678';
-    await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()), page.goto(`http://asis.localhost:${world.port}/planner?plan=${id}`)]);
+    await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()), page.goto(`${world.plannerUrl}?plan=${id}`)]);
     await expect(page.getByText('Plan no encontrado')).toBeVisible();
     const project = world.createProject('project-alpha');
     await world.pushPlan({ cwd: project, filePath: join(project, 'plan.md'), explicitPlanId: id, markdown: '# Live arrival\n\nLive body.' });
