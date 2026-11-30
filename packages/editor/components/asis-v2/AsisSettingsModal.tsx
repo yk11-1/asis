@@ -36,7 +36,7 @@ const SETTINGS_TABS: ReadonlyArray<{
   icon: AsisV2IconId;
 }> = [
   { id: 'general', label: 'General', icon: 'iconoir-settings' },
-  { id: 'appearance', label: 'Apariencia', icon: 'iconoir-page' },
+  { id: 'appearance', label: 'Theme', icon: 'iconoir-palette' },
   { id: 'skills', label: 'Skills', icon: 'iconoir-spark' },
   { id: 'git', label: 'Git & Commits', icon: 'iconoir-git-branch' },
   { id: 'engine', label: 'Motor Único', icon: 'iconoir-refresh' },
@@ -347,7 +347,7 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
                       {`Paleta aplicada al modo actual (${resolvedMode === 'light' ? 'claro' : 'oscuro'}).`}
                     </div>
                   </div>
-                  <div className="asis-v2-theme-grid" data-asis-theme-grid="true">
+                  {isUnifiedMode ? <div>Papel Puro</div> : <div className="asis-v2-theme-grid" data-asis-theme-grid="true">
                     {availableThemes.map((themeInfo) => {
                       const isSelected = colorTheme === themeInfo.id;
                       const supportsCurrent =
@@ -394,7 +394,7 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
                         </button>
                       );
                     })}
-                  </div>
+                  </div>}
                 </div>
               </>
             )}

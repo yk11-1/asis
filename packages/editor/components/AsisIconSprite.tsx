@@ -32,6 +32,7 @@ export type AsisIconId =
   | 'iconoir-archive'
   | 'iconoir-undo'
   | 'iconoir-copy'
+  | 'iconoir-palette'
   | 'iconoir-page'
   | 'iconoir-git-compare'
   | 'iconoir-more-vert'
@@ -165,6 +166,10 @@ export const AsisIconSprite: React.FC = () => (
     <symbol id="iconoir-copy" viewBox="0 0 24 24" fill="none" strokeWidth="1.5">
       <path d="M19.4 20H9.6C9.26863 20 9 19.7314 9 19.4V9.6C9 9.26863 9.26863 9 9.6 9H19.4C19.7314 9 20 9.26863 20 9.6V19.4C20 19.7314 19.7314 20 19.4 20Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M15 9V4.6C15 4.26863 14.7314 4 14.4 4H4.6C4.26863 4 4 4.26863 4 4.6V14.4C4 14.7314 4.26863 15 4.6 15H9" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+    </symbol>
+    <symbol id="iconoir-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3 1.6 1.6 0 0 1 1.2-2.7H18a3 3 0 0 0 3-3c0-5-4-9-9-9Z" />
+      <circle cx="7.5" cy="11" r=".8" fill="currentColor" /><circle cx="10" cy="7.5" r=".8" fill="currentColor" /><circle cx="14" cy="7.5" r=".8" fill="currentColor" /><circle cx="17" cy="11" r=".8" fill="currentColor" />
     </symbol>
     <symbol id="iconoir-page" viewBox="0 0 24 24" fill="none" strokeWidth="1.5">
       <path d="M4 21.4V2.6C4 2.26863 4.26863 2 4.6 2H16.2515C16.4106 2 16.5632 2.06321 16.6757 2.17574L19.8243 5.32426C19.9368 5.43679 20 5.5894 20 5.74853V21.4C20 21.7314 19.7314 22 19.4 22H4.6C4.26863 22 4 21.7314 4 21.4Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />

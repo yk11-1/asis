@@ -153,6 +153,8 @@ interface ThemeProviderProps {
   children: React.ReactNode;
   defaultTheme?: Mode;
   defaultColorTheme?: string;
+  /** Render this palette without changing saved palette preferences. */
+  fixedColorTheme?: string;
   /**
    * Where the mode is stored. Read when resolving the initial pair and written
    * by the legacy mirror, so a host's already-stored preference survives the
@@ -186,6 +188,7 @@ export function ThemeProvider({
   children,
   defaultTheme = 'light',
   defaultColorTheme = 'papel-puro',
+  fixedColorTheme,
   storageKey = 'plannotator-theme',
   colorThemeStorageKey = 'plannotator-color-theme',
   manageFavicon = false,
@@ -273,13 +276,14 @@ export function ThemeProvider({
   const screenPreferredMode: 'dark' | 'light' =
     mode === 'system' ? (systemIsLight ? 'light' : 'dark') : mode;
   const preferredMode: 'dark' | 'light' = printing ? 'light' : screenPreferredMode;
-  const colorTheme = resolvePairTheme(pair, preferredMode);
+  const savedColorTheme = resolvePairTheme(pair, preferredMode);
+  const colorTheme = fixedColorTheme ?? savedColorTheme;
   const resolvedMode = resolveThemeMode(colorTheme, preferredMode);
 
   const applyHalf = useCallback((half: ThemeHalf) => {
-    const theme = resolvePairTheme(configStore.get('themePair'), half);
+    const theme = fixedColorTheme ?? resolvePairTheme(configStore.get('themePair'), half);
     applyThemeClasses(theme, resolveThemeMode(theme, half));
-  }, []);
+  }, [fixedColorTheme]);
   printThemeRef.current = {
     enter: () => applyHalf('light'),
     exit: () => applyHalf(screenPreferredMode),
@@ -376,10 +380,10 @@ export function ThemeProvider({
   // was derived from.
   useEffect(() => {
     writeThemePairCookies(pair, legacyKeys);
-    if (storage.getItem(colorThemeStorageKey) !== colorTheme) {
-      storage.setItem(colorThemeStorageKey, colorTheme);
+    if (storage.getItem(colorThemeStorageKey) !== savedColorTheme) {
+      storage.setItem(colorThemeStorageKey, savedColorTheme);
     }
-  }, [pair, colorTheme, colorThemeStorageKey, legacyKeys]);
+  }, [pair, savedColorTheme, colorThemeStorageKey, legacyKeys]);
 
   const value = useMemo<ThemeProviderState>(() => ({
     theme: mode,

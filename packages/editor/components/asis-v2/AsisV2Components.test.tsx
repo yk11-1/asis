@@ -955,10 +955,15 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     });
     expect(settingsPatchLog).toEqual([{ blockBlind409: false }]);
 
-    // Switch to Apariencia tab and toggle ThemeProvider light -> dark
+    expect(tabs[1].textContent).toContain('Theme');
+    expect(tabs[1].querySelector('use')?.getAttribute('href')).toBe('#iconoir-palette');
+
+    // Switch to Theme tab and toggle ThemeProvider light -> dark
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-asis-settings-tab="appearance"]')!.click();
     });
+    expect(container.querySelectorAll('[data-asis-theme-option]')).toHaveLength(0);
+    expect(container.textContent).toContain('Papel Puro');
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-asis-mode-option="light"]')!.click();
     });

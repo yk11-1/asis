@@ -674,6 +674,22 @@ describe('ThemeProvider server write-back', () => {
     resetStorageBackend();
   });
 
+  test.skipIf(!hasDom)('fixed palette renders without replacing saved preferences', async () => {
+    stored.set('plannotator-theme', 'light');
+    stored.set('plannotator-light-theme', 'plannotator');
+    stored.set('plannotator-dark-theme', 'vesper');
+    installMatchMedia(true);
+    configStore.loadFromBackend();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<ThemeProvider fixedColorTheme="papel-puro"><Probe /></ThemeProvider>));
+    expect(themeState().colorTheme).toBe('papel-puro');
+    expect(document.documentElement.classList.contains('theme-papel-puro')).toBe(true);
+    expect(stored.get('plannotator-light-theme')).toBe('plannotator');
+    expect(stored.get('plannotator-color-theme')).toBe('plannotator');
+  });
+
   // A cookie-less visit (fresh profile, incognito, cleared cookies) must not
   // write anything to ~/.plannotator/config.json: that POST would land after
   // the server config arrives and reset the user's real theme to defaults.
