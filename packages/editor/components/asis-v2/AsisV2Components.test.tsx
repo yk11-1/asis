@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import React, { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { configStore } from '@plannotator/ui/config';
 import { ThemeProvider, useTheme } from '@plannotator/ui/components/ThemeProvider';
 import type { Block } from '@plannotator/ui/types';
 import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
@@ -981,6 +982,28 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(closed).toBe(1);
+  });
+
+  test('Theme document font saves presets and normalized installed family', async () => {
+    const original = configStore.get('documentFontFamily');
+    try {
+      const container = await mount(<ThemeProvider><AsisSettingsModal open initialTab="appearance" onClose={() => {}} settings={DEFAULT_ASIS_V2_SETTINGS} onUpdateSettings={() => {}} /></ThemeProvider>);
+      const select = container.querySelector<HTMLSelectElement>('#asis-document-font')!;
+      await act(async () => { select.value = 'serif'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+      expect(configStore.get('documentFontFamily')).toBe('serif');
+      await act(async () => { select.value = 'custom'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+      const input = container.querySelector<HTMLInputElement>('input')!;
+      await setInputValue(input, '  Example Font  ');
+      await act(async () => { input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      expect(configStore.get('documentFontFamily')).toBe('Example Font');
+      await setInputValue(input, '   ');
+      await act(async () => { input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      expect(configStore.get('documentFontFamily')).toBe('');
+      expect(select.value).toBe('');
+      expect(container.querySelector('input')).toBeNull();
+    } finally {
+      await act(async () => { configStore.set('documentFontFamily', original); });
+    }
   });
 
   test('AsisPlanTimeline: uses Iconoir icon instead of arrow glyph and renders optional modeLabel badge', async () => {

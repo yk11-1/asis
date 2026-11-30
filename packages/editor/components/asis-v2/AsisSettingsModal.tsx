@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { configStore, useConfigValue } from '@plannotator/ui/config';
+import { DOCUMENT_FONT_OPTIONS } from '@plannotator/ui/utils/documentFont';
+import { normalizeFontFamilyName } from '@plannotator/ui/utils/cssFontFamily';
 import { useTheme, type Mode } from '@plannotator/ui/components/ThemeProvider';
 import { requestDesktopNotificationPermission } from './AsisGateNotificationToast';
 import {
@@ -63,6 +66,9 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
   onRefreshPlanner,
   onOpenLegacySettings,
 }) => {
+  const documentFontFamily = useConfigValue('documentFontFamily');
+  const [fontName, setFontName] = useState(documentFontFamily);
+  const [customFont, setCustomFont] = useState(() => !!documentFontFamily && !DOCUMENT_FONT_OPTIONS.some(option => option.value === documentFontFamily));
   const [activeTab, setActiveTab] = useState<AsisV2SettingsTabId>(initialTab);
   const [desktopPushPending, setDesktopPushPending] = useState(false);
   const [desktopPushNotice, setDesktopPushNotice] = useState<DesktopPushNotice | null>(null);
@@ -313,6 +319,19 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 
             {activeTab === 'appearance' && (
               <>
+                <div className="asis-v2-setting-row asis-v2-setting-row-stack">
+                  <label className="asis-v2-setting-title" htmlFor="asis-document-font">Fuente del documento</label>
+                  <select id="asis-document-font" value={customFont || !DOCUMENT_FONT_OPTIONS.some(option => option.value === documentFontFamily) ? 'custom' : documentFontFamily} onChange={event => { const value = event.target.value; setCustomFont(value === 'custom'); if (value !== 'custom') configStore.set('documentFontFamily', value); }}>
+                    {DOCUMENT_FONT_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    <option value="custom">Fuente instalada</option>
+                  </select>
+                  {customFont && <label>Nombre de fuente instalada <input value={fontName} onChange={event => setFontName(event.target.value)} onBlur={() => {
+                    const family = normalizeFontFamilyName(fontName);
+                    setFontName(family);
+                    setCustomFont(!!family && !DOCUMENT_FONT_OPTIONS.some(option => option.value === family));
+                    configStore.set('documentFontFamily', family);
+                  }} /></label>}
+                </div>
                 <div className="asis-v2-setting-row asis-v2-setting-row-stack">
                   <div className="asis-v2-setting-copy">
                     <div className="asis-v2-setting-title">Modo de color</div>
