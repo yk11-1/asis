@@ -462,7 +462,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
         )}
 
         {/* Diff toggle */}
-        <button
+        {onToggleDiff && <button
           type="button"
           className={`asis-v2-btn${isDiffActive ? ' is-active' : ''}`}
           aria-pressed={isDiffActive}
@@ -477,7 +477,7 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
         >
           <AsisV2Icon id="iconoir-git-compare" size={12} />
           <span>Cambios</span>
-        </button>
+        </button>}
 
         {/* Optional Markdown Edit toggle */}
         {canEditMarkdown && onToggleEdit && (

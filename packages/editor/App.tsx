@@ -304,7 +304,6 @@ import {
   detectUnifiedPlannerMode,
   useAsisPlanner,
   type PlannerPlanDto,
-  type PlannerRoundDto,
 } from './hooks/useAsisPlanner';
 import {
   AsisDecisionCapsule,
@@ -2858,66 +2857,12 @@ const App: React.FC = () => {
     }
   }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
 
-  // Unified Planner diff inputs (previousRound vs currentRound + round fetcher).
-  const unifiedDiffPreviousPlan = planner.isUnifiedMode
-    ? (planner.selectedPlanDetail?.previousRound?.content ?? null)
-    : null;
-  const unifiedDiffVersionInfo = useMemo<VersionInfo | null>(() => {
-    if (!planner.isUnifiedMode || !planner.selectedPlanDetail) return null;
-    const { plan, currentRound, rounds } = planner.selectedPlanDetail;
-    const totalVersions = Math.max(rounds.length, currentRound.version, plan.version);
-    return {
-      version: currentRound.version,
-      totalVersions,
-      project: plan.projectName,
-    };
-  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
-  const unifiedDiffDocKey =
-    planner.isUnifiedMode && planner.selectedPlanDetail
-      ? `unified:${planner.selectedPlanDetail.plan.id}:v${planner.selectedPlanDetail.currentRound.version}`
-      : null;
-  const unifiedDiffFetchers = useMemo<PlanDiffFetchers | undefined>(() => {
-    if (!planner.isUnifiedMode || !planner.selectedPlanDetail) return undefined;
-    const detail = planner.selectedPlanDetail;
-    const planId = detail.plan.id;
-    return {
-      fetchVersion: async (version: number) => {
-        const res = await fetch(
-          `/api/planner/plans/${encodeURIComponent(planId)}/rounds/${version}`,
-        );
-        if (!res.ok) throw new Error(`Failed to load round v${version}.`);
-        const payload = (await res.json()) as { round?: PlannerRoundDto; plan?: string };
-        return {
-          plan: payload.round?.content ?? payload.plan ?? '',
-          version: payload.round?.version ?? version,
-        };
-      },
-      fetchVersions: async () => ({
-        project: detail.plan.projectName,
-        slug: detail.plan.id,
-        versions: detail.rounds.map((r) => ({
-          version: r.version,
-          timestamp: r.createdAt,
-        })),
-      }),
-    };
-  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
-
-  // Active document's version-diff baseline (Unified rounds OR linked/root legacy plan).
-  const activeDiffPreviousPlan = planner.isUnifiedMode
-    ? unifiedDiffPreviousPlan
-    : linkedDocHook.isActive
-      ? linkedDocHook.diffPreviousPlan
-      : previousPlan;
-  const activeDiffVersionInfo = planner.isUnifiedMode
-    ? unifiedDiffVersionInfo
-    : linkedDocHook.isActive
-      ? linkedDocHook.diffVersionInfo
-      : versionInfo;
+  const activeDiffPreviousPlan = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffPreviousPlan : previousPlan;
+  const activeDiffVersionInfo = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffVersionInfo : versionInfo;
 
   // Per-document version fetchers for folder annotate (legacy) or unified rounds.
   const activeDocDiffFetchers = useMemo<PlanDiffFetchers | undefined>(() => {
-    if (planner.isUnifiedMode) return unifiedDiffFetchers;
+    if (planner.isUnifiedMode) return undefined;
     if (!activeDocFilepath) return undefined;
     const filepath = activeDocFilepath;
     return {
@@ -2932,25 +2877,17 @@ const App: React.FC = () => {
         return (await res.json()) as { project: string; slug: string; versions: VersionEntry[] };
       },
     };
-  }, [activeDocFilepath, planner.isUnifiedMode, unifiedDiffFetchers]);
-
-  const effectivePlanForDiff =
-    planner.isUnifiedMode && planner.selectedPlanDetail && !isEditingMarkdown
-      ? planner.selectedPlanDetail.currentRound.content.replace(/\r\n?/g, '\n')
-      : markdown;
+  }, [activeDocFilepath, planner.isUnifiedMode]);
 
   const planDiff = usePlanDiff(
-    effectivePlanForDiff,
+    markdown,
     isHtmlSurface ? null : activeDiffPreviousPlan,
     isHtmlSurface ? null : activeDiffVersionInfo,
     activeDocDiffFetchers,
-    planner.isUnifiedMode
-      ? unifiedDiffDocKey
-      : activeDocFilepath ?? (
-          liveSavedVersion !== null
-            ? `live-version:${liveSavedVersion}`
-            : appliedPlanRevision !== null ? `plan-revision:${appliedPlanRevision}` : null
-        ),
+    planner.isUnifiedMode ? null : activeDocFilepath ?? (
+      liveSavedVersion !== null ? `live-version:${liveSavedVersion}`
+        : appliedPlanRevision !== null ? `plan-revision:${appliedPlanRevision}` : null
+    ),
   );
   const exitPlanDiffView = useCallback(() => setIsPlanDiffActive(false), []);
   usePlanDiffViewAutoExit(
@@ -9286,12 +9223,9 @@ const App: React.FC = () => {
                         }
                       : undefined
                   }
-                  canShowDiff={
-                    planDiff.hasPreviousVersion ||
-                    (!planner.isUnifiedMode && !liveApp && !!htmlDiffHtml)
-                  }
+                  canShowDiff={planDiff.hasPreviousVersion || (!liveApp && !!htmlDiffHtml)}
                   isDiffActive={isPlanDiffActive}
-                  onToggleDiff={() => {
+                  onToggleDiff={planner.isUnifiedMode ? undefined : () => {
                     if (asisView !== 'plan') setAsisView('plan');
                     if (isPlanDiffActive) setIsPlanDiffActive(false);
                     else handleActivatePlanDiff();
@@ -9511,7 +9445,7 @@ const App: React.FC = () => {
 
                       <div className={showPlanTimeline ? 'asis-v2-doc-body' : 'w-full flex-1 flex flex-col items-center'}>
                         {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
-                        {planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
+                        {!planner.isUnifiedMode && planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
                           <div className={`w-full flex justify-center${gridDiffPaperFillsView ? ' flex-1 print:flex-none' : ''}`} data-grid-paper-column={gridDiffPaperFillsView ? '' : undefined} style={{ display: isPlanDiffActive ? undefined : 'none' }}>
                             <PlanDiffViewer
                               diffBlocks={planDiff.diffBlocks}
@@ -9713,10 +9647,12 @@ const App: React.FC = () => {
                               onRemoveGlobalAttachment={handleRemoveGlobalAttachment}
                               repoInfo={effectiveRepoInfo}
                               stickyActions={uiPrefs.stickyActionsEnabled && !usesDocumentScroll}
-                              planDiffStats={planDiff.diffStats}
-                              isPlanDiffActive={isPlanDiffActive}
-                              onPlanDiffToggle={() => setIsPlanDiffActive(!isPlanDiffActive)}
-                              hasPreviousVersion={planDiff.hasPreviousVersion}
+                              {...(!planner.isUnifiedMode ? {
+                                planDiffStats: planDiff.diffStats,
+                                isPlanDiffActive,
+                                onPlanDiffToggle: () => setIsPlanDiffActive(!isPlanDiffActive),
+                                hasPreviousVersion: planDiff.hasPreviousVersion,
+                              } : {})}
                               planDiffBaselineLabel={annotateMode ? 'since last review' : undefined}
                               planDiffBaselineTooltip={annotateMode ? 'Changes since you last reviewed this file' : undefined}
                               showDemoBadge={!isApiMode && !planner.isUnifiedMode && !isLoadingShared && !isSharedSession}

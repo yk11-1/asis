@@ -507,12 +507,10 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
             capsuleSlot={
               <AsisDecisionCapsule
                 version={3}
-                canShowDiff
                 canEditMarkdown
                 onToggleEdit={() => {}}
                 activeSkillCount={2}
                 annotationCount={1}
-                onToggleDiff={() => {}}
                 onOpenSkills={() => {}}
                 onFeedback={() => {}}
                 onApprove={() => {}}
@@ -781,8 +779,6 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
               onAdoptLatestConflict={() => {
                 adoptCalls += 1;
               }}
-              canShowDiff
-              onToggleDiff={() => {}}
               onOpenSkills={() => {}}
               onAddQuickComment={(text) => quickComments.push(text)}
               onFeedback={() => {}}
@@ -796,6 +792,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     };
 
     const container = await mount(<CapsuleHarness />);
+    expect(container.querySelector('[data-asis-capsule-diff="true"]')).toBeNull();
+    expect(container.querySelector('[data-asis-capsule="true"]')?.textContent).not.toContain('Cambios');
     const wrap = container.querySelector<HTMLElement>('[data-asis-capsule-wrap="true"]')!;
     const dragHandle = container.querySelector<HTMLButtonElement>('[data-asis-capsule-drag="true"]')!;
     const stage = wrap.parentElement!.parentElement!;
@@ -865,6 +863,16 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     });
     expect(adoptCalls).toBe(1);
     expect(approveCalls).toBe(0);
+  });
+
+  test('AsisDecisionCapsule retains the optional legacy diff action', async () => {
+    let toggles = 0;
+    const container = await mount(<AsisDecisionCapsule version={2} canShowDiff onToggleDiff={() => { toggles++; }} />);
+    const button = container.querySelector<HTMLButtonElement>('[data-asis-capsule-diff="true"]');
+    expect(button).not.toBeNull();
+    expect(button?.disabled).toBe(false);
+    await act(async () => { button!.click(); });
+    expect(toggles).toBe(1);
   });
 
   test('AsisDecisionCapsule without active gate: opens drawer when empty, enables feedback with annotations, and keeps capsule separator', async () => {

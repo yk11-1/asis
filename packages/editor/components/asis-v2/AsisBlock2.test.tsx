@@ -2840,7 +2840,6 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
     ...DEFAULT_ASIS_V2_SETTINGS,
     ...initialSettings,
   });
-  const [isDiffActive, setIsDiffActive] = useState(false);
   const [isEditingMarkdown, setIsEditingMarkdown] = useState(false);
   const [activeSection, setActiveSection] = useState<string>('sec-1');
   const [draftsByPlanId, setDraftsByPlanId] = useState<Record<string, string>>({});
@@ -2932,7 +2931,7 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
     },
   });
 
-  const timelineModeLabel = isDiffActive ? 'Cambios' : isEditingMarkdown ? 'Edición' : 'Lectura';
+  const timelineModeLabel = isEditingMarkdown ? 'Edición' : 'Lectura';
   const displayedMarkdown = planner.selectedPlanDetail?.currentRound.content ?? '';
 
   return (
@@ -2996,16 +2995,9 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
                 onAdoptLatestConflict={() => {
                   void planner.adoptLatestAfterConflict();
                 }}
-                canShowDiff
-                isDiffActive={isDiffActive}
-                onToggleDiff={() => {
-                  setIsEditingMarkdown(false);
-                  setIsDiffActive((prev) => !prev);
-                }}
                 canEditMarkdown
                 isEditingMarkdown={isEditingMarkdown}
                 onToggleEdit={() => {
-                  setIsDiffActive(false);
                   setIsEditingMarkdown((prev) => !prev);
                 }}
                 activeSkillCount={1}
@@ -3049,9 +3041,7 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
                   onOpenTree={() => setActiveView('tree')}
                   modeLabel={timelineModeLabel}
                 />
-                {isDiffActive ? (
-                  <div data-testid="plan-diff-surface">Diff activo ({viewingVersion})</div>
-                ) : isEditingMarkdown ? (
+                {isEditingMarkdown ? (
                   <textarea
                     data-testid="plan-markdown-editor"
                     aria-label="Editor Markdown"
@@ -3431,7 +3421,7 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
   );
 
   test.skipIf(!hasDom)(
-    'd) AsisPlanTimeline stays permanently mounted and visible across Lectura, Cambios (Diff), and Edición (Markdown)',
+    'd) AsisPlanTimeline stays permanently mounted and visible across Lectura and Edición (Markdown)',
     async () => {
       const navigated: string[] = [];
       const { container } = await mountWorkbench({
@@ -3445,16 +3435,7 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
       );
       expect(timelineInRead.querySelector('#back-to-tree svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
 
-      // Activate Cambios (Diff) -> exact same <aside> DOM node remains mounted
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('[data-asis-capsule-diff="true"]')!.click();
-      });
-      expect(container.querySelector('[data-testid="plan-diff-surface"]')).not.toBeNull();
-      const timelineInDiff = container.querySelector<HTMLElement>('aside.asis-plan-timeline')!;
-      expect(timelineInDiff).toBe(timelineInRead);
-      expect(timelineInDiff.querySelector('[data-asis-timeline-mode="Cambios"]')?.textContent).toContain(
-        'Fija · Cambios',
-      );
+      expect(container.querySelector('[data-asis-capsule-diff="true"]')).toBeNull();
 
       // Activate Edición (Markdown) -> exact same <aside> DOM node remains mounted
       await act(async () => {

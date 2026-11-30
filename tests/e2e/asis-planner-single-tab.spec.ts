@@ -195,3 +195,25 @@ test('missing plan renders live when its gate arrives', async ({ browser }) => {
     expect(new URL(page.url()).searchParams.get('plan')).toBe(id);
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });
+
+ test('revised unified plan has no diff controls', async ({ browser }) => {
+  const world = await startAsisPlannerWorld('asis-no-diff-');
+  let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  try {
+    const project = world.createProject('project-alpha');
+    const input = { cwd: project, filePath: join(project, 'plan.md') };
+    await world.pushPlan({ ...input, markdown: '# Plan\n\nFirst round.' });
+    const revised = await world.pushPlan({ ...input, markdown: '# Plan\n\nSecond round changed.' });
+    expect(revised.version).toBe(2);
+    context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(revised.url);
+    await expect(page.getByText('Second round changed.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cambios', exact: true })).toHaveCount(0);
+    await expect(page.locator('button[title="Show what changed from previous version"]')).toHaveCount(0);
+    await expect(page.locator('button').filter({ hasText: /\+\d+\s*\/\s*-\d+/ })).toHaveCount(0);
+    await expect(page.locator('button[title="Back to plan view"]')).toHaveCount(0);
+    await expect(page.getByTitle('Open diff in VS Code')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Rendered', exact: true })).toHaveCount(0);
+  } finally { try { await context?.close(); } finally { await world.close(); } }
+});
