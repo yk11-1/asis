@@ -3373,10 +3373,69 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(360px, calc(100vh - 96px));
+  max-height: min(400px, calc(100vh - 96px));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+}
+
+.asis-v2-workspace-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--asis-v2-fg);
+}
+
+.asis-v2-workspace-disambiguated {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.asis-v2-workspace-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border: 1px solid var(--asis-v2-border);
+  border-radius: var(--asis-v2-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.asis-v2-workspace-back .asis-v2-icon {
+  transform: rotate(180deg);
+}
+
+.asis-v2-workspace-back:hover {
+  background: var(--asis-v2-secondary);
+}
+
+.asis-v2-workspace-label {
+  color: var(--asis-v2-muted-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.asis-v2-workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.asis-v2-sidebar-repo-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 2px;
+}
+
+.asis-v2-sidebar-repo-label > :first-child {
+  flex: 1;
 }
 
 .asis-v2-active-plans-row {
@@ -3495,6 +3554,11 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   font-size: 12px;
   font-weight: 500;
   min-width: 0;
+}
+
+.asis-v2-plan-row-title > :last-child:is(.asis-v2-mono, .asis-v2-pill) {
+  margin-inline-start: auto;
+  flex-shrink: 0;
 }
 
 .asis-v2-plan-row-actions {

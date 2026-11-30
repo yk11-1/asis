@@ -198,7 +198,11 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       <AsisFloatingSidebar
         activeView="plan"
         onSelectView={() => {}}
-        plans={SAMPLE_PLANS}
+        plans={[
+          SAMPLE_PLANS[0],
+          { ...SAMPLE_PLANS[1], projectId: 'proj-asis', projectName: 'asis' },
+          SAMPLE_PLANS[2],
+        ]}
         activePlanId="plan-1"
         onSelectPlan={(id) => selected.push(id)}
         onDeletePlan={(id) => deleted.push(id)}
@@ -209,7 +213,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
     const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
     const options = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')];
-    const [first, second] = options;
+    const [first, second, archived] = options;
     const press = async (target: EventTarget, key: string) => {
       const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
       await act(async () => target.dispatchEvent(event));
@@ -217,14 +221,14 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     };
 
     expect(trigger.previousElementSibling?.getAttribute('role')).toBe('separator');
-    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
-    expect(trigger.getAttribute('aria-controls')).toBe(card.querySelector('[role="listbox"]')!.id);
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(trigger.getAttribute('aria-controls')).toBe(card.id);
     expect(trigger.querySelector('use')?.getAttribute('href')).toBe('#iconoir-menu');
     expect(trigger.querySelector('.is-err')).not.toBeNull();
     expect(card.dataset.state).toBe('closed');
     expect(card.getAttribute('aria-hidden')).toBe('true');
     expect(card.closest('aside')).toBeNull();
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(3);
     expect(first.getAttribute('aria-selected')).toBe('true');
     expect(first.querySelector('use')?.getAttribute('href')).toBe('#iconoir-check');
     expect(first.querySelector('[data-asis-user-title]')?.textContent).toBe(SAMPLE_PLANS[0].title);
@@ -236,17 +240,17 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(first);
     await press(first, 'ArrowUp');
-    expect(document.activeElement).toBe(second);
-    await press(second, 'ArrowDown');
+    expect(document.activeElement).toBe(archived);
+    await press(archived, 'ArrowDown');
     expect(document.activeElement).toBe(first);
     await press(first, 'End');
-    expect(document.activeElement).toBe(second);
-    await press(second, 'Home');
+    expect(document.activeElement).toBe(archived);
+    await press(archived, 'Home');
     expect(document.activeElement).toBe(first);
     await act(async () => dispatchPointer(second, 'pointermove', {}));
     expect(second.parentElement?.classList.contains('hi')).toBe(true);
     expect(document.activeElement).toBe(first);
-    await press(first, 'ArrowUp');
+    await press(first, 'ArrowDown');
     expect(document.activeElement).toBe(second);
     expect(second.parentElement?.classList.contains('hi')).toBe(true);
     await act(async () => dispatchPointer(first, 'pointermove', {}));
@@ -265,6 +269,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(deleted).toEqual(['plan-1']);
     expect(selected).toEqual(['plan-2']);
     expect(card.dataset.state).toBe('open');
+    await press(first, 'Delete');
+    expect(deleted).toEqual(['plan-1', 'plan-1']);
     await press(first, 'Escape');
     expect(document.activeElement).toBe(trigger);
     expect(card.dataset.state).toBe('closed');
@@ -288,7 +294,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       container.querySelector<HTMLButtonElement>('[data-asis-settled-toggle]')!.click();
     });
     await act(async () => container.querySelector<HTMLButtonElement>('aside [data-asis-delete-plan="plan-settled"]')!.click());
-    expect(deleted).toEqual(['plan-1', 'plan-1', 'plan-settled']);
+    expect(deleted).toEqual(['plan-1', 'plan-1', 'plan-1', 'plan-settled']);
     expect(selected).toEqual(['plan-2']);
   });
 
@@ -332,13 +338,14 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(document.activeElement).toBe(card);
   });
 
-  test('ArrowUp opens on the last plan when nothing is selected and Space selects it', async () => {
+  test('repo drill-down supports keyboard entry, back navigation, and selection', async () => {
     const picked: string[] = [];
+    const plans = SAMPLE_PLANS.map((plan) => ({ ...plan, projectName: 'asis' }));
     const container = await mount(
       <AsisFloatingSidebar
         activeView="plan"
         onSelectView={() => {}}
-        plans={SAMPLE_PLANS}
+        plans={plans}
         activePlanId={null}
         onSelectPlan={(id) => picked.push(id)}
         onOpenSettings={() => {}}
@@ -347,22 +354,80 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       />,
     );
     const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
+    const press = (target: EventTarget, key: string) =>
+      act(async () => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
     expect(trigger.querySelector('use')?.getAttribute('href')).toBe('#iconoir-folder');
-    await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
-    const last = container.querySelectorAll('[role="option"]')[1];
-    expect(document.activeElement).toBe(last);
-    await act(async () => last.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+    const groups = container.querySelectorAll('[data-asis-active-plans] section');
+    expect([...groups].map((group) => group.getAttribute('aria-label'))).toEqual([
+      'asis · proj-asis', 'asis · proj-beta',
+    ]);
+    await press(trigger, 'ArrowUp');
+    const beta = document.activeElement!;
+    expect(beta.textContent).toContain('asis · proj-beta');
+    expect(beta.textContent).toContain('1 activo · 0 pasos');
+    expect(card.querySelector('[role="option"]')).toBeNull();
+    await press(beta, 'Enter');
+    expect(card.querySelector('.asis-v2-workspace-name')?.textContent).toBe('asis · proj-beta');
+    expect(document.activeElement?.textContent).toContain('Migración DNS');
+    expect(card.textContent).toContain('Sin planes archivados.');
+    await press(document.activeElement!, 'ArrowLeft');
+    expect(document.activeElement?.textContent).toContain('asis · proj-beta');
+    await press(document.activeElement!, 'Home');
+    expect(document.activeElement?.textContent).toContain('1 activo · 1 paso');
+    await press(document.activeElement!, ' ');
+    await press(document.activeElement!, 'Backspace');
+    expect(document.activeElement?.textContent).toContain('asis · proj-asis');
+    await press(document.activeElement!, 'End');
+    await press(document.activeElement!, 'Enter');
+    await press(document.activeElement!, ' ');
     expect(picked).toEqual(['plan-2']);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  test('deleting a repo’s last plan keeps Repos open when a later update brings the repo back', async () => {
+    const [alpha, beta] = SAMPLE_PLANS;
+    const props = {
+      activeView: 'plan' as const,
+      initialCollapsed: true,
+      onSelectView: () => {},
+      onSelectPlan: () => {},
+      onOpenSettings: () => {},
+      onDeletePlan: (id: string) => {
+        expect(id).toBe(beta.id);
+        root!.render(<AsisFloatingSidebar {...props} plans={[alpha]} activePlanId={alpha.id} />);
+      },
+    };
+    const container = await mount(<AsisFloatingSidebar {...props} plans={[beta, alpha]} activePlanId={beta.id} />);
+    const trigger = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger]')!;
+    const card = container.querySelector<HTMLElement>('[data-asis-active-plans-card]')!;
+    const heading = () => card.querySelector('.asis-v2-workspace-name')?.textContent;
+    await act(async () => trigger.click());
+    expect(heading()).toBe('acme-app');
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-asis-delete-plan="plan-2"]')!.click());
+    expect(heading()).toBe('Repos');
+    const focusedRepo = document.activeElement;
+    expect(focusedRepo?.textContent).toContain('asis');
+
+    const incoming = { ...beta, id: 'plan-new', title: 'New incoming plan' };
+    await act(async () => {
+      root!.render(<AsisFloatingSidebar {...props} plans={[incoming, alpha]} activePlanId={alpha.id} />);
+    });
+    expect(heading()).toBe('Repos');
+    expect(document.activeElement).toBe(focusedRepo);
+    expect(card.textContent).toContain('acme-app');
+    expect(card.textContent).not.toContain('New incoming plan');
   });
 
   test('pointer hover highlights a row without displacing keyboard focus or Arrow/Enter navigation', async () => {
     const picked: string[] = [];
     const threePlans: AsisV2PlanSummary[] = [
       SAMPLE_PLANS[0],
-      SAMPLE_PLANS[1],
+      { ...SAMPLE_PLANS[1], projectId: 'proj-asis', projectName: 'asis' },
       {
         ...SAMPLE_PLANS[1],
+        projectId: 'proj-asis',
+        projectName: 'asis',
         id: 'plan-3',
         title: 'Plan 3 · Tercero',
         hasConflict: false,
@@ -558,8 +623,11 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     // Live search filters active plans (by project/skill/title)
     await setInputValue(searchInput, 'demo-brand-media');
     expect(container.querySelectorAll('[data-asis-active-plans="true"] [data-asis-plan-row]')).toHaveLength(1);
-    expect(container.querySelector('[data-asis-plan-row="plan-2"]')).not.toBeNull();
-    expect(container.querySelector('[data-asis-plan-row="plan-1"]')).toBeNull();
+    const active = container.querySelector('[data-asis-active-plans="true"]')!;
+    const repo = active.querySelector('section[aria-label="acme-app"]')!;
+    expect(repo.textContent).toContain('1 waiting');
+    expect(repo.querySelector('[data-asis-plan-row="plan-2"]')).not.toBeNull();
+    expect(active.querySelector('section[aria-label="asis"]')).toBeNull();
 
     // Clear search and verify plan switch
     await setInputValue(searchInput, '');
@@ -575,7 +643,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     await act(async () => {
       settledToggle.click();
     });
-    expect(container.querySelector('[data-asis-settled-list="true"] [data-asis-plan-row="plan-settled"]')).not.toBeNull();
+    expect(container.querySelector('[data-asis-settled-list="true"] section[aria-label="asis"] [data-asis-plan-row="plan-settled"]')).not.toBeNull();
 
     // Settings button & Quick Git button
     await act(async () => {

@@ -3978,6 +3978,8 @@ describe('Unified planner App regressions', () => {
     await click(trigger);
     const card = host.querySelector(cardSelector)!;
     expect(card.getAttribute('data-state')).toBe('open');
+    expect(card.querySelector('.asis-v2-workspace-name')?.textContent).toBe('repo-alpha');
+    expect(card.textContent).not.toContain('Arquitectura Beta');
     expect(card.querySelector('[aria-selected="true"] [data-asis-user-title="true"]')?.textContent).toBe('🐙 Bloque 1');
     expect(card.querySelector('[aria-selected="true"]')?.textContent).toContain('codex · feat/bloque-1');
     const target = [...card.querySelectorAll<HTMLButtonElement>('[role="option"]')]

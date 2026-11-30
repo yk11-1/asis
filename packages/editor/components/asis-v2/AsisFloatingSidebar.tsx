@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AsisActivePlansCard, AsisDeletePlanButton } from './AsisActivePlansCard';
+import { AsisActivePlansCard, AsisDeletePlanButton, RepoWaitingPill, RepoWorkspaceLabel } from './AsisActivePlansCard';
+import { groupRepoWorkspaces, type RepoWorkspace } from './repoWorkspaces';
 import {
   AsisV2Icon,
   isPlanInConflict,
@@ -146,43 +147,21 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
 
   const trimmedQuery = searchQuery.trim();
 
-  const { activePlans, settledPlans, waitingCount } = useMemo(() => {
-    const active: AsisV2PlanSummary[] = [];
-    const settled: AsisV2PlanSummary[] = [];
-    let waiting = 0;
+  const workspaces = useMemo(() => groupRepoWorkspaces(plans), [plans]);
+  const waitingCount = workspaces.reduce((count, repo) => count + repo.waitingCount, 0);
+  const hasPlanConflict = workspaces.some((repo) => repo.hasConflict);
 
-    for (const plan of plans) {
-      if (plan.status === 'settled') {
-        settled.push(plan);
-      } else {
-        active.push(plan);
-        if (plan.status === 'waiting') waiting += 1;
-      }
-    }
-
-    // Keep pinned active plans first while preserving incoming order
-    active.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-
-    return {
-      activePlans: active,
-      settledPlans: settled,
-      waitingCount: waiting,
-    };
-  }, [plans]);
-
-  const hasPlanConflict = activePlans.some(isPlanInConflict);
-
-  const filteredActivePlans = useMemo(
-    () => activePlans.filter((plan) => matchesSearch(plan, trimmedQuery)),
-    [activePlans, trimmedQuery],
-  );
-
-  const filteredSettledPlans = useMemo(
-    () => settledPlans.filter((plan) => matchesSearch(plan, trimmedQuery)),
-    [settledPlans, trimmedQuery],
-  );
-
-  const isSettledExpanded = settledOpen || (trimmedQuery.length > 0 && filteredSettledPlans.length > 0);
+  const filteredWorkspaces = useMemo(() => {
+    if (!trimmedQuery) return workspaces;
+    return workspaces.map((repo) => {
+      const activePlans = repo.activePlans.filter((plan) => matchesSearch(plan, trimmedQuery));
+      const chronology = repo.chronology.filter((plan) => matchesSearch(plan, trimmedQuery));
+      return { ...repo, activePlans, chronology, activeCount: activePlans.length, chronologyCount: chronology.length };
+    });
+  }, [workspaces, trimmedQuery]);
+  const hasActivePlans = filteredWorkspaces.some((repo) => repo.activeCount > 0);
+  const settledCount = filteredWorkspaces.reduce((count, repo) => count + repo.chronologyCount, 0);
+  const isSettledExpanded = settledOpen || (trimmedQuery.length > 0 && settledCount > 0);
 
   const renderPlanRow = (plan: AsisV2PlanSummary, isSettledRow: boolean) => {
     const isActive = plan.id === activePlanId;
@@ -200,19 +179,16 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
           aria-current={isActive ? 'page' : undefined}
           onClick={() => onSelectPlan(plan.id)}
         >
-          <span className="asis-v2-plan-row-top">
-            <span className="asis-v2-truncate">{plan.projectName}</span>
-            {conflict ? (
-              <span className="asis-v2-pill is-err">409</span>
-            ) : (
-              <span className="asis-v2-mono">v{plan.version}</span>
-            )}
-          </span>
           <span className="asis-v2-plan-row-title">
             <span className={`asis-v2-dot ${planStatusDotClass(plan)}`} aria-hidden="true" />
             <span className="asis-v2-truncate" data-asis-user-title="true">
               {plan.title}
             </span>
+            {conflict ? (
+              <span className="asis-v2-pill is-err">409</span>
+            ) : (
+              <span className="asis-v2-mono">v{plan.version}</span>
+            )}
           </span>
         </button>
 
@@ -251,6 +227,22 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
           </div>
         )}
       </div>
+    );
+  };
+
+  const renderRepoPlans = (repo: RepoWorkspace, settled: boolean) => {
+    const rows = settled ? repo.chronology : repo.activePlans;
+    const count = settled ? repo.chronologyCount : repo.activeCount;
+    if (count === 0) return null;
+    return (
+      <section key={repo.key} className="asis-v2-nav-list" aria-label={repo.displayLabel}>
+        <div className="asis-v2-workspace-label asis-v2-sidebar-repo-label">
+          <RepoWorkspaceLabel repo={repo} />
+          <span className="asis-v2-pill">{count}</span>
+          {!settled && repo.waitingCount > 0 && <RepoWaitingPill count={repo.waitingCount} />}
+        </div>
+        {rows.map((plan) => renderPlanRow(plan, settled))}
+      </section>
     );
   };
 
@@ -367,7 +359,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
               type="button"
               className={`asis-v2-nav-item asis-v2-active-plans-trigger${plansCardOpen ? ' is-active' : ''}`}
               data-asis-active-plans-trigger="true"
-              aria-haspopup="listbox"
+              aria-haspopup="dialog"
               aria-expanded={plansCardOpen}
               aria-controls={plansCardId}
               aria-label="Planes activos"
@@ -398,14 +390,12 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
       <div className="asis-v2-sb-scroll asis-v2-hide-collapsed">
         <div className="asis-v2-sb-label">
           <span>Planes activos</span>
-          <span className={`asis-v2-pill${waitingCount > 0 ? ' is-wait' : ''}`}>
-            {waitingCount} waiting
-          </span>
+          <RepoWaitingPill count={waitingCount} />
         </div>
 
         <div className="asis-v2-nav-list" data-asis-active-plans="true">
-          {filteredActivePlans.length > 0 ? (
-            filteredActivePlans.map((plan) => renderPlanRow(plan, false))
+          {hasActivePlans ? (
+            filteredWorkspaces.map((repo) => renderRepoPlans(repo, false))
           ) : (
             <div className="asis-v2-empty-hint">
               {trimmedQuery ? 'Sin coincidencias en planes activos.' : 'Sin planes activos.'}
@@ -457,7 +447,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
               <span>Settled</span>
             </span>
             <span className="asis-v2-settled-meta">
-              <span className="asis-v2-pill">{filteredSettledPlans.length}</span>
+              <span className="asis-v2-pill">{settledCount}</span>
               <AsisV2Icon
                 id={isSettledExpanded ? 'iconoir-nav-arrow-down' : 'iconoir-nav-arrow-right'}
                 size={12}
@@ -467,8 +457,8 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
 
           {isSettledExpanded && (
             <div className="asis-v2-nav-list asis-v2-settled-list" data-asis-settled-list="true">
-              {filteredSettledPlans.length > 0 ? (
-                filteredSettledPlans.map((plan) => renderPlanRow(plan, true))
+              {settledCount > 0 ? (
+                filteredWorkspaces.map((repo) => renderRepoPlans(repo, true))
               ) : (
                 <div className="asis-v2-empty-hint">Sin planes archivados.</div>
               )}
@@ -553,9 +543,8 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
         open={isCollapsed && plansCardOpen}
         onOpenChange={setPlansCardOpen}
         triggerRef={plansTriggerRef}
-        activePlans={activePlans}
+        workspaces={workspaces}
         activePlanId={activePlanId}
-        waitingCount={waitingCount}
         preferLast={preferLastPlan}
         onSelectPlan={onSelectPlan}
         onDeletePlan={onDeletePlan}

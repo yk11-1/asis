@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { RepoWorkspace } from './repoWorkspaces';
 import { AsisV2Icon, isPlanInConflict, planStatusDotClass, type AsisV2PlanSummary } from './types';
 
 export interface AsisActivePlansCardProps {
@@ -6,9 +7,8 @@ export interface AsisActivePlansCardProps {
   open: boolean;
   onOpenChange: (next: boolean) => void;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
-  activePlans: AsisV2PlanSummary[];
+  workspaces: RepoWorkspace[];
   activePlanId: string | null;
-  waitingCount: number;
   preferLast?: boolean;
   onSelectPlan: (planId: string) => void;
   onDeletePlan?: (planId: string) => void;
@@ -41,22 +41,45 @@ export function AsisDeletePlanButton({
   );
 }
 
+export function RepoWaitingPill({ count }: { count: number }) {
+  return <span className={`asis-v2-pill${count > 0 ? ' is-wait' : ''}`}>{count} waiting</span>;
+}
+
+export function RepoWorkspaceLabel({ repo, id }: { repo: RepoWorkspace; id?: string }) {
+  const hasDiscriminator = repo.displayLabel !== repo.projectName;
+  return (
+    <span id={id} className={hasDiscriminator ? 'asis-v2-workspace-disambiguated' : 'asis-v2-truncate'}>
+      {repo.displayLabel}
+    </span>
+  );
+}
+
 export function AsisActivePlansCard({
   id,
   open,
   onOpenChange,
   triggerRef,
-  activePlans,
+  workspaces,
   activePlanId,
-  waitingCount,
   preferLast = false,
   onSelectPlan,
   onDeletePlan,
 }: AsisActivePlansCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [repoKey, setRepoKey] = useState<string | null>();
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const defaultRepo = workspaces.length === 1 ? workspaces[0] : workspaces.find((repo) =>
+    repo.activePlans.some((plan) => plan.id === activePlanId) ||
+    repo.chronology.some((plan) => plan.id === activePlanId),
+  );
+  const repo = repoKey === undefined ? defaultRepo : workspaces.find((item) => item.key === repoKey);
+  const canGoBack = Boolean(repo && workspaces.length > 1);
+  const optionIds = repo
+    ? [...repo.activePlans, ...repo.chronology].map((plan) => `plan:${plan.id}`)
+    : workspaces.map((item) => item.key);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -71,31 +94,39 @@ export function AsisActivePlansCard({
       card.style.top = `${top}px`;
     };
     position();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position);
+    observer?.observe(card);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };
-  }, [open, activePlans.length, triggerRef]);
+  }, [open, repo, workspaces, triggerRef]);
 
-  function focusOption(planId: string | null) {
-    const option = planId === null ? null : optionRefs.current.get(planId);
+  function focusOption(optionId: string | null) {
+    const option = optionId === null ? null : optionRefs.current.get(optionId);
     (option ?? cardRef.current)?.focus();
-    setFocusedId(planId);
+    setFocusedId(optionId);
     setHoveredId(null);
   }
 
   useLayoutEffect(() => {
     if (!open) {
-      if (focusedId !== null) setFocusedId(null);
-      if (hoveredId !== null) setHoveredId(null);
+      setRepoKey(undefined);
+      setFocusedId(null);
+      setHoveredId(null);
       return;
     }
-    if (focusedId !== null && optionRefs.current.has(focusedId)) return;
-    const selected = activePlanId !== null && optionRefs.current.has(activePlanId) ? activePlanId : null;
-    focusOption(selected ?? activePlans.at(preferLast ? -1 : 0)?.id ?? null);
-  }, [open, activePlans, activePlanId, focusedId, hoveredId, preferLast]);
+    if (repoKey === undefined || (repoKey !== null && !repo)) {
+      setRepoKey(repo?.key ?? null);
+    }
+    if (focusedId !== null && optionRefs.current.get(focusedId) === document.activeElement) return;
+    const selected = activePlanId === null ? null : `plan:${activePlanId}`;
+    const preferred = [focusedId, selected].find((key) => key !== null && optionRefs.current.has(key));
+    focusOption(preferred ?? optionIds.at(preferLast ? -1 : 0) ?? null);
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -114,14 +145,10 @@ export function AsisActivePlansCard({
     onOpenChange(false);
   }
 
-  function selectPlan(planId: string) {
-    closeAndRestoreFocus();
-    onSelectPlan(planId);
-  }
-
-  function deletePlan(planId: string) {
-    focusOption(planId);
-    onDeletePlan?.(planId);
+  function returnToRepos() {
+    setFocusedId(repo?.key ?? null);
+    setHoveredId(null);
+    setRepoKey(null);
   }
 
   function handleKeyDown(event: React.KeyboardEvent) {
@@ -133,25 +160,99 @@ export function AsisActivePlansCard({
       closeAndRestoreFocus();
       return;
     }
-    if (activePlans.length === 0) return;
-    const index = activePlans.findIndex((plan) => plan.id === focusedId);
-    const last = activePlans.length - 1;
+    if (canGoBack && (event.key === 'Backspace' || event.key === 'ArrowLeft')) {
+      event.preventDefault();
+      returnToRepos();
+      return;
+    }
+    if (optionIds.length === 0) return;
+    const index = optionIds.indexOf(focusedId ?? '');
+    const last = optionIds.length - 1;
     let next: number;
     switch (event.key) {
-      case 'ArrowDown': next = index >= 0 && index < last ? index + 1 : 0; break;
+      case 'ArrowDown': next = index < last ? index + 1 : 0; break;
       case 'ArrowUp': next = index > 0 ? index - 1 : last; break;
       case 'Home': next = 0; break;
       case 'End': next = last; break;
       default: return;
     }
     event.preventDefault();
-    focusOption(activePlans[next].id);
+    focusOption(optionIds[next]);
   }
 
-  const highlightedId = hoveredId ?? focusedId;
+  function rowProps(key: string) {
+    return {
+      className: `asis-v2-active-plans-row${key === (hoveredId ?? focusedId) ? ' hi' : ''}`,
+      onPointerMove: () => setHoveredId(key),
+    };
+  }
 
+  function optionProps(key: string, activate: () => void, remove?: () => void) {
+    return {
+      ref: (node: HTMLButtonElement | null) => {
+        if (node) optionRefs.current.set(key, node);
+        else optionRefs.current.delete(key);
+      },
+      className: 'asis-v2-active-plans-option',
+      type: 'button' as const,
+      tabIndex: -1,
+      onFocus: () => setFocusedId(key),
+      onClick: activate,
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate();
+        } else if (event.key === 'Delete' && remove) {
+          event.preventDefault();
+          if (!event.repeat) remove();
+        }
+      },
+    };
+  }
+
+  function renderPlan(plan: AsisV2PlanSummary, step?: number) {
+    const key = `plan:${plan.id}`;
+    const selected = plan.id === activePlanId;
+    const conflict = isPlanInConflict(plan);
+    const owner = plan.sessionOwnerLabel !== plan.projectName ? plan.sessionOwnerLabel : undefined;
+    const remove = onDeletePlan && (() => {
+      focusOption(key);
+      onDeletePlan(plan.id);
+    });
+    return (
+      <div key={plan.id} role="presentation" {...rowProps(key)}>
+        <button
+          {...optionProps(key, () => {
+            closeAndRestoreFocus();
+            onSelectPlan(plan.id);
+          }, remove)}
+          role="option"
+          aria-selected={selected}
+          aria-keyshortcuts={remove ? 'Delete' : undefined}
+        >
+          {step === undefined ? (
+            <span className={`asis-v2-dot ${planStatusDotClass(plan)}`} aria-hidden="true" />
+          ) : (
+            <span className="asis-v2-mono">{step}.</span>
+          )}
+          <span className="asis-v2-active-plans-copy">
+            <span className="asis-v2-truncate" data-asis-user-title="true">{plan.title}</span>
+            {owner && <span className="asis-v2-truncate asis-v2-active-plans-meta">{owner}</span>}
+          </span>
+          <span className={`asis-v2-pill${conflict ? ' is-err' : ''}`}>{conflict ? '409' : `v${plan.version}`}</span>
+          {selected && <AsisV2Icon id="iconoir-check" size={14} />}
+        </button>
+        {remove && <AsisDeletePlanButton plan={plan} onDeletePlan={remove} tabIndex={-1} />}
+      </div>
+    );
+  }
+
+  // A closed card stays mounted for its transition. Only the open dialog owns keyboard shortcuts.
   return (
     <div
+      id={id}
+      role={open ? 'dialog' : undefined}
+      aria-labelledby={`${id}-heading`}
       ref={cardRef}
       className="asis-v2-active-plans-card"
       data-asis-active-plans-card="true"
@@ -160,74 +261,60 @@ export function AsisActivePlansCard({
       inert={!open}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
+      onPointerLeave={() => setHoveredId(null)}
     >
       <div className="sec">
-        <span id={`${id}-heading`}>Planes activos</span>
-        <span className={`asis-v2-pill${waitingCount > 0 ? ' is-wait' : ''}`}>
-          {waitingCount} waiting
+        {canGoBack && (
+          <button type="button" className="asis-v2-workspace-back" aria-keyshortcuts="Backspace ArrowLeft" onClick={returnToRepos}>
+            <AsisV2Icon id="iconoir-arrow-right" size={12} />
+            Repos
+          </button>
+        )}
+        <span className="asis-v2-workspace-name">
+          {repo ? <RepoWorkspaceLabel repo={repo} id={`${id}-heading`} /> : <span id={`${id}-heading`}>Repos</span>}
         </span>
+        {repo && <RepoWaitingPill count={repo.waitingCount} />}
       </div>
-      <div
-        id={id}
-        className="rows"
-        role="listbox"
-        aria-labelledby={`${id}-heading`}
-        onPointerLeave={() => setHoveredId(null)}
-      >
-        {activePlans.map((plan) => {
-          const selected = plan.id === activePlanId;
-          const conflict = isPlanInConflict(plan);
-          const owner = plan.sessionOwnerLabel !== plan.projectName ? plan.sessionOwnerLabel : undefined;
-          return (
-            <div
-              key={plan.id}
-              role="presentation"
-              className={`asis-v2-active-plans-row${plan.id === highlightedId ? ' hi' : ''}`}
-              onPointerMove={() => {
-                if (hoveredId !== plan.id) setHoveredId(plan.id);
-              }}
-            >
-              <button
-                ref={(node) => {
-                  if (node) optionRefs.current.set(plan.id, node);
-                  else optionRefs.current.delete(plan.id);
-                }}
-                className="asis-v2-active-plans-option"
-                type="button"
-                role="option"
-                aria-selected={selected}
-                aria-keyshortcuts={onDeletePlan ? 'Delete' : undefined}
-                tabIndex={-1}
-                onFocus={() => setFocusedId(plan.id)}
-                onClick={() => selectPlan(plan.id)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    selectPlan(plan.id);
-                  } else if (event.key === 'Delete' && onDeletePlan) {
-                    event.preventDefault();
-                    if (!event.repeat) deletePlan(plan.id);
-                  }
-                }}
-              >
-                <span className={`asis-v2-dot ${planStatusDotClass(plan)}`} aria-hidden="true" />
+      <div className="rows" onPointerLeave={() => setHoveredId(null)}>
+        {repo ? (
+          <>
+            <div id={`${id}-active`} className="asis-v2-workspace-label">Activos ahora</div>
+            {repo.activeCount > 0 ? (
+              <div className="asis-v2-workspace-list" role="listbox" aria-labelledby={`${id}-active`}>
+                {repo.activePlans.map((plan) => renderPlan(plan))}
+              </div>
+            ) : <div className="asis-v2-empty-hint">Sin planes activos.</div>}
+            <div id={`${id}-history`} className="asis-v2-workspace-label">Cronología del repo</div>
+            {repo.chronologyCount > 0 ? (
+              <div className="asis-v2-workspace-list" role="listbox" aria-labelledby={`${id}-history`}>
+                {repo.chronology.map((plan, index) => renderPlan(plan, index + 1))}
+              </div>
+            ) : <div className="asis-v2-empty-hint">Sin planes archivados.</div>}
+          </>
+        ) : (
+          workspaces.map((item) => (
+            <div key={item.key} {...rowProps(item.key)}>
+              <button {...optionProps(item.key, () => {
+                setRepoKey(item.key);
+                setFocusedId(null);
+                setHoveredId(null);
+              })}>
                 <span className="asis-v2-active-plans-copy">
-                  <span className="asis-v2-truncate" data-asis-user-title="true">{plan.title}</span>
-                  <span className="asis-v2-truncate asis-v2-active-plans-meta">
-                    {plan.projectName}{owner && ` · ${owner}`}
+                  <RepoWorkspaceLabel repo={item} />
+                  <span className="asis-v2-active-plans-meta">
+                    {item.activeCount} activo{item.activeCount === 1 ? '' : 's'}
+                    {' · '}{item.chronologyCount} paso{item.chronologyCount === 1 ? '' : 's'}
                   </span>
                 </span>
-                <span className={`asis-v2-pill${conflict ? ' is-err' : ''}`}>
-                  {conflict ? '409' : `v${plan.version}`}
-                </span>
-                {selected && <AsisV2Icon id="iconoir-check" size={14} />}
+                {item.hasConflict && <span className="asis-v2-pill is-err">409</span>}
+                {item.waitingCount > 0 && <RepoWaitingPill count={item.waitingCount} />}
+                <AsisV2Icon id="iconoir-nav-arrow-right" size={14} />
               </button>
-              {onDeletePlan && <AsisDeletePlanButton plan={plan} onDeletePlan={deletePlan} tabIndex={-1} />}
             </div>
-          );
-        })}
+          ))
+        )}
+        {workspaces.length === 0 && <div className="asis-v2-empty-hint">Sin planes activos.</div>}
       </div>
-      {activePlans.length === 0 && <div className="asis-v2-empty-hint">Sin planes activos.</div>}
     </div>
   );
 }
