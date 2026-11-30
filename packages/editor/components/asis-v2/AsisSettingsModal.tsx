@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { configStore, useConfigValue } from '@plannotator/ui/config';
+import { markLookAndFeelChoiceResolved } from '@plannotator/ui/utils/lookAndFeelAnnouncement';
 import { PLAN_WIDTH_OPTIONS, type PlanWidth } from '@plannotator/ui/utils/uiPreferences';
 import { DOCUMENT_TEXT_SIZE_OPTIONS } from '@plannotator/ui/utils/documentTextSize';
 import { DOCUMENT_FONT_OPTIONS } from '@plannotator/ui/utils/documentFont';
@@ -74,6 +75,7 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 }) => {
   const documentFontFamily = useConfigValue('documentFontFamily');
   const documentTextSize = useConfigValue('documentTextSize');
+  const gridEnabled = useConfigValue('gridEnabled');
   const [fontName, setFontName] = useState(documentFontFamily);
   const [customFont, setCustomFont] = useState(() => !!documentFontFamily && !DOCUMENT_FONT_OPTIONS.some(option => option.value === documentFontFamily));
   const [activeTab, setActiveTab] = useState<AsisV2SettingsTabId>(initialTab);
@@ -326,6 +328,10 @@ export const AsisSettingsModal: React.FC<AsisSettingsModalProps> = ({
 
             {activeTab === 'appearance' && (
               <>
+                <div className="asis-v2-setting-row">
+                  <div className="asis-v2-setting-copy"><div className="asis-v2-setting-title">Cuadrícula</div></div>
+                  <button type="button" role="switch" aria-label="Cuadrícula" aria-checked={gridEnabled} className={`asis-v2-toggle${gridEnabled ? ' is-on' : ''}`} onClick={() => { configStore.set('gridEnabled', !gridEnabled); markLookAndFeelChoiceResolved(); }} />
+                </div>
                 {onPlanWidthChange && <div className="asis-v2-setting-row asis-v2-setting-row-stack">
                   <label className="asis-v2-setting-title" htmlFor="asis-plan-width">Ancho del plan</label>
                   <select id="asis-plan-width" value={planWidth} onChange={event => onPlanWidthChange(event.target.value as PlanWidth)}>

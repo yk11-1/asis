@@ -984,6 +984,19 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(closed).toBe(1);
   });
 
+  test('Theme grid switch persists a real choice', async () => {
+    const original = configStore.get('gridEnabled');
+    try {
+      const container = await mount(<ThemeProvider><AsisSettingsModal open initialTab="appearance" onClose={() => {}} settings={DEFAULT_ASIS_V2_SETTINGS} onUpdateSettings={() => {}} /></ThemeProvider>);
+      const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Cuadrícula"]')!;
+      await act(async () => toggle.click());
+      expect(configStore.get('gridEnabled')).toBe(!original);
+      expect(toggle.getAttribute('aria-checked')).toBe(String(!original));
+    } finally {
+      await act(async () => { configStore.set('gridEnabled', original); });
+    }
+  });
+
   test('Theme plan width passes the selected width to its host', async () => {
     const widths: string[] = [];
     const container = await mount(<ThemeProvider><AsisSettingsModal open initialTab="appearance" onClose={() => {}} settings={DEFAULT_ASIS_V2_SETTINGS} onUpdateSettings={() => {}} planWidth="compact" onPlanWidthChange={width => widths.push(width)} /></ThemeProvider>);
