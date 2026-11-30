@@ -171,6 +171,20 @@ A test must guard a behavior that can actually regress. Before writing one, name
 
 Run the tests affected by the change with `bun run test:sandbox <file...>` and run `bun run typecheck`. Include the commands and results in the PR. For a release build, follow the [release skill](../../.agents/skills/release/SKILL.md).
 
+## Commit Hygiene
+
+Keep history atomic, bisectable, and lane-separated so reviews, `git bisect`, and `git revert` stay reliable:
+
+- **One intent per commit:** each commit captures a single cohesive, reversible change. If the subject needs commas or `"and"` to bundle unrelated behaviors, split it before committing.
+- **Always green with its own tests:** every commit passes `bun run typecheck` and the tests for the layer it touches, with regression or behavior tests included in the same commit as the code.
+- **Separate lanes strictly:**
+  - **Repo cleanup / hygiene (`chore:`, `style:`):** dead-code deletion, asset/CI pruning, and rebranding stay completely isolated from functional `feat:` / `fix:` commits and never mix behavior changes. Split large cleanups by subsystem.
+  - **Pure refactors (`refactor:`):** seams or extractions with no behavior change commit before the `feat:` or `fix:` that builds on them.
+  - **Bug fixes (`fix:`):** one root cause plus its regression test per commit.
+  - **Features (`feat:`):** one concrete capability per commit. When a feature introduces a new server/API contract plus client UI, split into server (`API/store/SSE + server tests`), client hook (`hook + hook tests`), and UI (`components + DOM tests`).
+  - **Test harnesses / docs / build (`test:`, `docs:`, `build:`):** standalone commits when introducing reusable tooling or documentation.
+- **Close commits at unit boundaries:** commit after verifying each planned unit instead of accumulating an entire multi-feature batch or multiple worker worktrees into one final commit. Aim for `1–5` source files (+ tests) and `~30–300` net lines per functional commit; justify `6–8` files or `300–500` lines in the plan, and split commits exceeding `8` functional files, `500` functional lines, or a single intent.
+
 ## Build
 
 ```bash
