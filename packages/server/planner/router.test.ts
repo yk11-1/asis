@@ -1419,3 +1419,64 @@ test("POST /plans rejects nonsense/foreign/stale markers, concurrent double-appl
   expect((await post(`/gates/${gateV3.gateId}/decision`, { approved: true, expectedVersion: 3 })).status).toBe(200);
   expect(await (await gateV3Wait).json()).toMatchObject({ approved: true, version: 3 });
 });
+
+test("concept notes persist per repository, isolate different repos, and reject stale revisions", async () => {
+  const repoA = makeRoot();
+  const repoB = makeRoot();
+  const store = createPlannerStore({ dataDir: makeRoot() });
+  const { request, post, token } = await fixture(repoA, store);
+
+  const planA1 = await (await post("/plans", { cwd: repoA, filePath: "plan-a1.md", markdown: "# Repo A1" }, token)).json();
+  const planA2 = await (await post("/plans", { cwd: repoA, filePath: "plan-a2.md", markdown: "# Repo A2" }, token)).json();
+  const planB = await (await post("/plans", { cwd: repoB, filePath: "plan-b.md", markdown: "# Repo B" }, token)).json();
+
+  const initialA = await request(`/plans/${planA1.planId}/concept-notes`);
+  expect(initialA.status).toBe(200);
+  expect(await initialA.json()).toMatchObject({ projectId: planA1.plan.projectId, revision: 0, notes: [] });
+
+  const saveA = await request(`/plans/${planA1.planId}/concept-notes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      expectedRevision: 0,
+      notes: [
+        { id: "n1", title: "7 Seekers", runs: [{ text: "Reglas fijas", by: "human" }, { text: " cita", by: "paste" }] },
+        { id: "empty-draft", title: "   ", runs: [{ text: "   ", by: "human" }] },
+      ],
+    }),
+  });
+  expect(saveA.status).toBe(200);
+  const savedA = await saveA.json();
+  expect(savedA.revision).toBe(1);
+  expect(savedA.notes).toHaveLength(1);
+  expect(savedA.notes[0]).toMatchObject({
+    id: "n1",
+    title: "7 Seekers",
+    runs: [{ text: "Reglas fijas", by: "human" }, { text: " cita", by: "paste" }],
+  });
+
+  // Another plan in the SAME repo sees the same notes.
+  const sharedA2 = await (await request(`/plans/${planA2.planId}/concept-notes`)).json();
+  expect(sharedA2.notes.map((n: { title: string }) => n.title)).toEqual(["7 Seekers"]);
+
+  // A plan in a DIFFERENT repo is strictly isolated.
+  const isolatedB = await (await request(`/plans/${planB.planId}/concept-notes`)).json();
+  expect(isolatedB).toMatchObject({ projectId: planB.plan.projectId, revision: 0, notes: [] });
+
+  // Stale expectedRevision returns 409 with current state.
+  const conflict = await request(`/plans/${planA1.planId}/concept-notes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedRevision: 0, notes: [{ id: "n2", title: "Stale", runs: [] }] }),
+  });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({ error: "revision_conflict", current: { revision: 1 } });
+
+  // Malformed payloads and unknown plans fail closed.
+  expect((await request(`/plans/${planA1.planId}/concept-notes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes: [{ id: "bad", title: "Bad", runs: [{ text: "x", by: "unknown" }] }] }),
+  })).status).toBe(400);
+  expect((await request("/plans/pln_000000000000000000000000/concept-notes")).status).toBe(404);
+});

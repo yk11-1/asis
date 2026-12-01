@@ -16,6 +16,9 @@ import {
 } from "./identity.ts";
 import { assertNotSecretFilePath, isSecretPlanPath, readGuardedPlanDoc, resolveExternalPlanPath, resolveRelativePathInsideRoot } from "./path-guard.ts";
 import type {
+  ConceptNoteAuthor,
+  ConceptNoteRecord,
+  ConceptNoteRun,
   PlanFeedbackRecord,
   PlannerAgentMeta,
   PlannerProject,
@@ -24,6 +27,8 @@ import type {
   PlanRecord,
   PlanRoundRecord,
   PublishPlanRoundResult,
+  RepositoryConceptNotes,
+  SaveRepositoryConceptNotesResult,
   UpsertPlanRoundInput,
 } from "./types.ts";
 
@@ -103,7 +108,10 @@ function privateDir(path: string): void {
   chmodSync(path, 0o700);
 }
 
-function writeJson(path: string, record: PlanRecord | PlanRoundRecord | PlanFeedbackRecord[]): void {
+function writeJson(
+  path: string,
+  record: PlanRecord | PlanRoundRecord | PlanFeedbackRecord[] | RepositoryConceptNotes,
+): void {
   const tmp = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, JSON.stringify(record), { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -127,10 +135,35 @@ function addBinding(bindings: string[], binding: string | null): string[] {
   return binding && !bindings.includes(binding) ? [...bindings, binding] : bindings;
 }
 
+function isConceptNoteAuthor(value: unknown): value is ConceptNoteAuthor {
+  return value === "human" || value === "ai" || value === "paste";
+}
+
+function isConceptNoteRun(value: unknown): value is ConceptNoteRun {
+  return isObject(value) && typeof value.text === "string" && isConceptNoteAuthor(value.by);
+}
+
+function isConceptNoteRecord(value: unknown): value is ConceptNoteRecord {
+  return isObject(value)
+    && typeof value.id === "string" && value.id.trim().length > 0
+    && typeof value.title === "string"
+    && Array.isArray(value.runs) && value.runs.every(isConceptNoteRun)
+    && typeof value.updatedAt === "string";
+}
+
+function isRepositoryConceptNotes(value: unknown, projectId: string): value is RepositoryConceptNotes {
+  return isObject(value)
+    && value.projectId === projectId
+    && typeof value.revision === "number" && Number.isSafeInteger(value.revision) && value.revision >= 0
+    && Array.isArray(value.notes) && value.notes.every(isConceptNoteRecord)
+    && typeof value.updatedAt === "string";
+}
+
 export function createPlannerStore(options?: { dataDir?: string; resetActiveGates?: boolean }): PlannerStoreLike {
   const dataDir = options?.dataDir ? resolve(options.dataDir) : getPlannotatorDataDir();
   const plannerDir = join(dataDir, "planner");
   const plansDir = join(plannerDir, "plans");
+  const conceptNotesDir = join(plannerDir, "concept-notes");
   let mutationTail = Promise.resolve();
   let upsertPreparationTail = Promise.resolve();
 
@@ -787,6 +820,63 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         privateDir(join(plansDir, planId));
         writeJson(feedbackPath(planId), existing);
         return { record, replayed: false };
+      });
+    },
+
+    async getRepositoryConceptNotes(planId) {
+      if (!isValidCanonicalPlanId(planId)) return null;
+      const plan = readPlan(planId);
+      if (!plan) return null;
+      const path = join(conceptNotesDir, `${plan.projectId}.json`);
+      const stored = readJson(path);
+      if (stored === undefined) {
+        return { projectId: plan.projectId, revision: 0, notes: [], updatedAt: "" };
+      }
+      if (!isRepositoryConceptNotes(stored, plan.projectId)) {
+        throw new InvalidPlannerRecord("Invalid repository concept notes");
+      }
+      return stored;
+    },
+
+    saveRepositoryConceptNotes(planId, notes, expectedRevision) {
+      if (!isValidCanonicalPlanId(planId)) return Promise.resolve({ ok: false, reason: "not_found" });
+      return withMutationLock<SaveRepositoryConceptNotesResult>(() => {
+        const plan = readPlan(planId);
+        if (!plan) return { ok: false, reason: "not_found" };
+        const path = join(conceptNotesDir, `${plan.projectId}.json`);
+        const stored = readJson(path);
+        const current: RepositoryConceptNotes = stored === undefined
+          ? { projectId: plan.projectId, revision: 0, notes: [], updatedAt: "" }
+          : isRepositoryConceptNotes(stored, plan.projectId)
+            ? stored
+            : (() => { throw new InvalidPlannerRecord("Invalid repository concept notes"); })();
+
+        if (expectedRevision !== undefined && expectedRevision !== current.revision) {
+          return { ok: false, reason: "conflict", current };
+        }
+
+        const updatedAt = nowIso();
+        const sanitized: ConceptNoteRecord[] = [];
+        for (const note of notes) {
+          if (!note.title.trim() && !note.runs.some((run) => run.text.trim().length > 0)) continue;
+          sanitized.push({
+            id: note.id.trim(),
+            title: note.title,
+            runs: note.runs.map((run) => ({ text: run.text, by: run.by })),
+            updatedAt: note.updatedAt || updatedAt,
+          });
+        }
+
+        const nextRecord: RepositoryConceptNotes = {
+          projectId: plan.projectId,
+          revision: current.revision + 1,
+          notes: sanitized,
+          updatedAt,
+        };
+        privateDir(plannerDir);
+        privateDir(conceptNotesDir);
+        writeJson(path, nextRecord);
+        return { ok: true, record: nextRecord };
       });
     },
   };

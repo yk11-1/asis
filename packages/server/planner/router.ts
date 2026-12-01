@@ -3,7 +3,7 @@ import { resolve, sep } from "node:path";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
-import type { GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
+import type { ConceptNoteRecord, GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
 import {
   buildFeedbackResponsePayload,
   createPlannerT3Claims,
@@ -24,7 +24,48 @@ import type { createPlannerSseHub } from "./sse";
 import { createPlannerTabPresence, isPlannerTabPresenceState, normalizePlannerTabId, normalizePositiveInt } from "./tab-presence.ts";
 
 const PREFIX = "/api/planner";
+const CONCEPT_NOTES_LIMIT = 1024 * 1024;
+const MAX_CONCEPT_NOTES = 500;
 const BODY_LIMIT = 10 * 1024 * 1024;
+const CONCEPT_NOTE_AUTHORS = new Set<unknown>(["human", "ai", "paste"]);
+
+function parseConceptNotesBody(body: Record<string, unknown>): { notes: ConceptNoteRecord[]; expectedRevision?: number } | Response {
+  const { notes, expectedRevision } = body;
+  if (expectedRevision !== undefined && (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
+    return fail("invalid_revision", 400);
+  }
+  if (!Array.isArray(notes) || notes.length > MAX_CONCEPT_NOTES) {
+    return fail("invalid_notes", 400);
+  }
+  if (Buffer.byteLength(JSON.stringify(notes)) > CONCEPT_NOTES_LIMIT) {
+    return fail("body_too_large", 413);
+  }
+  const parsed: ConceptNoteRecord[] = [];
+  for (const entry of notes) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return fail("invalid_notes", 400);
+    const record = entry as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id.trim() || typeof record.title !== "string" || !Array.isArray(record.runs)) {
+      return fail("invalid_notes", 400);
+    }
+    if (record.updatedAt !== undefined && typeof record.updatedAt !== "string") {
+      return fail("invalid_notes", 400);
+    }
+    const runs: ConceptNoteRecord["runs"] = [];
+    for (const runEntry of record.runs) {
+      if (!runEntry || typeof runEntry !== "object" || Array.isArray(runEntry)) return fail("invalid_notes", 400);
+      const run = runEntry as Record<string, unknown>;
+      if (typeof run.text !== "string" || !CONCEPT_NOTE_AUTHORS.has(run.by)) return fail("invalid_notes", 400);
+      runs.push({ text: run.text, by: run.by as ConceptNoteRecord["runs"][number]["by"] });
+    }
+    parsed.push({
+      id: record.id.trim(),
+      title: record.title,
+      runs,
+      updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : "",
+    });
+  }
+  return { notes: parsed, expectedRevision };
+}
 const REMOTE_HEADERS = [
   "tailscale-headers-info", "tailscale-user-login", "forwarded",
 ];
@@ -222,8 +263,10 @@ export function createPlannerRouter({
       const publishing = single && resource === "plans";
       const waiting = subroute && resource === "gates" && action === "wait";
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
+      const conceptNotesRoute = subroute && resource === "plans" && action === "concept-notes";
       let allowed: string[];
       if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
+      else if (conceptNotesRoute) allowed = ["GET", "PUT"];
       else if (publishing) allowed = ["GET", "POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
       else if (waiting || (single && ["health", "projects", "events"].includes(resource)) ||
@@ -292,6 +335,32 @@ export function createPlannerRouter({
       }
 
       if (resource === "plans" && id) {
+        if (conceptNotesRoute) {
+          if (method === "GET") {
+            const record = await store.getRepositoryConceptNotes(id);
+            if (!record) return fail("plan_not_found", 404);
+            return Response.json(record, { headers: { "Cache-Control": "no-store" } });
+          }
+          const body = await readBody(req);
+          if (body instanceof Response) return body;
+          const parsed = parseConceptNotesBody(body);
+          if (parsed instanceof Response) return parsed;
+          return write(async () => {
+            const result = await store.saveRepositoryConceptNotes(id, parsed.notes, parsed.expectedRevision)
+              .catch((error: unknown) => storeWriteError(error));
+            if (result instanceof Response) return result;
+            if (!result.ok) {
+              if (result.reason === "conflict") {
+                return Response.json(
+                  { error: "revision_conflict", current: result.current },
+                  { status: 409, headers: { "Cache-Control": "no-store" } },
+                );
+              }
+              return fail("plan_not_found", 404);
+            }
+            return Response.json(result.record, { headers: { "Cache-Control": "no-store" } });
+          });
+        }
         if (method === "GET" && item) {
           const result = await store.getPlan(id);
           if (!result) return fail("plan_not_found", 404);

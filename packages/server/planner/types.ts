@@ -172,6 +172,32 @@ export type PublishPlanRoundResult =
     }
   | PublishPlanRoundFailure;
 
+export type ConceptNoteAuthor = "human" | "ai" | "paste";
+
+export interface ConceptNoteRun {
+  text: string;
+  by: ConceptNoteAuthor;
+}
+
+export interface ConceptNoteRecord {
+  id: string;
+  title: string;
+  runs: ConceptNoteRun[];
+  updatedAt: string;
+}
+
+export interface RepositoryConceptNotes {
+  projectId: string;
+  revision: number;
+  notes: ConceptNoteRecord[];
+  updatedAt: string;
+}
+
+export type SaveRepositoryConceptNotesResult =
+  | { ok: true; record: RepositoryConceptNotes }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "conflict"; current: RepositoryConceptNotes };
+
 export interface PlannerStoreLike {
   deletePlan(planId: string): Promise<PlanRecord | null>;
   upsertPlanRound(
@@ -228,4 +254,10 @@ export interface PlannerStoreLike {
     record: PlanFeedbackRecord,
     options?: { finalize: true },
   ): Promise<{ record: PlanFeedbackRecord; replayed: boolean }>;
+  getRepositoryConceptNotes(planId: string): Promise<RepositoryConceptNotes | null>;
+  saveRepositoryConceptNotes(
+    planId: string,
+    notes: ConceptNoteRecord[],
+    expectedRevision?: number,
+  ): Promise<SaveRepositoryConceptNotesResult>;
 }
