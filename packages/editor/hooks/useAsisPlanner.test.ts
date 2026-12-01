@@ -1061,7 +1061,7 @@ describe('useAsisPlanner', () => {
 
     expect(FakeEventSource.instances).toHaveLength(1);
     const es = FakeEventSource.instances[0]!;
-    expect(es.url).toBe('/api/planner/events');
+    expect(es.url).toMatch(/^\/api\/planner\/events\?tabId=[A-Za-z0-9_-]+&docId=[A-Za-z0-9_-]+&gen=\d+$/);
     expect(es.onmessage).toBeNull();
 
     act(() => {

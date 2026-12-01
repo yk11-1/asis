@@ -1,11 +1,119 @@
 import { watchLiveStream } from '../../inbox/liveStream';
 
 export const PLANNER_EVENTS_KEY = 'asis-planner-events';
+export const PLANNER_TAB_ID_STORAGE_KEY = 'asis-planner-tab-id';
+export const PLANNER_TAB_GEN_STORAGE_KEY = 'asis-planner-tab-gen';
 export const PLANNER_MUTATION_EVENTS = [
   'plan.upserted', 'plan.updated', 'plan.deleted', 'gate.opened', 'gate.resolved', 'gate.orphaned',
 ] as const;
 export const PLANNER_EVENT_NAMES = ['ready', 'heartbeat', ...PLANNER_MUTATION_EVENTS] as const;
 type EventName = (typeof PLANNER_EVENT_NAMES)[number];
+export type PlannerTabPresenceState = 'alive' | 'suspended' | 'closing';
+
+const TAB_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+interface DocumentPresenceSession {
+  tabId: string;
+  docId: string;
+  gen: number;
+  seq: number;
+}
+
+let cachedDocumentSession: DocumentPresenceSession | undefined;
+
+export function resolvePlannerTabId(storage?: Pick<Storage, 'getItem' | 'setItem'> | null): string {
+  const target = storage === undefined
+    ? (typeof window !== 'undefined' ? window.sessionStorage : null)
+    : storage;
+  try {
+    const existing = target?.getItem(PLANNER_TAB_ID_STORAGE_KEY)?.trim();
+    if (existing && TAB_ID_PATTERN.test(existing)) return existing;
+  } catch {
+    // Restricted storage context.
+  }
+  const fresh = crypto.randomUUID();
+  try {
+    target?.setItem(PLANNER_TAB_ID_STORAGE_KEY, fresh);
+  } catch {
+    // Best-effort persistence across same-tab reloads.
+  }
+  return fresh;
+}
+
+export function resolvePlannerDocumentSession(
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): DocumentPresenceSession {
+  if (storage === undefined && cachedDocumentSession) return cachedDocumentSession;
+  const target = storage === undefined
+    ? (typeof window !== 'undefined' ? window.sessionStorage : null)
+    : storage;
+  const tabId = resolvePlannerTabId(target);
+  let gen = 1;
+  try {
+    const raw = target?.getItem(PLANNER_TAB_GEN_STORAGE_KEY)?.trim();
+    const prev = raw && /^\d+$/.test(raw) ? Number(raw) : 0;
+    gen = Number.isSafeInteger(prev) && prev >= 0 ? prev + 1 : 1;
+    target?.setItem(PLANNER_TAB_GEN_STORAGE_KEY, String(gen));
+  } catch {
+    // Restricted storage context.
+  }
+  const session: DocumentPresenceSession = {
+    tabId,
+    docId: crypto.randomUUID(),
+    gen,
+    seq: 0,
+  };
+  if (storage === undefined) cachedDocumentSession = session;
+  return session;
+}
+
+function rotateTabIdAfterCollision(
+  session: DocumentPresenceSession,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): void {
+  const target = storage === undefined
+    ? (typeof window !== 'undefined' ? window.sessionStorage : null)
+    : storage;
+  session.tabId = crypto.randomUUID();
+  session.gen = 1;
+  try {
+    target?.setItem(PLANNER_TAB_ID_STORAGE_KEY, session.tabId);
+    target?.setItem(PLANNER_TAB_GEN_STORAGE_KEY, '1');
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
+function sendBrowserPresence(session: DocumentPresenceSession, state: PlannerTabPresenceState): void {
+  session.seq += 1;
+  const body = JSON.stringify({
+    tabId: session.tabId,
+    docId: session.docId,
+    gen: session.gen,
+    seq: session.seq,
+    state,
+  });
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([body], { type: 'application/json' });
+      if (navigator.sendBeacon('/api/planner/presence', blob)) return;
+    }
+  } catch {
+    // Fall through to keepalive fetch.
+  }
+  try {
+    if (typeof fetch === 'function') {
+      void fetch('/api/planner/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      }).catch(() => {});
+    }
+  } catch {
+    // Best-effort presence signal.
+  }
+}
 
 export interface PlannerStreamHandlers {
   onFrame: (name: EventName, data: string) => void;
@@ -17,7 +125,11 @@ interface PlannerEventHandlers extends PlannerStreamHandlers {
 }
 
 /** The direct connection also serves browsers without cross-tab coordination. */
-export function openPlannerStream(handlers: PlannerStreamHandlers, waitForFrame = false): () => void {
+export function openPlannerStream(
+  handlers: PlannerStreamHandlers,
+  waitForFrame = false,
+  identity?: Pick<DocumentPresenceSession, 'tabId' | 'docId' | 'gen'>,
+): () => void {
   let source: EventSource | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
@@ -30,7 +142,13 @@ export function openPlannerStream(handlers: PlannerStreamHandlers, waitForFrame 
     source = undefined;
   };
   const connect = () => {
-    const current = new EventSource('/api/planner/events');
+    const params = new URLSearchParams();
+    if (identity?.tabId) params.set('tabId', identity.tabId);
+    if (identity?.docId) params.set('docId', identity.docId);
+    if (identity?.gen) params.set('gen', String(identity.gen));
+    const query = params.toString();
+    const streamUrl = query ? `/api/planner/events?${query}` : '/api/planner/events';
+    const current = new EventSource(streamUrl);
     source = current;
     const connected = () => {
       attempt = 0;
@@ -61,7 +179,8 @@ export function openPlannerStream(handlers: PlannerStreamHandlers, waitForFrame 
 }
 
 type Wire =
-  | { type: 'join'; tab: string }
+  | { type: 'join'; tab: string; tabId?: string }
+  | { type: 'tab-id-in-use'; to: string; tabId: string }
   | { type: 'ping'; tab: string; nonce: number; term: string }
   | { type: 'pong'; to: string; nonce: number; term: string }
   | { type: 'leader'; term: string; connected: boolean; to?: string; reopen?: true }
@@ -74,6 +193,9 @@ interface SharedPlannerEventsEnv {
   lifecycle: { document: EventTarget; window: EventTarget };
   isVisible: () => boolean;
   open: (handlers: PlannerStreamHandlers) => () => void;
+  getTabId?: () => string;
+  onTabIdCollision?: () => void;
+  reportPresence?: (state: PlannerTabPresenceState) => void;
   timing?: { staleMs?: number; followerExtraMs?: number; pingMs?: number; hiddenPingMs?: number; pongMs?: number };
 }
 
@@ -93,15 +215,45 @@ export function subscribePlannerEvents(
       handlers.onCatchUp();
     }
   };
-  if (!env) return openPlannerStream({
-    onFrame: handlers.onFrame,
-    onStatus(next) {
-      if (!next) catchUp = true;
-      report(next);
-    },
-  });
+  if (!env) {
+    const session = resolvePlannerDocumentSession();
+    const stopStream = openPlannerStream({
+      onFrame: handlers.onFrame,
+      onStatus(next) {
+        if (!next) catchUp = true;
+        report(next);
+      },
+    }, false, session);
+    if (typeof window === 'undefined' || typeof document === 'undefined') return stopStream;
+    let suspended = false;
+    const onFreeze = () => {
+      suspended = true;
+      sendBrowserPresence(session, 'suspended');
+    };
+    const onPageHide = (event: Event) => {
+      suspended = true;
+      const persisted = 'persisted' in event && Boolean((event as PageTransitionEvent).persisted);
+      sendBrowserPresence(session, persisted ? 'suspended' : 'closing');
+    };
+    const onWake = () => {
+      if (!suspended) return;
+      suspended = false;
+      sendBrowserPresence(session, 'alive');
+    };
+    document.addEventListener('freeze', onFreeze);
+    document.addEventListener('resume', onWake);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onWake);
+    return () => {
+      document.removeEventListener('freeze', onFreeze);
+      document.removeEventListener('resume', onWake);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onWake);
+      stopStream();
+    };
+  }
 
-  const { locks, lifecycle, isVisible, open, timing } = env;
+  const { locks, lifecycle, isVisible, open, getTabId, onTabIdCollision, reportPresence, timing } = env;
   const channel = env.channel(PLANNER_EVENTS_KEY);
   const tab = crypto.randomUUID();
   const staleMs = timing?.staleMs ?? 37_500; // 2.5 times the Planner's 15-second heartbeat.
@@ -122,7 +274,7 @@ export function subscribePlannerEvents(
   let lastCheckAt = Date.now();
   let nonce = 0;
   const post = (message: Wire) => channel.postMessage(message);
-  const join = () => post({ type: 'join', tab });
+  const join = () => post({ type: 'join', tab, ...(getTabId ? { tabId: getTabId() } : {}) });
   const cancelCheck = () => {
     clearTimeout(check?.timer);
     check = undefined;
@@ -247,7 +399,15 @@ export function subscribePlannerEvents(
   channel.onmessage = ({ data }: MessageEvent<Wire>) => {
     if (!active || !data) return;
     if (data.type === 'join') {
+      if (data.tabId && getTabId && data.tabId === getTabId()) {
+        post({ type: 'tab-id-in-use', to: data.tab, tabId: data.tabId });
+      }
       announce(data.tab);
+    } else if (data.type === 'tab-id-in-use') {
+      if (data.to === tab && getTabId && data.tabId === getTabId()) {
+        onTabIdCollision?.();
+        reportPresence?.('alive');
+      }
     } else if (data.type === 'ping') {
       if (grant && grant.term === data.term) post({ type: 'pong', to: data.tab, nonce: data.nonce, term: data.term });
     } else if (!grant && data.type === 'pong') {
@@ -312,14 +472,30 @@ export function subscribePlannerEvents(
     acquire();
     checkLeader(true);
   };
+  const onFreeze = () => {
+    reportPresence?.('suspended');
+    suspend();
+  };
+  const onPageHide = (event: Event) => {
+    const persisted = 'persisted' in event && Boolean((event as PageTransitionEvent).persisted);
+    reportPresence?.(persisted ? 'suspended' : 'closing');
+    suspend();
+  };
+  const wakeWithPresence = () => {
+    if (active || stopped) return;
+    reportPresence?.('alive');
+    wake();
+  };
   const onVisible = () => { if (isVisible()) checkLeader(true); };
-  lifecycle.document.addEventListener('freeze', suspend);
-  lifecycle.document.addEventListener('resume', wake);
+  lifecycle.document.addEventListener('freeze', onFreeze);
+  lifecycle.document.addEventListener('resume', wakeWithPresence);
   lifecycle.document.addEventListener('visibilitychange', onVisible);
-  lifecycle.window.addEventListener('pagehide', suspend);
-  lifecycle.window.addEventListener('pageshow', wake);
+  lifecycle.window.addEventListener('pagehide', onPageHide);
+  lifecycle.window.addEventListener('pageshow', wakeWithPresence);
   lifecycle.window.addEventListener('focus', onVisible);
   const ping = setInterval(checkLeader, pingMs);
+  // Register document presence immediately so followers are tracked before any leader SSE handoff.
+  reportPresence?.('alive');
   join();
   acquire();
   return () => {
@@ -328,11 +504,11 @@ export function subscribePlannerEvents(
     suspend();
     watch.stop();
     clearInterval(ping);
-    lifecycle.document.removeEventListener('freeze', suspend);
-    lifecycle.document.removeEventListener('resume', wake);
+    lifecycle.document.removeEventListener('freeze', onFreeze);
+    lifecycle.document.removeEventListener('resume', wakeWithPresence);
     lifecycle.document.removeEventListener('visibilitychange', onVisible);
-    lifecycle.window.removeEventListener('pagehide', suspend);
-    lifecycle.window.removeEventListener('pageshow', wake);
+    lifecycle.window.removeEventListener('pagehide', onPageHide);
+    lifecycle.window.removeEventListener('pageshow', wakeWithPresence);
     lifecycle.window.removeEventListener('focus', onVisible);
     channel.close();
   };
@@ -341,11 +517,15 @@ export function subscribePlannerEvents(
 function browserEnv(): SharedPlannerEventsEnv | undefined {
   const locks = globalThis.navigator?.locks;
   if (!locks || typeof BroadcastChannel === 'undefined' || typeof window === 'undefined') return;
+  const session = resolvePlannerDocumentSession();
   return {
     locks,
     channel: name => new BroadcastChannel(name),
     lifecycle: { document, window },
     isVisible: () => document.visibilityState === 'visible',
-    open: handlers => openPlannerStream(handlers, true),
+    open: handlers => openPlannerStream(handlers, true, session),
+    getTabId: () => session.tabId,
+    onTabIdCollision: () => rotateTabIdAfterCollision(session),
+    reportPresence: state => sendBrowserPresence(session, state),
   };
 }

@@ -929,6 +929,7 @@ const fetchPlanDetailPayload = useCallback(
           else mergedPlans.delete(id);
         }
         const nextPlans = sortPlans([...mergedPlans.values()]);
+        const prevGateMap = knownActiveGateByPlanRef.current;
         const nextGateMap = new Map<string, string | null>();
         for (const plan of nextPlans) {
           nextGateMap.set(plan.id, plan.activeGateId);
@@ -936,12 +937,33 @@ const fetchPlanDetailPayload = useCallback(
         knownActiveGateByPlanRef.current = nextGateMap;
         if (mode === 'refresh') {
           const byPlanId = new Map(nextPlans.map((plan) => [plan.id, plan]));
-          setIncomingNotificationsSync((prev) =>
-            removeNotificationsByPredicate(prev, (item) => {
+          const activeId = selectedPlanIdRef.current;
+          setIncomingNotificationsSync((prev) => {
+            let next = removeNotificationsByPredicate(prev, (item) => {
               const latest = byPlanId.get(item.planId);
               return !latest || latest.status !== 'waiting' || latest.activeGateId !== item.gateId;
-            }),
-          );
+            });
+            for (const plan of nextPlans) {
+              if (
+                plan.id !== activeId &&
+                plan.status === 'waiting' &&
+                plan.activeGateId &&
+                prevGateMap.get(plan.id) !== plan.activeGateId
+              ) {
+                next = upsertNotification(next, {
+                  id: plan.activeGateId,
+                  gateId: plan.activeGateId,
+                  planId: plan.id,
+                  projectName: plan.projectName,
+                  planTitle: plan.title,
+                  version: plan.version,
+                  ...(plan.agentMeta?.provider !== undefined ? { provider: plan.agentMeta.provider } : {}),
+                  createdAt: plan.updatedAt,
+                });
+              }
+            }
+            return next;
+          });
         }
         setProjects(nextProjects);
         setPlansSync((prev) => {

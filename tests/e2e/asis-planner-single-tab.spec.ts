@@ -1,6 +1,6 @@
 import { faviconDataUrl } from '../../packages/core/favicon';
 import { expect, test } from '@playwright/test';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startAsisPlannerWorld, watchPlannerPageErrors } from './asis-planner-world';
 
@@ -229,5 +229,201 @@ test('missing plan renders live when its gate arrives', async ({ browser }) => {
     await expect(page.locator('button[title="Back to plan view"]')).toHaveCount(0);
     await expect(page.getByTitle('Open diff in VS Code')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Rendered', exact: true })).toHaveCount(0);
+  } finally { try { await context?.close(); } finally { await world.close(); } }
+});
+
+test('suspended tab suppresses duplicate browser launch, catches up on resume, and authentic close re-enables bootstrap', async ({ browser }) => {
+  const world = await startAsisPlannerWorld('asis-single-tab-');
+  let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  try {
+    context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const a = world.createProject('project-alpha');
+    const b = world.createProject('project-beta');
+    const c = world.createProject('project-gamma');
+    const first = await world.pushPlan({ cwd: a, filePath: join(a, 'a.md'), markdown: alpha });
+    const page = await context.newPage();
+    const errors = watchPlannerPageErrors(page);
+    const [firstSse] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
+      page.goto(first.url),
+    ]);
+    await expect(page.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+    const initialTabId = await page.evaluate(() => window.sessionStorage.getItem('asis-planner-tab-id'));
+    const firstDocId = new URL(firstSse.url()).searchParams.get('docId');
+    const firstGen = Number(new URL(firstSse.url()).searchParams.get('gen'));
+    expect(initialTabId).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+    expect(firstDocId).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+    expect(firstGen).toBe(1);
+
+    // Same-tab reload preserves tabId, increments gen, generates a fresh docId, and ignores a delayed closing beacon from the old doc.
+    const [reloadedSse] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
+      page.reload(),
+    ]);
+    await expect(page.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+    const reloadedDocId = new URL(reloadedSse.url()).searchParams.get('docId');
+    const reloadedGen = Number(new URL(reloadedSse.url()).searchParams.get('gen'));
+    expect(await page.evaluate(() => window.sessionStorage.getItem('asis-planner-tab-id'))).toBe(initialTabId);
+    expect(reloadedDocId).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+    expect(reloadedDocId).not.toBe(firstDocId);
+    expect(reloadedGen).toBe(2);
+
+    // Inject a delayed closing beacon from the previous document after the reloaded document is live.
+    await page.evaluate(async ({ tabId, docId }) => {
+      await fetch('/api/planner/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tabId, docId, state: 'closing' }),
+      });
+    }, { tabId: initialTabId!, docId: firstDocId! });
+
+    // Simulate background tab suspension (Brave Memory Saver / freeze): SSE closes to 0 clients.
+    await page.evaluate(() => { document.dispatchEvent(new Event('freeze')); });
+    await expect.poll(async () => {
+      const res = await fetch(`${world.origin}/api/planner/health`);
+      return ((await res.json()) as { sseClients: number }).sseClients;
+    }).toBe(0);
+
+    // Wait past reloadGraceMs (2.5s): old docId expires, new docId stays suspended and suppresses relaunch.
+    await new Promise(resolve => setTimeout(resolve, 2_700));
+
+    // A new CLI gate arriving while suspended must NOT launch a second browser tab.
+    const suspendedRun = world.launchGate(b, 'b.md', beta, join(world.root, 'bin', 'must-not-launch'));
+    const suspendedReady = await readyPlan(suspendedRun);
+    expect(suspendedReady.browserOpenSkipped).toBe(true);
+    expect(world.browserCalls()).toHaveLength(0);
+
+    // Resuming the tab reconnects SSE, catches up, shows the incoming toast, and switches in the same tab.
+    await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
+      page.evaluate(() => { document.dispatchEvent(new Event('resume')); }),
+    ]);
+    await expect(page.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+    const toast = page.locator('[data-asis-gate-toast]').filter({ hasText: 'Beta incoming plan' });
+    await expect(toast).toBeVisible();
+    await toast.locator('[data-asis-gate-toast-open]').click();
+    await expect(page.getByText('Beta body.')).toBeVisible();
+    await expect(page).toHaveURL(suspendedReady.url);
+    expect(context.pages()).toEqual([page]);
+
+    await world.resolvePlan(new URL(suspendedReady.url).searchParams.get('plan')!);
+    await suspendedRun.exited;
+    expect(suspendedRun.cli.exitCode).toBe(0);
+
+    // Authentically closing the only tab re-enables bootstrap once reloadGraceMs (2.5s) expires.
+    await page.close();
+    await new Promise(resolve => setTimeout(resolve, 2_700));
+    const afterCloseRun = world.launchGate(c, 'c.md', '# Gamma plan\n\nGamma body.');
+    const afterCloseReady = await readyPlan(afterCloseRun);
+    expect(afterCloseReady.browserOpenSkipped).toBeUndefined();
+    await expect.poll(() => world.browserCalls()).toEqual([afterCloseReady.url]);
+    await world.resolvePlan(new URL(afterCloseReady.url).searchParams.get('plan')!);
+    await afterCloseRun.exited;
+    expect(afterCloseRun.cli.exitCode).toBe(0);
+    expect(errors).toEqual([]);
+  } finally { try { await context?.close(); } finally { await world.close(); } }
+});
+
+test('slow cold bootstrap suppresses duplicate launch while a failed launch releases immediately', async () => {
+  const world = await startAsisPlannerWorld('asis-single-tab-');
+  try {
+    const a = world.createProject('project-alpha');
+    const b = world.createProject('project-beta');
+    const c = world.createProject('project-gamma');
+
+    // 1. Positive launch failure (missing browser executable -> ENOENT) releases launchId so the next gate can bootstrap.
+    const failed = world.launchGate(a, 'a.md', alpha, join(world.root, 'bin', 'does-not-exist'));
+    const failedReady = await readyPlan(failed);
+    expect(failedReady.browserOpenSkipped).toBeUndefined();
+    await world.resolvePlan(new URL(failedReady.url).searchParams.get('plan')!);
+    await failed.exited;
+    expect(failed.cli.exitCode).toBe(0);
+    expect(world.browserCalls()).toHaveLength(0);
+
+    // 2. Launcher that spawns and exits non-zero (exit 1) also releases launchId via onEarlyExitFailure.
+    const exitFailLauncher = join(world.root, 'bin', 'exit-fail-browser');
+    writeFileSync(exitFailLauncher, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const exitFailed = world.launchGate(a, 'a2.md', '# Exit fail\n\nBody.', exitFailLauncher);
+    const exitFailedReady = await readyPlan(exitFailed);
+    expect(exitFailedReady.browserOpenSkipped).toBeUndefined();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await world.resolvePlan(new URL(exitFailedReady.url).searchParams.get('plan')!);
+    await exitFailed.exited;
+    expect(exitFailed.cli.exitCode).toBe(0);
+
+    // 3. Subsequent gate succeeds in launching the browser; a slow startup (>3.5s) must NOT grant a second launch.
+    const slowFirst = world.launchGate(b, 'b.md', beta);
+    const slowFirstReady = await readyPlan(slowFirst);
+    expect(slowFirstReady.browserOpenSkipped).toBeUndefined();
+    await expect.poll(() => world.browserCalls()).toEqual([slowFirstReady.url]);
+
+    await new Promise(resolve => setTimeout(resolve, 3_500));
+    const slowSecond = world.launchGate(c, 'c.md', '# Gamma\n\nBody.', join(world.root, 'bin', 'must-not-launch'));
+    const slowSecondReady = await readyPlan(slowSecond);
+    expect(slowSecondReady.browserOpenSkipped).toBe(true);
+    expect(world.browserCalls()).toEqual([slowFirstReady.url]);
+
+    await Promise.all([
+      world.resolvePlan(new URL(slowFirstReady.url).searchParams.get('plan')!),
+      world.resolvePlan(new URL(slowSecondReady.url).searchParams.get('plan')!),
+    ]);
+    await Promise.all([slowFirst.exited, slowSecond.exited]);
+    expect(slowFirst.cli.exitCode).toBe(0);
+    expect(slowSecond.cli.exitCode).toBe(0);
+  } finally { await world.close(); }
+});
+
+test('follower registers presence on subscribe and prevents duplicate launch across >2.5s leader handoff', async ({ browser }) => {
+  const world = await startAsisPlannerWorld('asis-single-tab-');
+  let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  try {
+    context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const a = world.createProject('project-alpha');
+    const b = world.createProject('project-beta');
+    const seed = await world.pushPlan({ cwd: a, filePath: join(a, 'a.md'), markdown: alpha });
+
+    const leader = await context.newPage();
+    await Promise.all([
+      leader.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/events' && r.ok()),
+      leader.goto(seed.url),
+    ]);
+    await expect(leader.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+
+    // Open follower tab and wait for its initial presence beacon to land.
+    const follower = await context.newPage();
+    await Promise.all([
+      follower.waitForResponse(r => new URL(r.url()).pathname === '/api/planner/presence' && r.ok()),
+      follower.goto(seed.url),
+    ]);
+    await expect(follower.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+
+    // Deliberately hold follower's SSE handoff for 3.2s (> 2.5s reloadGraceMs) after leader closes.
+    let releaseHandoff!: () => void;
+    const handoffGate = new Promise<void>(resolve => { releaseHandoff = resolve; });
+    await follower.route('**/api/planner/events*', async route => {
+      await handoffGate;
+      await route.continue();
+    });
+
+    await leader.close();
+    await expect.poll(async () => {
+      const res = await fetch(`${world.origin}/api/planner/health`);
+      return ((await res.json()) as { sseClients: number }).sseClients;
+    }).toBe(0);
+
+    // Wait past 2.5s reloadGraceMs while follower SSE is still delayed: CLI must NOT open a duplicate tab.
+    await new Promise(resolve => setTimeout(resolve, 2_800));
+    const run = world.launchGate(b, 'b.md', beta, join(world.root, 'bin', 'must-not-launch'));
+    const ready = await readyPlan(run);
+    expect(ready.browserOpenSkipped).toBe(true);
+    expect(world.browserCalls()).toHaveLength(0);
+
+    // Release follower SSE handoff -> follower connects and catches up with the incoming plan.
+    releaseHandoff();
+    await expect(follower.locator('[data-asis-sse-status="connected"]')).toBeAttached();
+    await expect(follower.locator('[data-asis-gate-toast]').filter({ hasText: 'Beta incoming plan' })).toBeVisible();
+    await world.resolvePlan(new URL(ready.url).searchParams.get('plan')!);
+    await run.exited;
+    expect(run.cli.exitCode).toBe(0);
   } finally { try { await context?.close(); } finally { await world.close(); } }
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test';
 import {
-  PLANNER_EVENT_NAMES, PLANNER_EVENTS_KEY, subscribePlannerEvents, type PlannerStreamHandlers,
+  PLANNER_EVENT_NAMES, PLANNER_EVENTS_KEY, resolvePlannerDocumentSession, resolvePlannerTabId, subscribePlannerEvents,
+  type PlannerStreamHandlers, type PlannerTabPresenceState,
 } from './plannerSharedEvents';
 
 interface Request {
@@ -61,10 +62,13 @@ function world({ delayRevocation = false } = {}) {
     });
   };
 
-  const add = (id: number, visible = true) => {
+  const add = (id: number, visible = true, initialTabId = `tab-${id}`) => {
     const lifecycle = { document: new EventTarget(), window: new EventTarget() };
     const frames: Array<[string, string]> = [];
     const status: boolean[] = [];
+    const presence: PlannerTabPresenceState[] = [];
+    let currentTabId = initialTabId;
+    let collisions = 0;
     let refreshes = 0;
     const channel = {
       onmessage: null as null | ((event: MessageEvent) => void),
@@ -95,11 +99,19 @@ function world({ delayRevocation = false } = {}) {
         opens.push(id);
         return () => { streams.delete(id); };
       },
+      getTabId: () => currentTabId,
+      onTabIdCollision: () => {
+        collisions++;
+        currentTabId = `${initialTabId}-rotated-${collisions}`;
+      },
+      reportPresence: state => presence.push(state),
       timing: { staleMs: 1000, followerExtraMs: 500, pingMs: 100, hiddenPingMs: 300, pongMs: 40 },
     });
     cleanups.push(stop);
     return {
-      lifecycle, frames, status, stop,
+      lifecycle, frames, status, presence, stop,
+      tabId: () => currentTabId,
+      collisions: () => collisions,
       mute: () => { receiver.muted = true; },
       ignorePings: () => { receiver.ignorePings = true; },
       refreshes: () => refreshes,
@@ -267,4 +279,58 @@ test('a replacement announcement closes the old source before lock rejection and
   expect(w.steals()).toBe(1);
   expect(w.opens).toEqual([0, 1]);
   expect(secondFollower.status).toEqual([true]);
+});
+
+test('reports alive on subscribe, suspended on freeze/bfcache pagehide, closing on non-persisted pagehide, and alive on wake', async () => {
+  const w = world();
+  const tab = w.add(0);
+  await settle();
+  expect(tab.presence).toEqual(['alive']);
+
+  tab.lifecycle.document.dispatchEvent(new Event('freeze'));
+  expect(tab.presence).toEqual(['alive', 'suspended']);
+  tab.lifecycle.document.dispatchEvent(new Event('resume'));
+  expect(tab.presence).toEqual(['alive', 'suspended', 'alive']);
+
+  const bfcacheHide = new Event('pagehide');
+  Object.defineProperty(bfcacheHide, 'persisted', { value: true });
+  tab.lifecycle.window.dispatchEvent(bfcacheHide);
+  expect(tab.presence).toEqual(['alive', 'suspended', 'alive', 'suspended']);
+
+  tab.lifecycle.window.dispatchEvent(new Event('pageshow'));
+  expect(tab.presence).toEqual(['alive', 'suspended', 'alive', 'suspended', 'alive']);
+  // Redundant pageshow while already active does not emit duplicate presence.
+  tab.lifecycle.window.dispatchEvent(new Event('pageshow'));
+  expect(tab.presence).toEqual(['alive', 'suspended', 'alive', 'suspended', 'alive']);
+
+  const closeHide = new Event('pagehide');
+  Object.defineProperty(closeHide, 'persisted', { value: false });
+  tab.lifecycle.window.dispatchEvent(closeHide);
+  expect(tab.presence).toEqual(['alive', 'suspended', 'alive', 'suspended', 'alive', 'closing']);
+});
+
+test('duplicated tab rotates colliding tabId via BroadcastChannel and increments generation across reloads', async () => {
+  const w = world();
+  const original = w.add(0, true, 'cloned-tab');
+  await settle();
+  const duplicate = w.add(1, true, 'cloned-tab');
+  await settle();
+  expect(original.tabId()).toBe('cloned-tab');
+  expect(original.collisions()).toBe(0);
+  expect(duplicate.collisions()).toBe(1);
+  expect(duplicate.tabId()).not.toBe('cloned-tab');
+  expect(duplicate.presence).toEqual(['alive', 'alive']);
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+  };
+  const s1 = resolvePlannerDocumentSession(storage);
+  const s2 = resolvePlannerDocumentSession(storage);
+  expect(s1.tabId).toBe(s2.tabId);
+  expect(s1.docId).not.toBe(s2.docId);
+  expect(s1.gen).toBe(1);
+  expect(s2.gen).toBe(2);
+  expect(resolvePlannerTabId(storage)).toBe(s1.tabId);
 });
