@@ -170,8 +170,12 @@ function summarizeAnnotation(annotation: unknown, index: number): string {
   }
 }
 
+function quoteShellArg(arg: string): string {
+  return /^[A-Za-z0-9._/:=-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
 export function formatPlanFeedbackMessage(input: {
-  plan: Pick<PlanRecord, "id" | "title">;
+  plan: Pick<PlanRecord, "id" | "title"> & Partial<Pick<PlanRecord, "relativePath">>;
   version: number;
   feedback?: string;
   annotations?: unknown[];
@@ -186,6 +190,18 @@ export function formatPlanFeedbackMessage(input: {
     const lines = input.annotations.map((item, index) => summarizeAnnotation(item, index));
     sections.push(`Annotations (${input.annotations.length}):\n${lines.join("\n")}`);
   }
+  sections.push(
+    [
+      "[Asis Response Contract]",
+      `Unless the feedback explicitly requests only a chat reply, revise snapshot v${input.version} and publish it to the same plan. Preserve unchanged Markdown and do not edit the original file. Use a disposable copy, then send its contents through stdin so the original path and ownership stay intact:`,
+      `  revision=$(mktemp)`,
+      `  asis plan snapshot ${quoteShellArg(input.plan.id)} --version ${input.version} > "$revision"`,
+      `Edit "$revision" to address the feedback, preserving all unaffected Markdown. Then run:`,
+      `  asis plan publish - --plan ${quoteShellArg(input.plan.id)} --base-version ${input.version} --applied-feedback ${quoteShellArg(input.marker)} < "$revision"`,
+      `  rm "$revision"`,
+      `Publication is non-blocking. If the base is stale or a gate remains active, the command rejects the revision without changing the gate; inspect the current plan and resolve the conflict before retrying.`,
+    ].join("\n"),
+  );
   return sections.join("\n\n");
 }
 

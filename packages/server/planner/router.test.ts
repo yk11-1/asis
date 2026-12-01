@@ -757,8 +757,11 @@ test("feedback prefers the waiter, then sends to the one exact T3 thread and per
   expect(await stale.json()).toMatchObject({ error: "version_conflict", currentVersion: 1, currentRound: { content: "# T3 feedback" } });
   const throughGate = await feedback("first");
   expect(throughGate.status).toBe(200);
-  expect(await throughGate.json()).toMatchObject({ delivery: "gate", gateId: gate.gateId });
-  expect(await (await wait(gate.gateId)).json()).toMatchObject({ approved: false, feedback: "Revise step 2" });
+  const gateReceipt = await throughGate.json();
+  expect(gateReceipt).toMatchObject({ delivery: "gate", gateId: gate.gateId });
+  const gateDecision = await (await wait(gate.gateId)).json();
+  expect(gateDecision).toMatchObject({ approved: false, feedback: "Revise step 2" });
+  expect(gateDecision.formattedFeedback).toContain(`asis plan publish - --plan ${gate.planId} --base-version 1 --applied-feedback ${gateReceipt.persistedFeedbackId}`);
   expect(sends).toEqual([]);
   expect(await (await feedback("first")).json()).toMatchObject({ delivery: "gate", replayed: true });
 
@@ -774,7 +777,11 @@ test("feedback prefers the waiter, then sends to the one exact T3 thread and per
   expect(sends).toHaveLength(1);
   expect(sends[0]![0]).toBe("thread-a");
   expect(sends[0]![1].startsWith(`[Asis Feedback · Plan "T3 feedback" · ${gate.planId} · v1]`)).toBe(true);
+  expect(sends[0]![1].split("\n", 1)[0]!.endsWith(`(${receipts[0].persistedFeedbackId})`)).toBe(true);
   expect(sends[0]![1]).toContain("Use the old schema");
+  expect(sends[0]![1]).toContain("[Asis Response Contract]");
+  expect(sends[0]![1]).toContain(`asis plan publish - --plan ${gate.planId} --base-version 1 --applied-feedback ${receipts[0].persistedFeedbackId}`);
+  expect(sends[0]![1]).toContain(`asis plan snapshot ${gate.planId} --version 1`);
 
   inbox.stop();
   const restarted = await fixture(root, undefined, t3Local);
@@ -1239,6 +1246,97 @@ test("POST /plans publishes non-blocking feedback-linked revisions, emits plan.u
     appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
     feedbackRound: 1,
   });
+  await sse.reader.cancel();
+});
+
+test("end-to-end feedback delivery contract on a relativePath plan drives non-blocking v2 round with intact v1", async () => {
+  const delivered: Array<[string, string]> = [];
+  const t3Local: PlannerT3LocalLike = {
+    running: () => true,
+    async send(thread, body) { delivered.push([thread, body]); return { sent: true }; },
+  };
+  const { root, request, post, token, wait } = await fixture(makeRoot(), undefined, t3Local);
+  const v1Markdown = "# Mission Plan\n\nInitial step 1.\n";
+  const openResponse = await post("/gates", {
+    cwd: root,
+    filePath: ".harness/plan.md",
+    markdown: v1Markdown,
+    threadId: "thread-mission",
+    threadProvider: "t3",
+    provider: "antigravity",
+  }, token);
+  expect(openResponse.status).toBe(201);
+  const v1Gate = await openResponse.json() as OpenedPlannerGate;
+  const v1Wait = wait(v1Gate.gateId);
+
+  // Close initial v1 gate cleanly (simulating post-gate feedback loop as in real T3 usage).
+  const initialDecision = await post(`/gates/${v1Gate.gateId}/decision`, {
+    approved: false,
+    expectedVersion: 1,
+  });
+  expect(initialDecision.status).toBe(200);
+  expect((await v1Wait).status).toBe(200);
+
+  const v1Sha = (await (await request(`/plans/${v1Gate.planId}/rounds/1`)).json()).round.contentSha256;
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
+  const feedbackResponse = await post(`/plans/${v1Gate.planId}/feedback`, {
+    idempotencyKey: "mission-fb-1",
+    expectedVersion: 1,
+    feedback: "Update step 1 to clarify persistence",
+    annotations: [{ id: "ann-1", type: "COMMENT", originalText: "Initial step 1.", text: "Explain persistence" }],
+  });
+  expect(feedbackResponse.status).toBe(200);
+  const receipt = await feedbackResponse.json() as { delivery: string; persistedFeedbackId: string };
+  expect(receipt.delivery).toBe("t3_thread");
+
+  expect(delivered).toHaveLength(1);
+  const deliveredBody = delivered[0]![1];
+  expect(deliveredBody.split("\n", 1)[0]!.endsWith(`(${receipt.persistedFeedbackId})`)).toBe(true);
+  expect(deliveredBody).toContain(`asis plan publish - --plan ${v1Gate.planId} --base-version 1 --applied-feedback ${receipt.persistedFeedbackId}`);
+
+  // Publish v2 non-blockingly using the contract values.
+  const v2Markdown = "# Mission Plan\n\nInitial step 1 with SQLite persistence.\n";
+  const publishResponse = await post("/plans", {
+    cwd: root,
+    filePath: ".harness/plan.md",
+    explicitPlanId: v1Gate.planId,
+    markdown: v2Markdown,
+    appliedFeedbackRef: receipt.persistedFeedbackId,
+  }, token);
+  expect(publishResponse.status).toBe(201);
+  const published = await publishResponse.json();
+  expect(published).toMatchObject({
+    ok: true,
+    planId: v1Gate.planId,
+    version: 2,
+    isNewVersion: true,
+    appliedFeedbackRef: receipt.persistedFeedbackId,
+    feedbackRound: 1,
+    plan: { id: v1Gate.planId, version: 2, status: "active", activeGateId: null },
+  });
+
+  expect(await sse.next("plan.upserted")).toMatchObject({
+    isNewVersion: true,
+    plan: { id: v1Gate.planId, version: 2, status: "active", activeGateId: null },
+  });
+  expect((await (await request("/health")).json()).openGates).toBe(0);
+
+  const detail = await (await request(`/plans/${v1Gate.planId}`)).json();
+  expect(detail.plan.id).toBe(v1Gate.planId);
+  expect(detail.currentRound).toMatchObject({
+    version: 2,
+    appliedFeedbackRef: receipt.persistedFeedbackId,
+    feedbackRound: 1,
+  });
+  expect(detail.roundSnapshots).toEqual([
+    { version: 1, plan: v1Markdown, round: null },
+    { version: 2, plan: v2Markdown, round: 1, appliedFeedbackRef: receipt.persistedFeedbackId },
+  ]);
+  expect((await (await request(`/plans/${v1Gate.planId}/rounds/1`)).json()).round.contentSha256).toBe(v1Sha);
+  expect(detail.feedbackHistory).toHaveLength(1);
+  expect(detail.feedbackHistory[0].id).toBe(receipt.persistedFeedbackId);
   await sse.reader.cancel();
 });
 

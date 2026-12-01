@@ -2260,8 +2260,14 @@ if (args[0] === "sessions") {
             })
             .catch((error) => console.error(error instanceof Error ? error.message : String(error)));
           try {
-            const { approved, feedback = "", annotations } = await waiting;
-            return { approved, feedback, annotations, planId: opened!.planId };
+            const { approved, feedback = "", annotations, feedbackRef, formattedFeedback } = await waiting;
+            return {
+              approved,
+              feedback: !approved && formattedFeedback ? formattedFeedback : feedback,
+              ...(feedbackRef ? { feedbackRef } : {}),
+              annotations,
+              planId: opened!.planId,
+            };
           } finally {
             await ready;
           }
