@@ -26,7 +26,7 @@ export type RoundFeedbackItem = {
   toVersion: number;
   why: string;
   previousText: string | null;
-  matchKind: 'exact' | 'round';
+  matchKind: 'exact';
 };
 export type RoundRemovedItem = {
   id: string;
@@ -190,38 +190,31 @@ export function computeRoundFeedbackContext({
 
     const notes: Note[] = entries.flatMap(e => {
       const entryId = typeof e.id === 'string' && e.id ? e.id : `v${e.version}`;
-      const fallbackText = typeof e.feedback === 'string' ? e.feedback : '';
       const annotations = Array.isArray(e.annotations)
         ? e.annotations.filter(
             (a): a is RoundFeedbackAnnotationInput =>
               Boolean(a) &&
               typeof a === 'object' &&
               typeof a.type === 'string' &&
-              ['COMMENT', 'DELETION', 'GLOBAL_COMMENT'].includes(a.type),
+              ['COMMENT', 'DELETION'].includes(a.type),
           )
         : [];
-      const make = (a: RoundFeedbackAnnotationInput, id: string): Note => ({
-        annotation: a,
-        item: {
-          id,
-          round: round!,
-          fromVersion: prior.version,
-          toVersion: next.version,
-          why:
-            typeof a.text === 'string' && a.text.trim()
-              ? a.text.trim()
-              : a.type === 'DELETION'
-                ? 'Marcado para retirar en esta ronda'
-                : fallbackText,
-          previousText: typeof a.originalText === 'string' ? a.originalText : null,
-          matchKind: 'exact',
-        },
+      return annotations.flatMap((annotation, index): Note[] => {
+        const text = typeof annotation.text === 'string' ? annotation.text.trim() : '';
+        if (!text && annotation.type === 'COMMENT') return [];
+        return [{
+          annotation,
+          item: {
+            id: `${entryId}:${annotation.id ?? index}`,
+            round: round!,
+            fromVersion: prior.version,
+            toVersion: next.version,
+            why: text || 'Marcado para retirar en esta ronda',
+            previousText: typeof annotation.originalText === 'string' ? annotation.originalText : null,
+            matchKind: 'exact',
+          },
+        }];
       });
-      return annotations.length
-        ? annotations.map((a, index) => make(a, `${entryId}:${a.id ?? index}`))
-        : fallbackText.trim()
-          ? [make({}, entryId)]
-          : [];
     });
 
     const nextTracked: Tracked[] = blocks.map((block, index) => {
@@ -251,11 +244,7 @@ export function computeRoundFeedbackContext({
           })
         : [];
       const exact = [...exactComments.map(c => c.note), ...exactDeletions];
-      const fallback = notes.map(({ item }) => ({ ...item, previousText: null, matchKind: 'round' as const }));
-      const globals = notes
-        .filter(n => n.annotation.type === 'GLOBAL_COMMENT')
-        .map(n => ({ ...n.item, previousText: null, matchKind: 'round' as const }));
-      const attached = exact.length ? [...exact.map(n => n.item), ...globals] : fallback;
+      const attached = exact.map(n => n.item);
       return { block, identity: old?.identity ?? identity++, items: [...(old?.items ?? []), ...attached] };
     });
 
@@ -276,7 +265,7 @@ export function computeRoundFeedbackContext({
         const info = classifyInlineChange(t.block.content, blocks[newIdx].content, text, annotation.startOffset);
         if (info.state === 'deleted') return true;
         if (info.state === 'replaced') {
-          return !nextTracked[newIdx].items.some(it => it.id === item.id && it.matchKind === 'exact');
+          return !nextTracked[newIdx].items.some(it => it.id === item.id);
         }
         return false;
       };

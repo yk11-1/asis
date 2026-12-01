@@ -2058,7 +2058,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     const first = items[0];
     if (!first) return null;
     return <div className={`asis-round-why-card asis-round-r${roundPaletteIndex(first.round)} annotation-exclude`} data-asis-round-why-card="true" data-asis-round={first.round} data-pinpoint-ignore="" data-print-hide="">
-      <div><span className="asis-round-dot" /> {'matchKind' in first && first.matchKind === 'round' ? `Feedback de la ronda R${first.round}` : `Ronda ${first.round}`} · v{first.fromVersion} -&gt; v{first.toVersion}
+      <div><span className="asis-round-dot" /> Ronda {first.round} · v{first.fromVersion} -&gt; v{first.toVersion}
         <button type="button" aria-label="Cerrar" onClick={() => setActiveRoundInspect(null)}>{roundCloseIcon ?? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>}</button></div>
       {items.map(item => <div key={item.id}><p>{item.why}</p>{item.previousText && <p className="asis-round-previous">En v{item.fromVersion} decía: &quot;{item.previousText}&quot;</p>}</div>)}
     </div>;

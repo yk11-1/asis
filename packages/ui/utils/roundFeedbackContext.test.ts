@@ -10,11 +10,17 @@ test('attributes a replacement and anchors a removed point', () => {
   expect(context.removedItems).toMatchObject([{ why: 'Marcado para retirar en esta ronda', previousText: 'Remove this.', anchorBlockId: currentBlocks[1].id }]);
 });
 
-test('uses honest round context for global feedback', () => {
+test('does not attach global or feedback-only notes to blocks', () => {
   const snapshots = [{ version: 1, plan: 'Old sentence.' }, { version: 2, plan: 'New sentence.', round: 1 }];
   const currentBlocks = parseMarkdownToBlocks(snapshots[1].plan);
-  const context = computeRoundFeedbackContext({ snapshots, currentBlocks, roundHighlights: computeRoundHighlights(snapshots, snapshots[1].plan, currentBlocks), feedbackHistory: [{ id: 'f', version: 1, feedback: 'Rewrite it' }] });
-  expect(context.byBlockId.get(currentBlocks[0].id)).toMatchObject([{ why: 'Rewrite it', matchKind: 'round', previousText: null }]);
+  const context = computeRoundFeedbackContext({
+    snapshots,
+    currentBlocks,
+    roundHighlights: computeRoundHighlights(snapshots, snapshots[1].plan, currentBlocks),
+    feedbackHistory: [{ id: 'f', version: 1, feedback: 'Rewrite it', annotations: [{ id: 'g', type: 'GLOBAL_COMMENT', text: 'Global guidance' }] }],
+  });
+  expect(context.byBlockId.size).toBe(0);
+  expect(context.removedItems).toEqual([]);
 });
 
 function contextFor(
@@ -91,17 +97,24 @@ test('matches independent adjacent changes without attributing an unrelated note
     { version: 2, plan: 'Store the catalog in JSON.\n\nCheck the catalog automatically.', round: 1 },
   ], notes.slice(0, 1));
   expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ matchKind: 'exact', previousText: 'in memory' }]);
-  expect(result.byBlockId.get(result.currentBlocks[1].id)).toMatchObject([{ matchKind: 'round', previousText: null }]);
+  expect(result.byBlockId.get(result.currentBlocks[1].id)).toBeUndefined();
 });
 
-test('ignores malformed annotations and preserves global notes', () => {
+test('ignores malformed and global annotations without propagating globals to blocks', () => {
   const result = contextFor([{ version: 1, plan: 'Store in memory.' }, { version: 2, plan: 'Store in JSON.', round: 1 }], [{ id: 'f', version: 1, feedback: '', annotations: [null, 42, { type: 'GLOBAL_COMMENT', text: 'Global' }, { type: 'COMMENT', originalText: 'memory', text: 'Inline' }] as never }]);
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'Inline', matchKind: 'exact' }, { why: 'Global', matchKind: 'round' }]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'Inline', matchKind: 'exact' }]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toHaveLength(1);
 });
 
 test('does not attribute feedback from before a truncated window', () => {
-  const result = contextFor([{ version: 13, plan: 'Store in memory.', round: 4 }, { version: 14, plan: 'Store in JSON.', round: 5 }], [{ id: 'old', version: 12, feedback: 'Old' }, { id: 'new', version: 13, feedback: 'New' }]);
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'New' }]);
+  const result = contextFor(
+    [{ version: 13, plan: 'Store in memory.', round: 4 }, { version: 14, plan: 'Store in JSON.', round: 5 }],
+    [
+      { id: 'old', version: 12, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'memory', text: 'Old' }] },
+      { id: 'new', version: 13, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'memory', text: 'New' }] },
+    ],
+  );
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'New', matchKind: 'exact' }]);
 });
 
 test('does not attribute ignored deletion to a later clean revision', () => {
@@ -111,7 +124,7 @@ test('does not attribute ignored deletion to a later clean revision', () => {
 
 test('a note on unchanged text is not an exact reason for another edit', () => {
   const result = contextFor([{ version: 1, plan: 'Store in memory and check manually.' }, { version: 2, plan: 'Store in memory and check automatically.', round: 1 }], [{ id: 'f', version: 1, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'in memory', text: 'Persist' }] }]);
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ matchKind: 'round', previousText: null }]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toBeUndefined();
 });
 
 test('a removed point remains anchored to an edited neighbor', () => {
@@ -155,8 +168,11 @@ test('uses baseVersion to bound truncated window without leaking earlier feedbac
   const result = contextFor([
     { version: 13, plan: 'Store in memory.', round: null },
     { version: 14, plan: 'Store in JSON.', round: 5 },
-  ], [{ id: 'old', version: 12, feedback: 'Old R4 feedback' }, { id: 'new', version: 13, feedback: 'New R5 feedback' }]);
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'New R5 feedback', round: 5 }]);
+  ], [
+    { id: 'old', version: 12, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'memory', text: 'Old R4 feedback' }] },
+    { id: 'new', version: 13, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'memory', text: 'New R5 feedback' }] },
+  ]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'New R5 feedback', round: 5, matchKind: 'exact' }]);
 });
 
 test('does not misattribute first unchanged duplicate phrase when only second changes', () => {
@@ -166,7 +182,7 @@ test('does not misattribute first unchanged duplicate phrase when only second ch
     [{ version: 1, plan: v1 }, { version: 2, plan: v2, round: 1 }],
     [{ id: 'f', version: 1, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'memory', startOffset: v1.indexOf('memory'), text: 'First memory note' }] }],
   );
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ matchKind: 'round', previousText: null }]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toBeUndefined();
 });
 
 test('keeps chip when first of two identical adjacent blocks is deleted with blockId', () => {
@@ -206,9 +222,9 @@ test('suppresses removed chip if deleted text is reintroduced in a later version
 test('handles null entries inside feedbackHistory without throwing', () => {
   const result = contextFor(
     [{ version: 1, plan: 'Old text.' }, { version: 2, plan: 'New text.', round: 1 }],
-    [null as never, { id: 'f', version: 1, feedback: 'Updated' }],
+    [null as never, { id: 'f', version: 1, feedback: '', annotations: [{ type: 'COMMENT', originalText: 'Old text.', text: 'Updated' }] }],
   );
-  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'Updated' }]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'Updated', matchKind: 'exact' }]);
 });
 
 test('emits both removed items when two separate inline clauses are deleted in the same paragraph', () => {
@@ -242,4 +258,45 @@ test('keeps independent replaced DELETION attached to block when a COMMENT edits
     { why: 'Use SQLite instead', matchKind: 'exact', previousText: 'Redis' },
   ]);
   expect(result.removedItems).toEqual([]);
+});
+
+test('does not fall back to dumping round notes on added or unmatched edited blocks alongside exact and global notes', () => {
+  const v1 = 'Store catalog in memory.\n\nCheck permissions manually.';
+  const v2 = 'Store catalog in JSON.\n\nCheck permissions automatically.\n\nBrand new section added in R1.';
+  const result = contextFor(
+    [{ version: 1, plan: v1 }, { version: 2, plan: v2, round: 1 }],
+    [{
+      id: 'f1',
+      version: 1,
+      feedback: 'Summary of all 15 notes',
+      annotations: [
+        { id: 'c1', type: 'COMMENT', originalText: 'in memory', text: 'Persist in JSON' },
+        { id: 'g1', type: 'GLOBAL_COMMENT', text: 'Global round guidance' },
+        { id: 'empty', type: 'COMMENT', originalText: 'manually', text: '' },
+        { id: 'blank', type: 'COMMENT', originalText: 'manually', text: '  ' },
+        { id: 'missing', type: 'COMMENT', originalText: 'manually' },
+      ],
+    }],
+  );
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toEqual([
+    { id: 'f1:c1', round: 1, fromVersion: 1, toVersion: 2, why: 'Persist in JSON', previousText: 'in memory', matchKind: 'exact' },
+  ]);
+  expect(result.byBlockId.get(result.currentBlocks[1].id)).toBeUndefined();
+  expect(result.byBlockId.get(result.currentBlocks[2].id)).toBeUndefined();
+});
+
+test('keeps a deletion when an empty comment covers the same replacement', () => {
+  const result = contextFor(
+    [
+      { version: 1, plan: 'Store catalog in memory.' },
+      { version: 2, plan: 'Store catalog in JSON.', round: 1 },
+    ],
+    [{ id: 'f', version: 1, feedback: 'Summary of all notes', annotations: [
+      { id: 'comment', type: 'COMMENT', originalText: 'memory', text: ' ' },
+      { id: 'delete', type: 'DELETION', originalText: 'memory' },
+    ] }],
+  );
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([
+    { id: 'f:delete', why: 'Marcado para retirar en esta ronda', previousText: 'memory' },
+  ]);
 });

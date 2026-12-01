@@ -2692,11 +2692,61 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
     const before = '```ts\nconst old = 1;\n```';
     const markdown = '```ts\nconst newer = 1;\n```';
     host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
-    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'code', version: 1, feedback: 'Rename the variable' }]} />));
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'code', version: 1, feedback: '', annotations: [{ id: 'a', type: 'COMMENT', originalText: 'const old = 1;', text: 'Rename the variable' }] }]} />));
     const block = host.querySelector<HTMLElement>('.asis-round-block[data-asis-round-interactive="true"]');
     expect(block).not.toBeNull();
     await act(async () => block!.click());
     expect(block!.nextElementSibling?.getAttribute('data-asis-round-why-card')).toBe('true');
+  });
+
+  test.skipIf(!hasDom)('unmatched highlighted blocks and global notes never open a massive round feedback card', async () => {
+    const before = 'Keep this.\n\nOld sentence.\n\nUnmatched old text.';
+    const markdown = 'Keep this.\n\nNew sentence.\n\nUnmatched new text.\n\nAdded paragraph in R1.';
+    host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+    await act(async () => root!.render(
+      <Viewer
+        blocks={parseMarkdownToBlocks(markdown)}
+        markdown={markdown}
+        annotations={[]}
+        onAddAnnotation={() => {}}
+        onSelectAnnotation={() => {}}
+        selectedAnnotationId={null}
+        mode="comment"
+        inputMethod="drag"
+        taterMode={false}
+        stickyActions={false}
+        disableCodePathValidation
+        roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]}
+        roundFeedbackHistory={[{
+          id: 'f1',
+          version: 1,
+          feedback: 'Global summary across 15 notes',
+          annotations: [
+            { id: 'c1', type: 'COMMENT', originalText: 'Old sentence.', text: 'Clarify this line' },
+            { id: 'g1', type: 'GLOBAL_COMMENT', text: 'Global comment for whole plan' },
+          ],
+        }]}
+      />,
+    ));
+    const interactive = [...host.querySelectorAll<HTMLElement>('[data-asis-round-interactive="true"]')];
+    expect(interactive).toHaveLength(1);
+    expect(interactive[0]!.textContent).toContain('New');
+    const unmatchedHighlight = [...host.querySelectorAll<HTMLElement>('.asis-round-hl')].find(el => el.textContent?.includes('new'));
+    expect(unmatchedHighlight).toBeDefined();
+    expect(unmatchedHighlight?.getAttribute('data-asis-round-interactive')).toBeNull();
+    const addedBlock = [...host.querySelectorAll<HTMLElement>('.asis-round-block')].find(el => el.textContent?.includes('Added paragraph in R1.'));
+    expect(addedBlock).toBeDefined();
+    expect(addedBlock?.getAttribute('data-asis-round-interactive')).toBeNull();
+    await act(async () => unmatchedHighlight!.click());
+    await act(async () => addedBlock!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    await act(async () => interactive[0]!.click());
+    const card = host.querySelector('[data-asis-round-why-card]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain('Ronda 1 · v1 -> v2');
+    expect(card!.textContent).toContain('Clarify this line');
+    expect(card!.textContent).not.toContain('Feedback de la ronda');
+    expect(card!.textContent).not.toContain('Global comment for whole plan');
   });
 
   test.skipIf(!hasDom)(
