@@ -16,7 +16,7 @@ export interface AsisDecisionBinding {
 }
 
 export interface AsisReviewCardProps {
-  /** 'lane' renders in right Column 3 (.asis-review-lane); 'docked-left' stacks above AsisPlanTimeline in the sticky left column; 'topbar' renders inline horizontally inside the Context Tree topbar. */
+  /** 'lane' renders in right Column 3 (.asis-review-lane); 'docked-left' renders in the left column; 'topbar' renders inline horizontally inside the Context Tree topbar. */
   placement?: 'lane' | 'docked-left' | 'topbar';
   isOpen: boolean;
   onClose: () => void;

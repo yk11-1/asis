@@ -8,6 +8,8 @@ export function useActiveSection(
   headingCount: number,
   /** Optional explicit scroll element, available after OverlayScrollArea mounts. */
   scrollElement?: HTMLElement | null,
+  /** Additional reading anchors, such as a chapter that starts at a paragraph. */
+  blockAnchors?: ReadonlySet<string>,
 ) {
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -19,15 +21,16 @@ export function useActiveSection(
     const refresh = () => {
       // Read current nodes, not a count-keyed snapshot: another document can
       // replace every heading while keeping the same count and block ids.
-      const headings = contentContainer.querySelectorAll<HTMLElement>(
-        '[data-block-type="heading"][data-block-id]',
+      const candidates = contentContainer.querySelectorAll<HTMLElement>(
+        blockAnchors?.size ? '[data-block-id]' : '[data-block-type="heading"][data-block-id]',
       );
       const readingLine = getScrollViewportRect(viewport).top + CONTENTS_ACTIVATION_OFFSET;
       let current: HTMLElement | null = null;
-      for (const heading of headings) {
-        if (heading.getClientRects().length === 0) continue;
-        current ??= heading;
-        if (heading.getBoundingClientRect().top <= readingLine) current = heading;
+      for (const candidate of candidates) {
+        if (candidate.dataset.blockType !== 'heading' && !blockAnchors?.has(candidate.dataset.blockId!)) continue;
+        if (candidate.getClientRects().length === 0) continue;
+        current ??= candidate;
+        if (candidate.getBoundingClientRect().top <= readingLine) current = candidate;
         else break;
       }
       setActiveId(current?.dataset.blockId ?? null);
@@ -58,7 +61,7 @@ export function useActiveSection(
       resizeObserver?.disconnect();
       mutationObserver.disconnect();
     };
-  }, [containerRef, headingCount, scrollElement]);
+  }, [containerRef, headingCount, scrollElement, blockAnchors]);
 
   return activeId;
 }

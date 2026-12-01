@@ -12,7 +12,8 @@ import { resetStorageBackend, setStorageBackend } from '@plannotator/ui/utils/st
 import { getUploadTransport } from '@plannotator/ui/utils/upload';
 import type { Block } from '@plannotator/ui/types';
 import { AsisIcon, AsisIconSprite, type AsisIconId } from '../AsisIconSprite';
-import { AsisPlanTimeline } from '../AsisPlanTimeline';
+import { ChapterScrubber } from '../ChapterScrubber';
+import { derivePlanChapters } from '../planChapterDivision';
 import { derivePlanBranches, useAsisPlanner } from '../../hooks/useAsisPlanner';
 import {
   AsisDecisionCapsule,
@@ -2944,7 +2945,7 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
 // 4. Real F1 + F2 End-to-End DOM Integration Suite (DOM_TESTS=1)
 // ============================================================================
 
-const TIMELINE_BLOCKS: Block[] = [
+const CHAPTER_BLOCKS: Block[] = [
   { id: 'sec-1', type: 'heading', level: 1, content: '🐙 Bloque 1 — Motor Unificado', order: 0, startLine: 1 },
   { id: 'sec-2', type: 'heading', level: 2, content: 'Arquitectura SSE', order: 1, startLine: 4 },
   { id: 'sec-3', type: 'heading', level: 3, content: 'Lease y 409', order: 2, startLine: 9 },
@@ -3007,13 +3008,13 @@ function collectChromeTextWithoutUserTitles(container: HTMLElement): string {
 
 interface UnifiedBlock2WorkbenchProps {
   onQuickComment?: (planId: string, text: string) => void;
-  onTimelineNavigate?: (blockId: string) => void;
+  onChapterNavigate?: (blockId: string) => void;
   initialSettings?: Partial<AsisV2SettingsState>;
 }
 
 const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
   onQuickComment,
-  onTimelineNavigate,
+  onChapterNavigate,
   initialSettings,
 }) => {
   const planner = useAsisPlanner({ enabled: true });
@@ -3114,7 +3115,7 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
     },
   });
 
-  const timelineModeLabel = isEditingMarkdown ? 'Edición' : 'Lectura';
+  const { chapters, currentIndex } = derivePlanChapters(CHAPTER_BLOCKS, [], activeSection);
   const displayedMarkdown = planner.selectedPlanDetail?.currentRound.content ?? '';
 
   return (
@@ -3213,16 +3214,13 @@ const UnifiedBlock2Workbench: React.FC<UnifiedBlock2WorkbenchProps> = ({
           <div data-testid="workbench-canvas" data-active-view={activeView}>
             {activeView === 'plan' && (
               <div data-testid="plan-view-shell">
-                <AsisPlanTimeline
-                  blocks={TIMELINE_BLOCKS}
-                  annotations={[]}
-                  activeSection={activeSection}
-                  onNavigate={(blockId) => {
-                    setActiveSection(blockId);
-                    onTimelineNavigate?.(blockId);
+                <ChapterScrubber
+                  chapters={chapters}
+                  currentIndex={currentIndex}
+                  onSelect={chapter => {
+                    setActiveSection(chapter.blockId);
+                    onChapterNavigate?.(chapter.blockId);
                   }}
-                  onOpenTree={() => setActiveView('tree')}
-                  modeLabel={timelineModeLabel}
                 />
                 {isEditingMarkdown ? (
                   <textarea
@@ -3604,40 +3602,26 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
   );
 
   test.skipIf(!hasDom)(
-    'd) AsisPlanTimeline stays permanently mounted and visible across Lectura and Edición (Markdown)',
+    'd) ChapterScrubber stays mounted across reading and editing',
     async () => {
       const navigated: string[] = [];
       const { container } = await mountWorkbench({
-        onTimelineNavigate: (blockId) => navigated.push(blockId),
+        onChapterNavigate: (blockId) => navigated.push(blockId),
       });
 
-      const timelineInRead = container.querySelector<HTMLElement>('aside.asis-plan-timeline')!;
-      expect(timelineInRead).not.toBeNull();
-      expect(timelineInRead.querySelector('[data-asis-timeline-mode="Lectura"]')?.textContent).toContain(
-        'Fija · Lectura',
-      );
-      expect(timelineInRead.querySelector('#back-to-tree svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
+      const rail = container.querySelector('.asis-chapter-scrubber')!;
+      expect(rail).not.toBeNull();
 
-      expect(container.querySelector('[data-asis-capsule-diff="true"]')).toBeNull();
-
-      // Activate Edición (Markdown) -> exact same <aside> DOM node remains mounted
       await act(async () => {
         container.querySelector<HTMLButtonElement>('[data-asis-capsule-edit="true"]')!.click();
       });
       expect(container.querySelector('[data-testid="plan-markdown-editor"]')).not.toBeNull();
-      const timelineInEdit = container.querySelector<HTMLElement>('aside.asis-plan-timeline')!;
-      expect(timelineInEdit).toBe(timelineInRead);
-      expect(timelineInEdit.querySelector('[data-asis-timeline-mode="Edición"]')?.textContent).toContain(
-        'Fija · Edición',
-      );
+      expect(container.querySelector('.asis-chapter-scrubber')).toBe(rail);
 
-      // Clicking a station still navigates smoothly while pinned
-      const station = timelineInEdit.querySelector<SVGGElement>('[data-vtarget="sec-4"]')!;
-      await act(async () => {
-        station.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
+      const target = rail.querySelectorAll<HTMLButtonElement>('[role="option"]')[3]!;
+      await act(async () => target.click());
       expect(navigated).toEqual(['sec-4']);
-      expect(timelineInEdit.querySelector('#vm-cur-id')?.textContent).toBe('03');
+      expect(target.getAttribute('aria-current')).toBe('location');
     },
   );
 

@@ -3,9 +3,7 @@ import React, { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { configStore } from '@plannotator/ui/config';
 import { ThemeProvider, useTheme } from '@plannotator/ui/components/ThemeProvider';
-import type { Block } from '@plannotator/ui/types';
 import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
-import { AsisPlanTimeline } from '../AsisPlanTimeline';
 import {
   ASIS_V2_SETTINGS_STORAGE_KEY,
   AsisDecisionCapsule,
@@ -1126,33 +1124,6 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     } finally {
       await act(async () => { configStore.set('documentFontFamily', original); });
     }
-  });
-
-  test('AsisPlanTimeline: uses Iconoir icon instead of arrow glyph and renders optional modeLabel badge', async () => {
-    const blocks: Block[] = [
-      { id: 'b1', type: 'heading', level: 1, content: 'Arquitectura', order: 0, startLine: 1 },
-      { id: 'b2', type: 'heading', level: 2, content: 'Pruebas', order: 1, startLine: 5 },
-    ];
-
-    const container = await mount(
-      <AsisPlanTimeline
-        blocks={blocks}
-        annotations={[]}
-        activeSection="b1"
-        onNavigate={() => {}}
-        onOpenTree={() => {}}
-        modeLabel="Cambios"
-      />,
-    );
-
-    const backBtn = container.querySelector('#back-to-tree')!;
-    expect(backBtn.textContent).not.toContain('←');
-    expect(backBtn.querySelector('svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
-
-    const modeBadge = container.querySelector('[data-asis-timeline-mode="Cambios"]')!;
-    expect(modeBadge).not.toBeNull();
-    expect(modeBadge.textContent).toContain('Fija · Cambios');
-    expect(FORBIDDEN_CHROME_GLYPHS_RE.test(container.textContent ?? '')).toBe(false);
   });
 
   test('AsisGateNotificationToast: renders title/subtitle/actions, preserves user emoji with zero chrome emojis, fires callbacks, and hides when disabled', async () => {

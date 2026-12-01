@@ -71,6 +71,7 @@ import { shareableDocumentMarkdown } from '@plannotator/ui/utils/sharing';
 import { getCallbackConfig, CallbackAction, executeCallback, type ReturnLink } from '@plannotator/ui/utils/callback';
 import { useAgents } from '@plannotator/ui/hooks/useAgents';
 import { useActiveSection } from '@plannotator/ui/hooks/useActiveSection';
+import { CONTENTS_ACTIVATION_OFFSET, CONTENTS_SNAP_TOLERANCE } from '@plannotator/ui/utils/headingScrollSpy';
 import { tocHeadings } from '@plannotator/ui/utils/annotationHelpers';
 import { storage } from '@plannotator/ui/utils/storage';
 import { getIdentity } from '@plannotator/ui/utils/identity';
@@ -285,7 +286,7 @@ import {
   usePlanDiffNavigationAutoExit,
   usePlanDiffViewAutoExit,
 } from './hooks/usePlanDiffViewAutoExit';
-import { AsisIconSprite } from './components/AsisIconSprite';
+import { AsisIcon, AsisIconSprite } from './components/AsisIconSprite';
 import { detectReferencedSkills, type AsisWorkspaceCardId } from './components/AsisWorkspaceSidebar';
 import {
   computeBottomUpTreeLayout,
@@ -298,7 +299,8 @@ import {
   layoutNodeToContextAnchor,
   type ContextTreeNode,
 } from './components/AsisContextTreeView';
-import { AsisPlanTimeline } from './components/AsisPlanTimeline';
+import { ChapterScrubber } from './components/ChapterScrubber';
+import { derivePlanChapters } from './components/planChapterDivision';
 import {
   derivePlanBranches,
   detectUnifiedPlannerMode,
@@ -2481,10 +2483,6 @@ const App: React.FC = () => {
       ? `msg:${selectedMessageId}`
       : `plan:${editGeneration}`;
 
-  // Track active section for TOC highlighting
-  const headingCount = useMemo(() => blocks.filter(b => b.type === 'heading').length, [blocks]);
-  const activeSection = useActiveSection(planAreaRef, headingCount, scrollViewport);
-
   const { editorAnnotations, deleteEditorAnnotation } = useEditorAnnotations();
   const { externalAnnotations, updateExternalAnnotation, deleteExternalAnnotation } = useExternalAnnotations<Annotation>({
     enabled: isApiMode && !goalSetupMode && !documentReadOnly,
@@ -2527,6 +2525,15 @@ const App: React.FC = () => {
   // Plan diff state — memoize filtered annotation lists to avoid new references per render
   const diffAnnotations = useMemo(() => allAnnotations.filter(a => !!a.diffContext), [allAnnotations]);
   const viewerAnnotations = useMemo(() => allAnnotations.filter(a => !a.diffContext), [allAnnotations]);
+  const { chapters: planChapters, chapterIndexByBlockId } = useMemo(
+    () => derivePlanChapters(blocks, viewerAnnotations, null),
+    [blocks, viewerAnnotations],
+  );
+  const chapterAnchors = useMemo(() => new Set(planChapters.map(chapter => chapter.blockId)), [planChapters]);
+  const headingCount = useMemo(() => blocks.filter(block => block.type === 'heading').length, [blocks]);
+  const activeSection = useActiveSection(planAreaRef, headingCount, scrollViewport, chapterAnchors);
+  const currentChapterIndex = activeSection ? (chapterIndexByBlockId.get(activeSection) ?? 0) : 0;
+
   // Any-annotations flag used by Close/Approve/Send guards. Consolidates the
   // four-term check that was inlined across the annotate-mode header + keyboard paths.
   const messageMultiSelectMode = annotateSource === 'message' && recentMessages.length > 1;
@@ -5943,21 +5950,22 @@ const App: React.FC = () => {
   };
 
 
-  const handleTocNavigate = useCallback((blockId: string) => {
-    // Scroll to the target heading in the plan viewer and cancel any pending Back scroll restore.
+  const handleTocNavigate = useCallback((blockId: string, offset = 24) => {
+    // Scroll to the target block in the plan viewer and cancel any pending Back scroll restore.
     linkedDocHook.cancelScrollRestore();
     const scrollToBlock = () => {
       const root = scrollViewport ?? document;
-      const target = root.querySelector(`[data-block-id="${blockId}"]`) as HTMLElement | null;
+      const target = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"]`);
       if (!target) return;
+      const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
       if (scrollViewport) {
         const containerRect = getScrollViewportRect(scrollViewport);
         const targetRect = target.getBoundingClientRect();
         const offsetPosition =
-          getScrollViewportTop(scrollViewport) + (targetRect.top - containerRect.top) - 24;
-        scrollViewportTo(scrollViewport, { top: Math.max(0, offsetPosition), behavior: 'smooth' });
+          getScrollViewportTop(scrollViewport) + (targetRect.top - containerRect.top) - offset;
+        scrollViewportTo(scrollViewport, { top: Math.max(0, offsetPosition), behavior });
       } else if (typeof target.scrollIntoView === 'function') {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        target.scrollIntoView({ behavior, block: 'start' });
       }
     };
     if (asisView !== 'plan' || isPlanDiffActive) {
@@ -8026,14 +8034,13 @@ const App: React.FC = () => {
     setSkillCatalogLoaded(true);
   }, []);
 
-  // Always-Pinned Timeline: remains mounted across Lectura, Cambios (Diff), and Edición (Edit).
-  const showPlanTimeline =
+  const showPlanChapters =
     asisView === 'plan' &&
     !isHtmlSurface &&
     !goalSetupMode &&
     wideModeType === null &&
     !isCompactTouchLayout &&
-    tocHeadings(blocks).length >= 2;
+    planChapters.length > 0;
 
   // Region cards (#2100) show a crop of their image, loaded the way the
   // document loads it.
@@ -9402,7 +9409,7 @@ const App: React.FC = () => {
                     cancelText="Dismiss"
                     showCancel
                   />
-                  <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanTimeline ? 'asis-plan-area-with-timeline min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
+                  <div ref={planAreaRef} className={`${isHtmlSurface ? 'h-full flex flex-col' : showPlanChapters ? 'asis-plan-area-with-chapters min-h-full flex flex-col items-stretch' : 'min-h-full flex flex-col items-center px-2 py-3 md:px-10 md:py-8 xl:px-16'} relative z-10`}>
                     {isLiveFeedbackWait && (
                       <div
                         className="asis-live-wait-banner"
@@ -9445,28 +9452,32 @@ const App: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Always-Pinned Timeline outside PlanDiffViewer / MarkdownEditor / Viewer */}
-                    <div className={showPlanTimeline ? 'asis-v2-doc-layout asis-plan-with-timeline' : 'w-full flex flex-col items-center flex-1'}>
-                      {showPlanTimeline && (
-                        <div className="asis-plan-left-stack" data-print-hide>
-                          <AsisPlanTimeline
-                            blocks={blocks}
-                            annotations={allAnnotations}
-                            activeSection={activeSection}
-                            onNavigate={handleTocNavigate}
-                            onOpenTree={() => setAsisView('tree')}
-                            modeLabel={
-                              isPlanDiffActive
-                                ? 'Cambios'
-                                : isEditingMarkdown
-                                  ? 'Edición'
-                                  : 'Lectura'
-                            }
+                    <div className={showPlanChapters ? 'asis-plan-chapter-layout' : 'w-full flex flex-col items-center flex-1'}>
+                      {showPlanChapters && (
+                        <aside className="asis-plan-chapter-rail" data-print-hide>
+                          <ChapterScrubber
+                            key={`${planner.selectedPlanId ?? ''}:${viewerContentKey}`}
+                            chapters={planChapters}
+                            currentIndex={currentChapterIndex}
+                            side="right"
+                            peakLength={44}
+                            label="Capítulos del plan"
+                            onSelect={chapter => handleTocNavigate(chapter.blockId, CONTENTS_ACTIVATION_OFFSET - CONTENTS_SNAP_TOLERANCE)}
                           />
-                        </div>
+                          <button
+                            type="button"
+                            className="asis-chapter-tree-link"
+                            id="back-to-tree"
+                            aria-label="Ver Árbol de Contexto"
+                            title="Ver Árbol de Contexto"
+                            onClick={() => setAsisView('tree')}
+                          >
+                            <AsisIcon id="iconoir-pine-tree" className="asis-v2-icon asis-v2-icon-12" />
+                          </button>
+                        </aside>
                       )}
 
-                      <div className={showPlanTimeline ? 'asis-v2-doc-body' : 'w-full flex-1 flex flex-col items-center'}>
+                      <div className={showPlanChapters ? 'asis-v2-doc-body' : 'w-full flex-1 flex flex-col items-center'}>
                         {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
                         {!planner.isUnifiedMode && planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
                           <div className={`w-full flex justify-center${gridDiffPaperFillsView ? ' flex-1 print:flex-none' : ''}`} data-grid-paper-column={gridDiffPaperFillsView ? '' : undefined} style={{ display: isPlanDiffActive ? undefined : 'none' }}>

@@ -29,10 +29,15 @@ describe.if(hasDom)('useActiveSection at fixed scroll positions (plan review)', 
     let active: string | null = 'unset';
     let viewportEl: HTMLDivElement | null = null;
 
-    function Plan({ documentKey = 'a', spacing = 1 }: { documentKey?: string; spacing?: number }) {
+    const chapterAnchors = new Set(['Inventory']);
+    function Plan({ documentKey = 'a', spacing = 1, includeChapter = false }: {
+      documentKey?: string;
+      spacing?: number;
+      includeChapter?: boolean;
+    }) {
       const planAreaRef = useRef<HTMLDivElement>(null);
       const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-      active = useActiveSection(planAreaRef, Object.keys(TOPS).length, viewport);
+      active = useActiveSection(planAreaRef, Object.keys(TOPS).length, viewport, includeChapter ? chapterAnchors : undefined);
       return (
         <div
           ref={(el) => {
@@ -43,21 +48,24 @@ describe.if(hasDom)('useActiveSection at fixed scroll positions (plan review)', 
         >
           <div ref={planAreaRef}>
             <article key={documentKey}>
-              {Object.entries(TOPS).map(([name, top]) => (
-                <h2
-                  key={name}
-                  data-block-id={name}
-                  data-block-type="heading"
-                  ref={(el) => {
-                    if (!el) return;
-                    const rect = () => new DOMRect(0, top * spacing - (viewportEl?.scrollTop ?? 0), 600, 30);
-                    el.getBoundingClientRect = rect;
-                    el.getClientRects = () => Object.assign([rect()], { item: (index: number) => index === 0 ? rect() : null });
-                  }}
-                >
-                  {documentKey}: {name}
-                </h2>
-              ))}
+              {Object.entries({ ...TOPS, Inventory: 1750, 'Other paragraph': 1850 }).map(([name, top]) => {
+                const Tag = name in TOPS ? 'h2' : 'p';
+                return (
+                  <Tag
+                    key={name}
+                    data-block-id={name}
+                    data-block-type={Tag === 'h2' ? 'heading' : 'paragraph'}
+                    ref={(el: HTMLElement | null) => {
+                      if (!el) return;
+                      const rect = () => new DOMRect(0, top * spacing - (viewportEl?.scrollTop ?? 0), 600, 30);
+                      el.getBoundingClientRect = rect;
+                      el.getClientRects = () => Object.assign([rect()], { item: (index: number) => index === 0 ? rect() : null });
+                    }}
+                  >
+                    {documentKey}: {name}
+                  </Tag>
+                );
+              })}
             </article>
           </div>
         </div>
@@ -96,6 +104,11 @@ describe.if(hasDom)('useActiveSection at fixed scroll positions (plan review)', 
     await act(async () => { await nextFrame(); });
     expect(active).toBe('Context');
     expect(await at(1010)).toBe('Design');
+
+    expect(await at(1810)).toBe('Risks');
+    await act(async () => root!.render(<Plan documentKey="c" includeChapter />));
+    expect(await at(1810)).toBe('Inventory'); // Only the selected paragraph is a reading anchor.
+    expect(await at(1550)).toBe('Risks');
 
     // Removing the document must not leave its last section highlighted.
     await act(async () => {

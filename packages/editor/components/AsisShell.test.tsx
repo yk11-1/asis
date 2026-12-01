@@ -428,7 +428,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     globalThis.EventSource = originalEventSource;
   });
 
-  test('R1 & R4: renders Bloque 2 floating sidebar + 3-zone header + capsule without old top header or right lane, starts in Plan with Timeline, and toggles light/dark via Settings modal', async () => {
+  test('R1 & R4: renders Bloque 2 floating sidebar + 3-zone header + capsule without old top header or right lane, starts in Plan with the chapter minimap, and toggles light/dark via Settings modal', async () => {
     await mountApp();
 
     // No legacy top <header> bar or old right lane
@@ -445,12 +445,12 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     );
     expect(viewLabels).toEqual(['Plan', 'Árbol de Contexto', 'Skills del Plan', 'Git · Push & Merge']);
 
-    // Starts in Plan view with real document + always-pinned vertical timeline
+    // Starts in Plan view with the document minimap.
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
-    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
-    expect(document.querySelectorAll('.asis-plan-timeline .vst').length).toBe(4);
-    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
+    expect(document.querySelector('.asis-plan-timeline')).toBeNull();
+    expect(document.querySelectorAll('.asis-plan-chapter-rail [role="option"]').length).toBe(4);
+    expect(document.querySelector('#back-to-tree svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
 
     // Zero spurious /api/planner/* calls in legacy mode
     expect(fetchCalls.some((c) => c.path.startsWith('/api/planner/'))).toBe(false);
@@ -533,7 +533,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       projectRoot: '/tmp/asis-repo',
     });
 
-    // Open Context Tree via Timeline button
+    // Open Context Tree via the minimap button
     await click(document.querySelector('#back-to-tree'));
     await waitFor(() => Boolean(document.querySelector('#graph-nodes [data-node="arbol-v2"]')));
     await settle();
@@ -663,32 +663,26 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     expect(JSON.stringify(feedbackCall?.body)).toContain('Ajustar margen del sidebar');
   });
 
-  test('Always-Pinned Timeline stays mounted during Cambios (Diff) and Editar (MarkdownEdit) without right-lane jump, and clicking a station exits Diff', async () => {
+  test('chapter minimap stays mounted during Diff and Edit, and selecting a chapter exits Diff', async () => {
     await mountApp({ mode: 'annotate', gate: true, sourceSave: true });
 
-    // 1. Lectura mode: timeline pinned with modeLabel="Lectura"
-    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
-    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
+    const rail = document.querySelector('.asis-plan-chapter-rail');
+    expect(rail).not.toBeNull();
     expect(document.querySelector('.asis-review-lane')).toBeNull();
 
-    // 2. Toggle Cambios (Diff): timeline STAYS mounted with modeLabel="Cambios", PlanDiffViewer visible
     await click(document.querySelector('[data-asis-capsule-diff="true"]'));
     await settle();
-    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
-    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    expect(document.querySelector('.asis-plan-chapter-rail')).toBe(rail);
     expect(document.querySelector('[data-diff-block-index]')).not.toBeNull();
     expect(document.querySelector('.asis-review-lane')).toBeNull();
 
-    // Clicking a Timeline station exits Diff cleanly back to Lectura
-    await click(document.querySelector('.asis-plan-timeline .vst'));
+    await click(rail!.querySelector('[role="option"]'));
     await settle();
-    expect(document.querySelector('[data-asis-timeline-mode="Lectura"]')).not.toBeNull();
+    expect(document.querySelector('[data-diff-block-index]')?.closest('[style*="display: none"]')).not.toBeNull();
 
-    // 3. Toggle Editar (MarkdownEditor): timeline STAYS mounted with modeLabel="Edición", CodeMirror visible
     await click(document.querySelector('[data-asis-capsule-edit="true"]'));
     await waitFor(() => Boolean(document.querySelector('.cm-editor .cm-content')));
-    expect(document.querySelector('.asis-plan-timeline')).not.toBeNull();
-    expect(document.querySelector('[data-asis-timeline-mode="Edición"]')).not.toBeNull();
+    expect(document.querySelector('.asis-plan-chapter-rail')).toBe(rail);
     expect(document.querySelector('.asis-review-lane')).toBeNull();
 
     // Mutate CodeMirror buffer and submit directly without confirm dialog
@@ -1232,11 +1226,11 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     await waitFor(() => (document.body.textContent ?? '').includes('Versión revisada de Auth con tokens.'));
     expect(document.querySelector<HTMLTextAreaElement>('.asis-v2-comment-ta')?.value).toBe('Revisar timeout en Plan A');
 
-    // 3. Toggle Cambios -> compares previousRound (v1) vs currentRound (v2) with Timeline pinned
+    // 3. Toggle Cambios -> compares previousRound (v1) vs currentRound (v2) with the minimap pinned
     await click(document.querySelector('[data-asis-capsule-diff="true"]'));
     await settle();
     expect(document.querySelector('[data-diff-block-index]')).not.toBeNull();
-    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-capsule-diff][aria-pressed="true"]')).not.toBeNull();
     await click(document.querySelector('[data-asis-capsule-diff="true"]'));
     await settle();
 
@@ -1263,7 +1257,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     await waitFor(() => (document.body.textContent ?? '').includes('Versión v3 blindada contra 409.'));
     expect(document.querySelector('[data-asis-conflict-adopt="true"]')?.textContent).toContain('Cargar v4');
     expect(document.querySelector('[data-asis-inline-toast="ok"]')).toBeNull();
-    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).toBeNull();
+    expect(document.querySelector('[data-asis-capsule-diff][aria-pressed="true"]')).toBeNull();
 
     planACurrentVersion = 4;
     await click(document.querySelector('[data-asis-conflict-adopt="true"]'));
@@ -1271,7 +1265,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       document.querySelector('[data-asis-conflict-banner="true"]') === null &&
       (document.body.textContent ?? '').includes('Versión v4 recibida por SSE.'),
     );
-    expect(document.querySelector('[data-asis-timeline-mode="Cambios"]')).not.toBeNull();
+    expect(document.querySelector('[data-asis-capsule-diff][aria-pressed="true"]')).not.toBeNull();
     expect(document.querySelector('[data-asis-inline-toast="ok"]')?.textContent).toContain('Versión v4 cargada');
 
     // Keep Plan A's retry in flight while the notification jumps to Plan B.
@@ -1317,7 +1311,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       '[data-asis-v2-sidebar="true"]',
       '[data-asis-v2-header="true"]',
       '[data-asis-capsule="true"]',
-      '.asis-plan-timeline',
+      '.asis-plan-chapter-rail',
     ]) {
       const el = document.querySelector(selector);
       if (!el) continue;

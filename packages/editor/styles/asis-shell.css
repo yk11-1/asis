@@ -1783,202 +1783,60 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   background: var(--asis-surface);
 }
 
-/* ==========================================================================
-   Vista 2: Columna sticky izquierda (Revisión + Timeline) junto al Viewer
-   ========================================================================== */
-.asis-plan-area-with-timeline {
-  padding: 14px 20px 32px 14px;
+.asis-plan-area-with-chapters {
+  padding: 14px 20px 32px 10px;
 }
 
-@media (min-width: 1280px) {
-  .asis-plan-area-with-timeline {
-    padding: 14px 28px 32px 14px;
-  }
-}
-
-.asis-plan-with-timeline {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 24px;
+.asis-plan-chapter-layout {
+  --chapter-gutter: clamp(248px, 22cqw, 326px);
   width: 100%;
+  display: grid;
+  grid-template-columns:
+    var(--chapter-gutter) minmax(0, 1fr)
+    clamp(0px, 100cqw - var(--chapter-gutter) - 870px, var(--chapter-gutter));
+  align-items: start;
+  gap: 10px;
 }
 
-.asis-plan-with-timeline > :not(.asis-plan-left-stack) {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin-inline: auto;
-}
-
-.asis-plan-left-stack {
+.asis-plan-chapter-rail {
+  --chapter-card-width: min(260px, var(--chapter-gutter) - 66px);
   position: sticky;
-  top: 14px;
-  width: 204px;
-  flex: 0 0 204px;
+  top: 0;
+  height: calc(100vh - 96px);
+  height: calc(100dvh - 96px);
+  justify-self: start;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
   gap: 12px;
-  max-height: calc(100vh - 28px);
-  max-height: calc(100dvh - 28px);
-  z-index: 55;
-  overflow: visible;
+  padding-left: 2px;
+  pointer-events: none;
+}
+
+.asis-plan-chapter-rail > * {
+  pointer-events: auto;
+}
+
+.asis-chapter-tree-link {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--asis-text-muted);
+  cursor: pointer;
+}
+
+.asis-chapter-tree-link:hover {
+  color: var(--asis-ink);
+  background: var(--asis-surface-hover);
 }
 
 .asis-review-docked {
   width: 100%;
   flex: 0 0 auto;
   min-width: 0;
-}
-
-.asis-plan-left-stack .review-bar.is-docked {
-  position: static;
-  top: auto;
-  margin: 0;
-  width: 100%;
-  max-height: calc(100vh - 120px);
-  max-height: calc(100dvh - 120px);
-}
-
-.asis-plan-timeline.v-metro {
-  position: sticky;
-  top: 18px;
-  width: 204px;
-  flex: 0 0 204px;
-  padding: 10px 6px;
-}
-
-.asis-plan-left-stack .asis-plan-timeline.v-metro {
-  position: static;
-  top: auto;
-  flex: 0 1 auto;
-  min-height: 0;
-  width: 204px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.asis-plan-timeline .vm-head {
-  font-size: 10px;
-  font-weight: 750;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--asis-text-dim);
-  margin-bottom: 8px;
-  padding-left: 4px;
-  display: flex;
-  justify-content: space-between;
-}
-
-.asis-plan-timeline svg.v-metro-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-  overflow: visible;
-}
-
-.asis-plan-timeline .vst {
-  cursor: pointer;
-  outline: none;
-}
-
-.asis-plan-timeline .vst .vst-bg {
-  fill: transparent;
-  transition: fill 0.16s ease, stroke 0.16s ease;
-}
-
-.asis-plan-timeline .vst:focus-visible .vst-bg {
-  stroke: var(--asis-ink);
-  stroke-width: 2;
-}
-
-.asis-plan-timeline .vst:hover .vst-bg {
-  fill: var(--asis-highlight-bg);
-}
-
-.asis-plan-timeline .vst.is-active .vst-bg {
-  fill: var(--asis-highlight-bg);
-  stroke: var(--asis-border-strong);
-  stroke-width: 1;
-}
-
-.asis-plan-timeline .vst .vst-dot {
-  fill: var(--asis-canvas);
-  stroke: var(--asis-text-dim);
-  stroke-width: 2;
-}
-
-.asis-plan-timeline .vst.is-done .vst-dot {
-  fill: var(--asis-text-muted);
-  stroke: var(--asis-text-muted);
-}
-
-.asis-plan-timeline .vst.is-branch .vst-dot {
-  stroke: var(--asis-rail-branch);
-}
-
-.asis-plan-timeline .vst.is-active .vst-dot {
-  fill: var(--asis-ink);
-  stroke: var(--asis-ink);
-  stroke-width: 2.4;
-}
-
-.asis-plan-timeline .vst .vst-halo {
-  fill: transparent;
-}
-
-.asis-plan-timeline .vst.is-active .vst-halo {
-  fill: var(--asis-highlight-pulse);
-}
-
-.asis-plan-timeline .vst .vst-lbl {
-  font-size: 11.5px;
-  font-weight: 550;
-  fill: var(--asis-text-muted);
-}
-
-.asis-plan-timeline .vst.is-active .vst-lbl {
-  fill: var(--asis-ink);
-  font-weight: 750;
-}
-
-.asis-plan-timeline .vst .vst-sub {
-  font-size: 9.5px;
-  fill: var(--asis-text-dim);
-}
-
-.asis-plan-timeline .vm-tree-link {
-  margin-top: 12px;
-  width: 100%;
-  appearance: none;
-  border: 1px solid var(--asis-border);
-  background: var(--asis-surface);
-  color: var(--asis-text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 6px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
-.asis-plan-timeline .vm-tree-link:hover {
-  color: var(--asis-ink);
-  border-color: var(--asis-border-strong);
-}
-
-.asis-plan-timeline .vm-mode-badge {
-  margin-top: 8px;
-  padding: 4px 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  color: var(--asis-text-muted);
 }
 
 /* ==========================================================================
@@ -2821,12 +2679,12 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   .asis-sidebar,
   .asis-review-lane,
   .asis-review-docked,
-  .asis-plan-left-stack,
-  .asis-plan-timeline,
+  .asis-plan-chapter-rail,
   .asis-live-wait-banner,
   .asis-round-filter-bar {
     display: none !important;
   }
+  .asis-plan-chapter-layout,
   .asis-shell {
     grid-template-columns: minmax(0, 1fr) !important;
   }
@@ -3063,15 +2921,6 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   overflow: hidden;
 }
 
-.asis-v2-doc-layout {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 204px minmax(0, 1fr);
-  gap: 28px;
-  align-items: start;
-  padding-top: 22px;
-}
-
 .asis-v2-doc-body {
   min-width: 0;
   width: 100%;
@@ -3119,13 +2968,12 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   color: var(--asis-v2-danger-ink);
 }
 
-@container (width <= 560px) {
-  .asis-plan-timeline.v-metro,
-  .asis-plan-left-stack:not(:has(.review-bar)),
-  .asis-v2-doc-layout > .asis-plan-left-stack {
+@container (width <= 760px) {
+  .asis-plan-chapter-rail {
     display: none;
   }
-  .asis-v2-doc-layout {
+
+  .asis-plan-chapter-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 }
