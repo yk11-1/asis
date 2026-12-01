@@ -463,3 +463,149 @@ test("the detached Inbox command does not pass compiled Bun's virtual entry as a
   expect(resolveDetachedSpawnArgs("C:\\~BUN\\root\\cli.ts", () => true)).toEqual([]);
   expect(resolveDetachedSpawnArgs("/project/cli.ts", () => true)).toEqual(["/project/cli.ts"]);
 });
+
+test("CLI plan publish posts a non-blocking feedback-linked revision to a real isolated server and emits SSE", async () => {
+  const dataDir = makeRoot();
+  const projectDir = makeRoot();
+  const stubs = stubHookDistHtml();
+  try {
+  const server = await start(dataDir);
+  const client = createPlannerClient({ dataDir });
+  const cliPath = new URL("../../../apps/hook/server/index.ts", import.meta.url).pathname;
+
+  mkdirSync(join(projectDir, ".harness"), { recursive: true });
+  const planFile = join(projectDir, ".harness", "plan.md");
+  const v1Markdown = "# Isolated Canary Plan\n\nOriginal section.\n";
+  writeFileSync(planFile, v1Markdown);
+
+  // 1. Open v1 on the real server, capture its SHA-256, then resolve v1 gate.
+  const v1Gate = await client.openGate({
+    cwd: projectDir,
+    filePath: planFile,
+    markdown: v1Markdown,
+    threadId: "t3-canary",
+    threadProvider: "t3",
+    provider: "antigravity",
+  });
+  const base = `http://127.0.0.1:${server.port}/api/planner`;
+  const v1FileOnDisk = join(dataDir, "planner", "plans", v1Gate.planId, "rounds", "v1.json");
+  const v1BytesBefore = readFileSync(v1FileOnDisk);
+  const v1ShaBefore = JSON.parse(v1BytesBefore.toString("utf8")).contentSha256;
+
+  expect((await fetch(`${base}/gates/${v1Gate.gateId}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ approved: false, expectedVersion: 1 }),
+  })).status).toBe(200);
+
+  // 2. Submit feedback and verify persistedFeedbackId.
+  const fbRes = await fetch(`${base}/plans/${v1Gate.planId}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      idempotencyKey: "canary-fb-1",
+      expectedVersion: 1,
+      feedback: "Refine section 1",
+      annotations: [{ id: "a1", type: "COMMENT", originalText: "Original section.", text: "Refine this" }],
+    }),
+  });
+  expect(fbRes.status).toBe(200);
+  const fbReceipt = await fbRes.json() as { persistedFeedbackId: string };
+
+  // 3. Connect a real SSE subscriber before invoking the CLI.
+  const sseRes = await fetch(`${base}/events`);
+  expect(sseRes.status).toBe(200);
+  const reader = sseRes.body!.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = "";
+  const nextEvent = async () => {
+    const deadline = performance.now() + 2000;
+    while (performance.now() < deadline) {
+      const idx = sseBuffer.indexOf("\n\n");
+      if (idx !== -1) {
+        const frame = sseBuffer.slice(0, idx);
+        sseBuffer = sseBuffer.slice(idx + 2);
+        const event = /^event: (.+)$/m.exec(frame)?.[1];
+        const data = /^data: (.+)$/m.exec(frame)?.[1];
+        if (event && data) return { event, data: JSON.parse(data) };
+      }
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      sseBuffer += decoder.decode(chunk.value, { stream: true });
+    }
+    throw new Error("Timed out waiting for SSE event");
+  };
+  expect((await nextEvent()).event).toBe("ready");
+
+  // 4. Update .harness/plan.md and run the real CLI `plan publish` non-blockingly.
+  const v2Markdown = "# Isolated Canary Plan\n\nRefined section 1.\n";
+  writeFileSync(planFile, v2Markdown);
+  const child = Bun.spawn([
+    process.execPath,
+    cliPath,
+    "plan",
+    "publish",
+    ".harness/plan.md",
+    "--plan",
+    v1Gate.planId,
+    "--applied-feedback",
+    fbReceipt.persistedFeedbackId,
+    "--json",
+  ], {
+    cwd: projectDir,
+    env: {
+      ...process.env,
+      ASIS_DATA_DIR: dataDir,
+      PLANNOTATOR_DATA_DIR: dataDir,
+      PLANNOTATOR_CWD: projectDir,
+      ASIS_BROWSER: NO_BROWSER,
+      PLANNOTATOR_BROWSER: NO_BROWSER,
+      T3CODE_THREAD_ID: "t3-canary",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const [stdoutText, stderrText, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect(stderrText).toBe("");
+  expect(exitCode).toBe(0);
+  const published = JSON.parse(stdoutText);
+  expect(published).toMatchObject({
+    ok: true,
+    planId: v1Gate.planId,
+    version: 2,
+    isNewVersion: true,
+    appliedFeedbackRef: fbReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+    plan: { id: v1Gate.planId, version: 2, status: "active", activeGateId: null },
+  });
+
+  // 5. Verify SSE, intact v1 bytes/SHA-256, zero open gates, and full detail exposure.
+  const upserted = await nextEvent();
+  expect(upserted.event).toBe("plan.upserted");
+  expect(upserted.data).toMatchObject({
+    isNewVersion: true,
+    plan: { id: v1Gate.planId, version: 2, status: "active", activeGateId: null },
+  });
+  await reader.cancel();
+
+  expect(readFileSync(v1FileOnDisk)).toEqual(v1BytesBefore);
+  expect(await client.health()).toMatchObject({ ok: true, openGates: 0 });
+  const detail = await (await fetch(`${base}/plans/${v1Gate.planId}`)).json();
+  expect(detail.currentRound).toMatchObject({
+    version: 2,
+    appliedFeedbackRef: fbReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+  });
+  expect(detail.roundSnapshots).toEqual([
+    { version: 1, plan: v1Markdown, round: null },
+    { version: 2, plan: v2Markdown, round: 1, appliedFeedbackRef: fbReceipt.persistedFeedbackId },
+  ]);
+  expect((await (await fetch(`${base}/plans/${v1Gate.planId}/rounds/1`)).json()).round.contentSha256).toBe(v1ShaBefore);
+  } finally {
+    removeStubbedHtml(stubs);
+  }
+});

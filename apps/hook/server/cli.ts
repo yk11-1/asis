@@ -576,6 +576,8 @@ export const PLANS_COMMAND_USAGE = ["Usage:", "  plannotator plans [off | list]"
 export const PLAN_COMMAND_USAGE = [
   "Usage:",
   "  plannotator plan bind <planId> [--thread <id>] [--provider <name>] [--json]",
+  "  plannotator plan snapshot <planId> [--version <n>] [--json]",
+  "  plannotator plan publish <file.md | -> [--plan <planId>] [--base-version <n>] [--applied-feedback <ref>] [--title <text>] [--thread <id>] [--provider <name>] [--json]",
 ].join("\n");
 
 /**
