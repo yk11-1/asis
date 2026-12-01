@@ -1818,21 +1818,6 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   pointer-events: auto;
 }
 
-.asis-chapter-tree-link {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  color: var(--asis-text-muted);
-  cursor: pointer;
-}
-
-.asis-chapter-tree-link:hover {
-  color: var(--asis-ink);
-  background: var(--asis-surface-hover);
-}
-
 .asis-review-docked {
   width: 100%;
   flex: 0 0 auto;

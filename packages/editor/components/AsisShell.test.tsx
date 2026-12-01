@@ -445,12 +445,14 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     );
     expect(viewLabels).toEqual(['Plan', 'Árbol de Contexto', 'Skills del Plan', 'Git · Push & Merge']);
 
-    // Starts in Plan view with the document minimap.
+    // Starts in Plan view with the document minimap (tree link lives only in the navbar).
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
     expect(document.querySelector('.asis-plan-timeline')).toBeNull();
     expect(document.querySelectorAll('.asis-plan-chapter-rail [role="option"]').length).toBe(4);
-    expect(document.querySelector('#back-to-tree svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
+    expect(document.querySelector('#back-to-tree')).toBeNull();
+    expect(document.querySelector('.asis-chapter-tree-link')).toBeNull();
+    expect(document.querySelector('[data-asis-view="tree"] svg use')?.getAttribute('href')).toBe('#iconoir-pine-tree');
 
     // Zero spurious /api/planner/* calls in legacy mode
     expect(fetchCalls.some((c) => c.path.startsWith('/api/planner/'))).toBe(false);
@@ -533,8 +535,8 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       projectRoot: '/tmp/asis-repo',
     });
 
-    // Open Context Tree via the minimap button
-    await click(document.querySelector('#back-to-tree'));
+    // Open Context Tree via the navbar sidebar
+    await click(document.querySelector('[data-asis-view="tree"]'));
     await waitFor(() => Boolean(document.querySelector('#graph-nodes [data-node="arbol-v2"]')));
     await settle();
 
@@ -620,8 +622,8 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     expect(document.querySelector('#view-tree')).toBeNull();
     expect(document.querySelectorAll('[data-block-id]').length).toBeGreaterThan(0);
 
-    // Switch back to Tree and trigger real Approve from capsule
-    await click(document.querySelector('#back-to-tree'));
+    // Switch back to Tree via navbar and trigger real Approve from capsule
+    await click(document.querySelector('[data-asis-view="tree"]'));
     await settle();
     await click(document.querySelector('[data-asis-capsule-approve="true"]'));
     await waitFor(() => fetchCalls.some((c) => c.method === 'POST' && c.path === '/api/approve'));

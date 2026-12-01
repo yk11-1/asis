@@ -286,7 +286,7 @@ import {
   usePlanDiffNavigationAutoExit,
   usePlanDiffViewAutoExit,
 } from './hooks/usePlanDiffViewAutoExit';
-import { AsisIcon, AsisIconSprite } from './components/AsisIconSprite';
+import { AsisIconSprite } from './components/AsisIconSprite';
 import { detectReferencedSkills, type AsisWorkspaceCardId } from './components/AsisWorkspaceSidebar';
 import {
   computeBottomUpTreeLayout,
@@ -9464,16 +9464,6 @@ const App: React.FC = () => {
                             label="Capítulos del plan"
                             onSelect={chapter => handleTocNavigate(chapter.blockId, CONTENTS_ACTIVATION_OFFSET - CONTENTS_SNAP_TOLERANCE)}
                           />
-                          <button
-                            type="button"
-                            className="asis-chapter-tree-link"
-                            id="back-to-tree"
-                            aria-label="Ver Árbol de Contexto"
-                            title="Ver Árbol de Contexto"
-                            onClick={() => setAsisView('tree')}
-                          >
-                            <AsisIcon id="iconoir-pine-tree" className="asis-v2-icon asis-v2-icon-12" />
-                          </button>
                         </aside>
                       )}
 

@@ -78,7 +78,9 @@ test('chapter minimap navigates the plan without obstructing document comments',
     expect(await continuationOption.getAttribute('aria-label')).toContain('1 anotación');
     expect(await continuationOption.getAttribute('aria-label')).not.toContain('Línea');
 
-    await page.locator('#back-to-tree').click();
+    await expect(page.locator('#back-to-tree')).toHaveCount(0);
+    await expect(page.locator('.asis-chapter-tree-link')).toHaveCount(0);
+    await page.locator('[data-asis-view="tree"]').click();
     await expect(page.locator('#view-tree')).toBeVisible();
     await expect(rail).toHaveCount(0);
     expect(errors).toEqual([]);
