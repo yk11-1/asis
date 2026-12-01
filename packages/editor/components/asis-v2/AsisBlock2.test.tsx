@@ -3943,6 +3943,8 @@ describe('Unified planner App regressions', () => {
   let root: Root | null = null;
   let host: HTMLElement;
   let previousUrl: string;
+  let savedSendBeaconDesc: PropertyDescriptor | undefined;
+  let hasSavedSendBeacon = false;
 
   function setTestUrl(url: string) {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
@@ -3978,9 +3980,27 @@ describe('Unified planner App regressions', () => {
     });
     resetSkillCatalogCache();
     definePlannerGlobal('EventSource', MockEventSource);
+    if (typeof navigator !== 'undefined') {
+      if (!hasSavedSendBeacon) {
+        savedSendBeaconDesc = Object.getOwnPropertyDescriptor(navigator, 'sendBeacon');
+        hasSavedSendBeacon = true;
+      }
+      Object.defineProperty(navigator, 'sendBeacon', {
+        value: (targetUrl: string | URL) => {
+          const parsed = new URL(String(targetUrl), window.location.href);
+          requests.push(parsed.pathname);
+          return true;
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
     definePlannerGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), window.location.href);
       requests.push(url.pathname);
+      if (url.pathname === '/api/planner/presence') {
+        return Response.json({ ok: true });
+      }
       if (url.pathname === '/api/inbox/skills') {
         return Response.json({ skills: [{ name: 'audit-fixture', root: 'universal' }] });
       }
@@ -4107,6 +4127,15 @@ describe('Unified planner App regressions', () => {
     resetStorageBackend();
     resetSkillCatalogCache();
     MockEventSource.reset();
+    if (hasSavedSendBeacon && typeof navigator !== 'undefined') {
+      if (savedSendBeaconDesc) {
+        Object.defineProperty(navigator, 'sendBeacon', savedSendBeaconDesc);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).sendBeacon;
+      }
+      hasSavedSendBeacon = false;
+      savedSendBeaconDesc = undefined;
+    }
     restorePlannerGlobals();
   });
 
