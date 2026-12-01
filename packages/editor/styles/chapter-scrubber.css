@@ -39,7 +39,7 @@
 
 .asis-chapter-preview {
   position: absolute;
-  z-index: 1;
+  z-index: 60;
   pointer-events: none;
   box-sizing: border-box;
   width: var(--chapter-card-width, 260px);

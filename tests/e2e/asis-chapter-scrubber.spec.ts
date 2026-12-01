@@ -25,6 +25,8 @@ test('chapter minimap navigates the plan without obstructing document comments',
     const gate = await world.pushPlan({ cwd, filePath, markdown });
     await page.goto(gate.url);
     const article = page.locator('[data-asis-unified-mode="true"] article[data-doc-text-root]');
+    const stage = page.locator('.asis-plan-area-with-chapters');
+    const railAside = page.locator('.asis-plan-chapter-rail');
     const rail = page.getByRole('listbox', { name: 'Capítulos del plan' });
     const options = rail.getByRole('option');
     const preview = page.locator('.asis-chapter-preview');
@@ -38,6 +40,17 @@ test('chapter minimap navigates the plan without obstructing document comments',
     await expect(options).toHaveCount(13);
     await expect(options.first()).toHaveAttribute('aria-current', 'location');
     await expect(preview).toHaveCount(0);
+
+    const restStageBox = (await stage.boundingBox())!;
+    const restRailBox = (await rail.boundingBox())!;
+    const restArticleBox = (await article.boundingBox())!;
+    const leftMargin = restArticleBox.x - restStageBox.x;
+    const rightMargin = (restStageBox.x + restStageBox.width) - (restArticleBox.x + restArticleBox.width);
+    expect(restRailBox.width).toBeLessThanOrEqual(48);
+    expect(restRailBox.x + restRailBox.width).toBeLessThan(restArticleBox.x);
+    expect(leftMargin).toBeGreaterThan(0);
+    expect(rightMargin).toBeGreaterThan(0);
+    expect(Math.abs(leftMargin - rightMargin)).toBeLessThanOrEqual(4);
     await capture('rest.png');
 
     await matrix.hover();
@@ -48,7 +61,14 @@ test('chapter minimap navigates the plan without obstructing document comments',
     expect(await matrix.getAttribute('aria-label')).not.toContain('Línea');
     await expect(preview).toHaveCSS('pointer-events', 'none');
     await expect.poll(async () => Number(await preview.evaluate(el => getComputedStyle(el).opacity))).toBeGreaterThan(0.99);
-    expect((await preview.boundingBox())!.x + (await preview.boundingBox())!.width).toBeLessThan((await article.boundingBox())!.x);
+    const railZ = await railAside.evaluate(el => Number(getComputedStyle(el).zIndex));
+    const previewZ = await preview.evaluate(el => Number(getComputedStyle(el).zIndex));
+    const viewerZ = await article.evaluate(el => Number(getComputedStyle(el.parentElement!).zIndex));
+    expect(railZ).toBeGreaterThan(viewerZ);
+    expect(previewZ).toBeGreaterThan(viewerZ);
+    const hoverArticleBox = (await article.boundingBox())!;
+    expect(hoverArticleBox.x).toBeCloseTo(restArticleBox.x, 1);
+    expect(hoverArticleBox.width).toBeCloseTo(restArticleBox.width, 1);
     await capture('hover.png');
 
     await matrix.click();
