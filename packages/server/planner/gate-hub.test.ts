@@ -202,3 +202,42 @@ test("an already-aborted waiter is orphaned and expired by the retention timer",
   await Bun.sleep(30);
   expect(await hub.waitForGate(gateId, AbortSignal.abort(), () => {})).toMatchObject({ error: "gate_not_found" });
 });
+
+test("supersedeGatesForPlan closes waiting gates for that plan without affecting others", async () => {
+  const { hub, open } = await setup();
+  const a = await open("plan-a");
+  const b = await open("plan-b");
+  const waitA = hub.waitForGate(a.gateId, new AbortController().signal, () => {});
+  const superseded = hub.supersedeGatesForPlan(a.planId);
+  expect(superseded).toHaveLength(1);
+  expect(superseded[0]).toMatchObject({ gateId: a.gateId, status: "superseded" });
+  expect(await waitA).toEqual({ ok: false, status: 409, error: "gate_superseded", gateStatus: "superseded" });
+  expect(hub.isOpen(b.gateId)).toBe(true);
+  expect(hub.openCount()).toBe(1);
+});
+
+test("resolveGate preserves optional feedbackRef and formattedFeedback for gate CLI delivery", async () => {
+  const { hub, store, open } = await setup();
+  const opened = await open("gate-contract");
+  const waiting = hub.waitForGate(opened.gateId, new AbortController().signal, () => {});
+  const resolved = await hub.resolveGate(opened.gateId, {
+    approved: false,
+    expectedVersion: 1,
+    feedback: "Raw comment",
+    feedbackRef: "pfb_abc123",
+    formattedFeedback: "[Asis Feedback ...] (pfb_abc123)\n\nRaw comment",
+  }, store);
+  expect(resolved).toMatchObject({ ok: true, result: { feedback: "Raw comment", feedbackRef: "pfb_abc123" } });
+  expect(await waiting).toEqual({
+    ok: true,
+    result: {
+      gateId: opened.gateId,
+      planId: opened.planId,
+      version: 1,
+      approved: false,
+      feedback: "Raw comment",
+      feedbackRef: "pfb_abc123",
+      formattedFeedback: "[Asis Feedback ...] (pfb_abc123)\n\nRaw comment",
+    },
+  });
+});

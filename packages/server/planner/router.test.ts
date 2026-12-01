@@ -390,7 +390,7 @@ test("malformed proxied requests fail closed at the Inbox boundary", async () =>
 test("known planner routes advertise their allowed methods", async () => {
   const { request } = await fixture();
   for (const [path, allow] of [
-    ["/health", "GET"], ["/projects", "GET"], ["/plans", "GET"], ["/plans/id", "GET, PATCH, DELETE"],
+    ["/health", "GET"], ["/projects", "GET"], ["/plans", "GET, POST"], ["/plans/id", "GET, PATCH, DELETE"],
     ["/plans/id/rounds/1", "GET"], ["/plans/id/doc", "GET"], ["/gates", "POST"],
     ["/gates/id/wait", "GET"], ["/gates/id/decision", "POST"], ["/events", "GET"],
   ]) {
@@ -1106,4 +1106,218 @@ test("router presence persists across restart without intermediate check and blo
   } finally {
     r3.stop();
   }
+});
+
+test("POST /plans publishes non-blocking feedback-linked revisions, emits plan.upserted without gate.opened, and preserves v1", async () => {
+  const { root, request, post, token, open, wait } = await fixture();
+  expect((await request("/plans", { method: "POST", body: JSON.stringify({ cwd: root, markdown: "# Nope" }) })).status).toBe(401);
+  expect((await request("/plans", {
+    method: "POST",
+    headers: { ...token, Origin: "http://evil.example", "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd: root, markdown: "# Nope" }),
+  })).status).toBe(403);
+  expect((await post("/plans", { cwd: root, markdown: "# Bad ref", appliedFeedbackRef: "   " }, token)).status).toBe(400);
+
+  const gate = await open("nonblocking-rev");
+  const v1Wait = wait(gate.gateId);
+  const v1Detail = await (await request(`/plans/${gate.planId}`)).json();
+  const v1Sha = v1Detail.currentRound.contentSha256;
+
+  const feedbackResponse = await post(`/plans/${gate.planId}/feedback`, {
+    idempotencyKey: "fb-1",
+    expectedVersion: 1,
+    feedback: "Clarify step 2",
+  });
+  expect(feedbackResponse.status).toBe(200);
+  const feedbackReceipt = await feedbackResponse.json() as { persistedFeedbackId: string };
+  expect((await v1Wait).status).toBe(200);
+
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
+  const publishResponse = await post("/plans", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan\n\nClarified step 2\n",
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+  }, token);
+  expect(publishResponse.status).toBe(201);
+  const published = await publishResponse.json();
+  expect(published).toMatchObject({
+    ok: true,
+    planId: gate.planId,
+    version: 2,
+    isNewVersion: true,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+    plan: { id: gate.planId, version: 2, status: "active", activeGateId: null },
+    round: { version: 2, appliedFeedbackRef: feedbackReceipt.persistedFeedbackId, feedbackRound: 1 },
+  });
+
+  const upsertedEvent = await sse.next("plan.upserted");
+  expect(upsertedEvent).toMatchObject({
+    isNewVersion: true,
+    plan: { id: gate.planId, version: 2, status: "active", activeGateId: null },
+  });
+  // No gate.opened should be emitted for non-blocking publication.
+  expect((await (await request("/health")).json()).openGates).toBe(0);
+
+  // Idempotent re-publish with identical content preserves v2 without creating v3, even with an open v2 gate.
+  const v2Gate = await (await post("/gates", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan\n\nClarified step 2\n",
+  }, token)).json() as OpenedPlannerGate;
+  const v2Wait = wait(v2Gate.gateId);
+
+  const replayPublish = await post("/plans", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan\n\nClarified step 2\n",
+    baseVersion: 1,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+  }, token);
+  expect(replayPublish.status).toBe(200);
+  expect(await replayPublish.json()).toMatchObject({
+    version: 2,
+    isNewVersion: false,
+    replayed: true,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+  });
+
+  // Publishing a new revision while v2Gate is waiting is rejected with 409 active_gate_open without cancelling v2Gate.
+  const blockedByGate = await post("/plans", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan v3\n",
+    baseVersion: 2,
+  }, token);
+  expect(blockedByGate.status).toBe(409);
+  expect(await blockedByGate.json()).toMatchObject({ error: "active_gate_open", gateId: v2Gate.gateId, currentVersion: 2 });
+  expect((await (await request("/health")).json()).openGates).toBe(1);
+
+  const approveV2 = await post(`/gates/${v2Gate.gateId}/decision`, { approved: true, expectedVersion: 2 });
+  expect(approveV2.status).toBe(200);
+  expect(await (await v2Wait).json()).toMatchObject({ approved: true, version: 2 });
+
+  // Once the gate resolves, publishing v3 succeeds cleanly with null appliedFeedbackRef.
+  const v3Response = await post("/plans", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan v3\n",
+    baseVersion: 2,
+    appliedFeedbackRef: null,
+  }, token);
+  expect(v3Response.status).toBe(201);
+  expect(await v3Response.json()).toMatchObject({ version: 3, isNewVersion: true, plan: { status: "active", activeGateId: null } });
+
+  // Exact replay of v2 still returns v2's original receipt even after v3 exists.
+  const replayV2AfterV3 = await post("/plans", {
+    cwd: root,
+    explicitPlanId: gate.planId,
+    markdown: "# Revised Plan\n\nClarified step 2\n",
+    baseVersion: 1,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+  }, token);
+  expect(replayV2AfterV3.status).toBe(200);
+  expect(await replayV2AfterV3.json()).toMatchObject({
+    version: 2,
+    isNewVersion: false,
+    replayed: true,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+  });
+
+  const detail = await (await request(`/plans/${gate.planId}`)).json();
+  expect(detail.roundSnapshots[0]).toEqual({ version: 1, plan: "# Original", round: null });
+  expect((await (await request(`/plans/${gate.planId}/rounds/1`)).json()).round.contentSha256).toBe(v1Sha);
+  expect(detail.roundSnapshots[1]).toMatchObject({ version: 2, round: 1, appliedFeedbackRef: feedbackReceipt.persistedFeedbackId });
+  expect(detail.roundSnapshots[2]).toMatchObject({ version: 3, round: null, appliedFeedbackRef: null });
+  expect(detail.rounds[1]).toMatchObject({
+    version: 2,
+    appliedFeedbackRef: feedbackReceipt.persistedFeedbackId,
+    feedbackRound: 1,
+  });
+  await sse.reader.cancel();
+});
+
+test("POST /plans rejects nonsense/foreign/stale markers, concurrent double-apply, same-bytes marker mismatch, and protects open gates", async () => {
+  const { root, request, post, token, wait } = await fixture();
+  const planA = await (await post("/plans", {
+    cwd: root,
+    filePath: ".harness/plan-a.md",
+    markdown: "# Plan A\n\nV1.\n",
+    threadId: "owner-thread",
+    threadProvider: "t3",
+    provider: "codex",
+  }, token)).json() as { planId: string; plan: { identitySource: string; relativePath: string | null } };
+  const planB = await (await post("/plans", {
+    cwd: root,
+    filePath: ".harness/plan-b.md",
+    markdown: "# Plan B\n\nV1.\n",
+  }, token)).json() as { planId: string };
+
+  const fbA1 = await (await post(`/plans/${planA.planId}/feedback`, {
+    idempotencyKey: "a1", expectedVersion: 1, feedback: "First feedback on A",
+  })).json() as { persistedFeedbackId: string };
+  const fbA2 = await (await post(`/plans/${planA.planId}/feedback`, {
+    idempotencyKey: "a2", expectedVersion: 1, feedback: "Second feedback on A",
+  })).json() as { persistedFeedbackId: string };
+  const fbB1 = await (await post(`/plans/${planB.planId}/feedback`, {
+    idempotencyKey: "b1", expectedVersion: 1, feedback: "Feedback on B",
+  })).json() as { persistedFeedbackId: string };
+
+  // Nonsense & cross-plan markers return 404.
+  expect((await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV2.\n", baseVersion: 1, appliedFeedbackRef: "nonsense" }, token)).status).toBe(404);
+  expect((await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV2.\n", baseVersion: 1, appliedFeedbackRef: fbB1.persistedFeedbackId }, token)).status).toBe(404);
+  expect((await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV2.\n", baseVersion: 0, appliedFeedbackRef: fbA1.persistedFeedbackId }, token)).status).toBe(400);
+  // Mismatched baseVersion vs feedback.version returns 409.
+  expect((await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV2.\n", baseVersion: 2, appliedFeedbackRef: fbA1.persistedFeedbackId }, token)).status).toBe(409);
+
+  // Concurrent double application with fbA1: one succeeds 201, one gets 409 feedback_already_applied.
+  const v2Markdown = "# Plan A\n\nV2 from A1.\n";
+  const [res1, res2] = await Promise.all([
+    post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: v2Markdown, baseVersion: 1, appliedFeedbackRef: fbA1.persistedFeedbackId }, token),
+    post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV2 competing.\n", baseVersion: 1, appliedFeedbackRef: fbA1.persistedFeedbackId }, token),
+  ]);
+  const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+  expect(statuses).toEqual([201, 409]);
+
+  // Same v2 bytes declared with fbA2 (different marker on v1) -> 409 conflict, preserving v2's original marker.
+  const mismatch = await post("/plans", {
+    cwd: root, explicitPlanId: planA.planId, markdown: v2Markdown, baseVersion: 1, appliedFeedbackRef: fbA2.persistedFeedbackId,
+  }, token);
+  expect(mismatch.status).toBe(409);
+  const detailAfterV2 = await (await request(`/plans/${planA.planId}`)).json();
+  expect(detailAfterV2.plan.version).toBe(2);
+  expect(detailAfterV2.currentRound.appliedFeedbackRef).toBe(fbA1.persistedFeedbackId);
+
+  // Stale baseVersion 1 when current version is 2 -> 409 version_conflict.
+  const stale = await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nStale from v1.\n", baseVersion: 1 }, token);
+  expect(stale.status).toBe(409);
+
+  // Publishing from disposable path/different thread preserves original plan path, identitySource, agentMeta, and ownership.
+  const v3Clean = await post("/plans", {
+    cwd: root, filePath: "tmp/disposable.md", explicitPlanId: planA.planId, markdown: "# Plan A\n\nV3 clean.\n",
+    baseVersion: 2, appliedFeedbackRef: null, threadId: "hijack-thread", threadProvider: "t3", provider: "antigravity",
+  }, token);
+  expect(v3Clean.status).toBe(201);
+  const detailV3 = await (await request(`/plans/${planA.planId}`)).json();
+  expect(detailV3.plan).toMatchObject({
+    version: 3,
+    identitySource: planA.plan.identitySource,
+    relativePath: ".harness/plan-a.md",
+    latestThreadBinding: "t3:owner-thread",
+    threadBindings: ["t3:owner-thread"],
+    agentMeta: { provider: "codex", threadId: "owner-thread" },
+  });
+
+  // Open an active gate on v3 and prove rejected bad markers leave the gate open and alive.
+  const gateV3 = await (await post("/gates", { cwd: root, explicitPlanId: planA.planId, markdown: "# Plan A\n\nV3 clean.\n" }, token)).json() as OpenedPlannerGate;
+  const gateV3Wait = wait(gateV3.gateId);
+  expect((await post("/plans", { cwd: root, explicitPlanId: planA.planId, markdown: "# Nope", baseVersion: 3, appliedFeedbackRef: "nonsense" }, token)).status).toBe(404);
+  expect((await (await request("/health")).json()).openGates).toBe(1);
+  expect((await post(`/gates/${gateV3.gateId}/decision`, { approved: true, expectedVersion: 3 })).status).toBe(200);
+  expect(await (await gateV3Wait).json()).toMatchObject({ approved: true, version: 3 });
 });

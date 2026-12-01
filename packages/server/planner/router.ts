@@ -31,6 +31,25 @@ const REMOTE_HEADERS = [
 const PLAN_STATUSES = new Set<unknown>(["waiting", "active", "approved", "settled"]);
 const UPSERT_STRING_KEYS = ["filePath", "explicitPlanId", "title", "threadId", "threadProvider", "provider", "branch"] as const;
 
+function parseUpsertPlanBody(body: Record<string, unknown>): UpsertPlanRoundInput | Response {
+  const { markdown, cwd, appliedFeedbackRef, baseVersion } = body;
+  if (typeof markdown !== "string" || typeof cwd !== "string" || !cwd.trim() ||
+      (appliedFeedbackRef !== undefined && appliedFeedbackRef !== null &&
+        (typeof appliedFeedbackRef !== "string" || !appliedFeedbackRef.trim())) ||
+      (baseVersion !== undefined && (typeof baseVersion !== "number" || !Number.isSafeInteger(baseVersion) || baseVersion < 1))) {
+    return fail("invalid_plan", 400);
+  }
+  // HTTP callers do not inherit the server starter's thread identity.
+  const input: UpsertPlanRoundInput = { markdown, cwd, appliedFeedbackRef, baseVersion, threadId: "" };
+  for (const key of UPSERT_STRING_KEYS) {
+    const value = body[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || (key === "explicitPlanId" && !value.trim())) return fail("invalid_plan", 400);
+    input[key] = value;
+  }
+  return input;
+}
+
 export const isPlannerPath = (path: string) => path === PREFIX || path.startsWith(`${PREFIX}/`);
 const isPlanStatus = (status: unknown): status is PlanStatus => PLAN_STATUSES.has(status);
 const timestamp = () => new Date().toISOString();
@@ -200,19 +219,21 @@ export function createPlannerRouter({
       const opening = single && resource === "gates";
       const presenceRoute = single && resource === "presence";
       const releaseLaunchRoute = item && resource === "browser-launch" && id === "release";
+      const publishing = single && resource === "plans";
       const waiting = subroute && resource === "gates" && action === "wait";
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
       let allowed: string[];
       if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
+      else if (publishing) allowed = ["GET", "POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
-      else if (waiting || (single && ["health", "projects", "plans", "events"].includes(resource)) ||
+      else if (waiting || (single && ["health", "projects", "events"].includes(resource)) ||
           (subroute && resource === "plans" && action === "doc") ||
           (segments.length === 4 && resource === "plans" && id && action === "rounds")) allowed = ["GET"];
       else return fail("not_found", 404);
       if (!allowed.includes(method)) {
         return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { Allow: allowed.join(", ") } });
       }
-      if (opening || waiting || releaseLaunchRoute) {
+      if (opening || waiting || releaseLaunchRoute || (publishing && method === "POST")) {
         if (origin !== null || req.headers.has("sec-fetch-site")) return fail("origin_not_allowed", 403);
         if (!hasToken(req, getToken())) return fail("unauthorized", 401);
       }
@@ -393,10 +414,15 @@ export function createPlannerRouter({
             if (reserved.replayed) {
               return Response.json(buildFeedbackResponsePayload(reserved.record, plan, await authoritativeTarget(plan), true));
             }
+            const formattedBody = formatPlanFeedbackMessage({
+              plan, version: expectedVersion, feedback: feedbackText, annotations, marker: base.id,
+            });
             if (plan.activeGateId !== null && gateHub.isOpen(plan.activeGateId)) {
               const gateId = plan.activeGateId;
               const answer = await gateHub.resolveGate(
-                gateId, { approved: false, expectedVersion, feedback, annotations }, store,
+                gateId,
+                { approved: false, expectedVersion, feedback, annotations, feedbackRef: base.id, formattedFeedback: formattedBody },
+                store,
                 (action) => action(),
                 (gate, updatedPlan) => {
                   sse.publish({ type: "gate.resolved", gate, plan: updatedPlan, timestamp: timestamp() });
@@ -410,9 +436,6 @@ export function createPlannerRouter({
 
             const binding = effectiveLatestThreadBinding(plan);
             const t3ThreadId = extractT3ThreadId(binding);
-            const formattedBody = formatPlanFeedbackMessage({
-              plan, version: expectedVersion, feedback: feedbackText, annotations, marker: base.id,
-            });
             if (t3ThreadId) {
               const outcome = await deliverFeedbackViaT3({
                 t3Local, claims: t3Claims, planId: plan.id, idempotencyKey,
@@ -453,20 +476,47 @@ export function createPlannerRouter({
         }
       }
 
+      if (method === "POST" && publishing) {
+        const body = await readBody(req);
+        if (body instanceof Response) return body;
+        const input = parseUpsertPlanBody(body);
+        if (input instanceof Response) return input;
+        return write(async () => {
+          const result = await store.publishPlanRound(input, { isGateOpen: (gateId) => gateHub.isOpen(gateId) })
+            .catch((error: unknown) => storeWriteError(error, input.cwd));
+          if (result instanceof Response) return result;
+          if (!result.ok) {
+            const { ok: _ok, status, ...failureBody } = result;
+            return Response.json(failureBody, { status });
+          }
+          const { plan, round, isNewVersion, replayed } = result;
+          const localHost = getLocalName?.() || "asis.localhost";
+          const activeClients = sse.clientCount();
+          if (isNewVersion) sse.publish({ type: "plan.upserted", plan, isNewVersion, timestamp: timestamp() });
+          const { content: _content, ...roundMeta } = round;
+          return Response.json({
+            ok: true,
+            planId: plan.id,
+            projectId: plan.projectId,
+            projectName: plan.projectName,
+            version: round.version,
+            isNewVersion,
+            ...(replayed ? { replayed: true } : {}),
+            appliedFeedbackRef: round.appliedFeedbackRef ?? null,
+            feedbackRound: round.feedbackRound ?? null,
+            activeClients,
+            plan,
+            round: roundMeta,
+            url: `http://${localHost}:${port}/?plan=${encodeURIComponent(plan.id)}`,
+          }, { status: isNewVersion ? 201 : 200 });
+        });
+      }
+
       if (opening) {
         const body = await readBody(req);
         if (body instanceof Response) return body;
-        const { markdown, cwd, appliedFeedbackRef } = body;
-        if (typeof markdown !== "string" || typeof cwd !== "string" || !cwd.trim() ||
-            (appliedFeedbackRef !== undefined && appliedFeedbackRef !== null && typeof appliedFeedbackRef !== "string")) return fail("invalid_plan", 400);
-        // HTTP callers do not inherit the server starter's thread identity.
-        const input: UpsertPlanRoundInput = { markdown, cwd, appliedFeedbackRef, threadId: "" };
-        for (const key of UPSERT_STRING_KEYS) {
-          const value = body[key];
-          if (value === undefined) continue;
-          if (typeof value !== "string" || (key === "explicitPlanId" && !value.trim())) return fail("invalid_plan", 400);
-          input[key] = value;
-        }
+        const input = parseUpsertPlanBody(body);
+        if (input instanceof Response) return input;
         return write(async () => {
           const result = await store.upsertPlanRound(input)
             .catch((error: unknown) => storeWriteError(error, input.cwd));

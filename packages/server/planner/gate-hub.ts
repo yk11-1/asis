@@ -6,6 +6,8 @@ export interface GateDecisionPayload {
   feedback?: string;
   annotations?: unknown[];
   expectedVersion: number;
+  feedbackRef?: string;
+  formattedFeedback?: string;
 }
 
 export interface GateDecisionResult {
@@ -15,6 +17,8 @@ export interface GateDecisionResult {
   approved: boolean;
   feedback?: string;
   annotations?: unknown[];
+  feedbackRef?: string;
+  formattedFeedback?: string;
 }
 
 type GateNotFound = { ok: false; status: 404; error: "gate_not_found" };
@@ -87,18 +91,27 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
     entry.timer.unref?.();
   }
 
+  function supersedeGatesForPlan(planId: string): GateRecord[] {
+    const supersededList: GateRecord[] = [];
+    for (const entry of gates.values()) {
+      if (entry.record.planId !== planId || entry.record.status !== "waiting") continue;
+      close(entry, "superseded");
+      entry.waiter?.(superseded());
+      supersededList.push(snapshot(entry.record));
+    }
+    return supersededList;
+  }
+
   return {
+    supersedeGatesForPlan,
+
     openGate(
       input: Pick<GateRecord, "planId" | "version" | "agentMeta">,
       onOrphaned?: OrphanHandler,
       gateId = randomBytes(16).toString("hex"),
     ): GateRecord {
       if (stopped) throw new Error("Planner gate hub is stopped");
-      for (const entry of gates.values()) {
-        if (entry.record.planId !== input.planId || entry.record.status !== "waiting") continue;
-        close(entry, "superseded");
-        entry.waiter?.(superseded());
-      }
+      supersedeGatesForPlan(input.planId);
       const record: GateRecord = {
         ...input,
         ...(input.agentMeta ? { agentMeta: { ...input.agentMeta } } : {}),
@@ -168,7 +181,7 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
 
       entry.resolving = true;
       const { planId } = entry.record;
-      const { expectedVersion, approved, feedback, annotations } = payload;
+      const { expectedVersion, approved, feedback, annotations, feedbackRef, formattedFeedback } = payload;
       try {
         return await write(async () => {
           if (entry.record.status === "superseded") return buildSuperseded(planId, expectedVersion);
@@ -223,6 +236,8 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
             approved,
             ...(feedback === undefined ? {} : { feedback }),
             ...(annotations === undefined ? {} : { annotations }),
+            ...(feedbackRef === undefined ? {} : { feedbackRef }),
+            ...(formattedFeedback === undefined ? {} : { formattedFeedback }),
           };
           const gate = snapshot(entry.record);
           entry.result = result;

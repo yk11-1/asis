@@ -7,7 +7,7 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { withoutRexPane } from "../inbox-launch-env";
 import { INBOX_REX_SERVER_ENV, inboxRexServerSocket } from "../inbox-rex-where";
-import type { PlanRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
+import type { PlanRecord, PlanRoundRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
 import type { GateDecisionResult } from "./gate-hub";
 
 export class LegacyInboxDaemonError extends Error {
@@ -399,6 +399,22 @@ export interface OpenedPlannerGate {
   isNewVersion: boolean;
   url: string;
 }
+
+export interface PublishedPlanRound {
+  ok: true;
+  planId: string;
+  projectId: string;
+  projectName: string;
+  version: number;
+  isNewVersion: boolean;
+  replayed?: boolean;
+  appliedFeedbackRef: string | null;
+  feedbackRound: number | null;
+  activeClients: number;
+  plan: PlanRecord;
+  round: Omit<PlanRoundRecord, "content">;
+  url: string;
+}
 interface WaitOptions {
   signal?: AbortSignal;
 }
@@ -444,6 +460,23 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     signal?.throwIfAborted();
     return opened;
   }
+  async function publishPlan(input: UpsertPlanRoundInput, { signal }: WaitOptions = {}) {
+    const published = await request<PublishedPlanRound>("/plans", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+    }, true);
+    signal?.throwIfAborted();
+    return published;
+  }
+  const getPlan = (planId: string, { signal }: WaitOptions = {}) =>
+    request<{ plan: PlanRecord; currentRound: PlanRoundRecord; rounds: Array<Omit<PlanRoundRecord, "content">> }>(
+      `/plans/${encodeURIComponent(planId)}`,
+      { signal },
+    );
+  const getPlanRound = (planId: string, version: number, { signal }: WaitOptions = {}) =>
+    request<{ round: PlanRoundRecord }>(
+      `/plans/${encodeURIComponent(planId)}/rounds/${version}`,
+      { signal },
+    );
   const waitGate = (gateId: string, { signal }: WaitOptions = {}) =>
     request<GateDecisionResult>(`/gates/${encodeURIComponent(gateId)}/wait`, { signal }, true);
   const updatePlan = (
@@ -471,6 +504,9 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     ensureServer,
     health: () => request<PlannerHealth>("/health", { signal: AbortSignal.timeout(1000) }),
     openGate,
+    publishPlan,
+    getPlan,
+    getPlanRound,
     waitGate,
     updatePlan,
     bindPlanThread,

@@ -232,6 +232,33 @@ test("client opens a gate, receives an external HTTP decision and keeps its Inbo
   expect(result).toEqual({ gateId: expect.stringMatching(/^[a-f0-9]{32}$/), planId: openedPlanId, version: 1, approved: false, ...note });
   expect(started).toBe(1);
   expect(await client.health()).toMatchObject({ ok: true, openGates: 0, port: instance.port });
+
+  await fetch(`http://127.0.0.1:${instance.port}/api/planner/plans/${openedPlanId}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotencyKey: "client-fb-1", expectedVersion: 1, feedback: "Polish test v2" }),
+  }).then(async (res) => {
+    expect(res.status).toBe(200);
+    return await res.json();
+  }).then(async (fb: { persistedFeedbackId: string }) => {
+    const published = await client.publishPlan({
+      explicitPlanId: openedPlanId,
+      cwd: dataDir,
+      markdown: "# Test v2",
+      baseVersion: 1,
+      appliedFeedbackRef: fb.persistedFeedbackId,
+    });
+    expect(published).toMatchObject({
+      ok: true,
+      planId: openedPlanId,
+      version: 2,
+      isNewVersion: true,
+      appliedFeedbackRef: fb.persistedFeedbackId,
+      feedbackRound: 1,
+      plan: { id: openedPlanId, version: 2, status: "active", activeGateId: null },
+    });
+  });
+  expect(await client.health()).toMatchObject({ ok: true, openGates: 0, port: instance.port });
 });
 
 for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT", "SIGTERM", "superseded gate"] as const) {
