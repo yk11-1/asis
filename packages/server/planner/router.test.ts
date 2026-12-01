@@ -915,3 +915,195 @@ test("plan detail stays readable when feedback.json on disk is corrupt", async (
   expect(detail.roundSnapshots).toEqual([{ version: 1, plan: "v1", round: null }]);
   expect(detail.feedbackHistory).toBeUndefined();
 });
+
+test("presence and launch release routes enforce document isolation, conservative suppression, and positive failure recovery", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore({ dataDir: root });
+  const gateHub = createGateHub();
+  const sse = createPlannerSseHub();
+  let now = 1_000;
+  const router = createPlannerRouter({
+    store,
+    gateHub,
+    sse,
+    dataDir: root,
+    getPort: () => 12345,
+    getToken: () => "token",
+    now: () => now,
+    reloadGraceMs: 2_500,
+  });
+  const call = (path: string, init?: RequestInit) =>
+    router.handle(new Request(`http://127.0.0.1:12345/api/planner${path}`, init));
+  const open = async (id: string) => {
+    const response = await call("/gates", {
+      method: "POST",
+      headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: root, markdown: "# Plan", explicitPlanId: id }),
+    });
+    expect(response.status).toBe(201);
+    return await response.json() as OpenedPlannerGate;
+  };
+  const presence = (body: unknown) =>
+    call("/presence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  try {
+    expect((await call("/presence")).status).toBe(405);
+    expect((await presence({ tabId: "", state: "closing" })).status).toBe(400);
+    expect((await presence({ tabId: "tab-a", docId: "bad id!", state: "closing" })).status).toBe(400);
+    expect((await presence({ tabId: "tab-a", state: "unknown" })).status).toBe(400);
+
+    // Cold bootstrap grants once with launchId; slow startup does not re-grant purely by time.
+    const cold = await open("cold-1");
+    expect(cold.shouldOpenBrowser).toBe(true);
+    expect(cold.launchId).toBeTruthy();
+    now += 3_600_000;
+    expect((await open("cold-slow")).shouldOpenBrowser).toBe(false);
+
+    // Release requires Bearer auth and no browser Origin.
+    expect((await call("/browser-launch/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ launchId: cold.launchId }),
+    })).status).toBe(401);
+    expect((await call("/browser-launch/release", {
+      method: "POST",
+      headers: { Authorization: "Bearer token", Origin: "http://127.0.0.1:12345", "Content-Type": "application/json" },
+      body: JSON.stringify({ launchId: cold.launchId }),
+    })).status).toBe(403);
+    const released = await call("/browser-launch/release", {
+      method: "POST",
+      headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
+      body: JSON.stringify({ launchId: cold.launchId }),
+    });
+    expect(released.status).toBe(200);
+    expect(await released.json()).toEqual({ ok: true, released: true });
+    expect((await open("cold-retry")).shouldOpenBrowser).toBe(true);
+
+    // Document 1 connects, then F5 reload connects doc-2 on the same tabId before doc-1's closing beacon arrives.
+    const sse1 = new AbortController();
+    const res1 = await call("/events?tabId=tab-a&docId=doc-1", { signal: sse1.signal });
+    const reader1 = res1.body!.getReader();
+    await reader1.read();
+    sse1.abort();
+    await reader1.cancel().catch(() => {});
+
+    const sse2 = new AbortController();
+    const res2 = await call("/events?tabId=tab-a&docId=doc-2", { signal: sse2.signal });
+    const reader2 = res2.body!.getReader();
+    await reader2.read();
+
+    // Delayed closing beacon from doc-1 must NOT invalidate doc-2.
+    expect((await presence({ tabId: "tab-a", docId: "doc-1", state: "closing" })).status).toBe(200);
+    now += 3_000;
+    sse2.abort();
+    await reader2.cancel().catch(() => {});
+
+    // Even long after SSE drop (1 hour) or long freeze (2 hours), doc-2 still suppresses relaunch.
+    now += 3_600_000;
+    expect((await open("doc2-dropped")).shouldOpenBrowser).toBe(false);
+    expect((await presence({ tabId: "tab-a", docId: "doc-2", state: "suspended" })).status).toBe(200);
+    now += 7_200_000;
+    expect((await open("doc2-frozen")).shouldOpenBrowser).toBe(false);
+
+    // Authentic close of doc-2 waits only reloadGraceMs before re-enabling bootstrap.
+    expect((await presence({ tabId: "tab-a", docId: "doc-2", state: "closing" })).status).toBe(200);
+    now += 2_499;
+    expect((await open("during-reload-grace")).shouldOpenBrowser).toBe(false);
+    now += 1;
+    expect((await open("after-authentic-close")).shouldOpenBrowser).toBe(true);
+  } finally {
+    gateHub.stop();
+    sse.closeAll();
+  }
+});
+
+test("router presence persists across restart without intermediate check and blocks out-of-order resurrection", async () => {
+  const root = makeRoot();
+  let now = 1_000;
+  const makeRouter = () => {
+    const store = createPlannerStore({ dataDir: root });
+    const gateHub = createGateHub();
+    const sse = createPlannerSseHub();
+    const router = createPlannerRouter({
+      store,
+      gateHub,
+      sse,
+      dataDir: root,
+      getPort: () => 12345,
+      getToken: () => "token",
+      now: () => now,
+      reloadGraceMs: 2_500,
+    });
+    const call = (path: string, init?: RequestInit) =>
+      router.handle(new Request(`http://127.0.0.1:12345/api/planner${path}`, init));
+    return {
+      call,
+      stop: () => { gateHub.stop(); sse.closeAll(); },
+      open: async (id: string) => {
+        const res = await call("/gates", {
+          method: "POST",
+          headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd: root, markdown: "# Plan", explicitPlanId: id }),
+        });
+        expect(res.status).toBe(201);
+        return await res.json() as OpenedPlannerGate;
+      },
+      presence: (body: unknown) =>
+        call("/presence", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+    };
+  };
+
+  // 1. Pending launch survives restart and can be released after restart.
+  const r1 = makeRouter();
+  let launchId: string;
+  try {
+    expect((await r1.presence({ tabId: "t1", docId: "d1", gen: 0, state: "alive" })).status).toBe(400);
+    expect((await r1.presence({ tabId: "t1", docId: "d1", seq: -1, state: "alive" })).status).toBe(400);
+    const cold = await r1.open("cold-restart");
+    expect(cold.shouldOpenBrowser).toBe(true);
+    launchId = cold.launchId!;
+  } finally {
+    r1.stop();
+  }
+
+  const r2 = makeRouter();
+  try {
+    expect((await r2.open("after-restart-pending")).shouldOpenBrowser).toBe(false);
+    const rel = await r2.call("/browser-launch/release", {
+      method: "POST",
+      headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
+      body: JSON.stringify({ launchId }),
+    });
+    expect(await rel.json()).toEqual({ ok: true, released: true });
+
+    // 2. SSE -> closing -> disconnect -> immediate restart (NO intermediate check).
+    const c1 = new AbortController();
+    const sse1 = await r2.call("/events?tabId=t1&docId=d1&gen=1", { signal: c1.signal });
+    const rd1 = sse1.body!.getReader();
+    await rd1.read();
+    expect((await r2.presence({ tabId: "t1", docId: "d1", gen: 1, seq: 3, state: "closing" })).status).toBe(200);
+    c1.abort();
+    await rd1.cancel().catch(() => {});
+  } finally {
+    r2.stop();
+  }
+
+  // After restart, reloadGraceMs expires cleanly AND delayed seq 1/2 cannot resurrect d1.
+  now += 2_500;
+  const r3 = makeRouter();
+  try {
+    expect((await r3.presence({ tabId: "t1", docId: "d1", gen: 1, seq: 1, state: "suspended" })).status).toBe(200);
+    expect((await r3.presence({ tabId: "t1", docId: "d1", gen: 1, seq: 2, state: "alive" })).status).toBe(200);
+    expect((await r3.open("after-closing-restart")).shouldOpenBrowser).toBe(true);
+  } finally {
+    r3.stop();
+  }
+});

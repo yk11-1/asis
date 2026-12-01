@@ -2233,10 +2233,32 @@ if (args[0] === "sessions") {
       await completeAnnotateCommand({
         waitForDecision: async () => {
           const waiting = client.waitGate(opened!.gateId, { signal: abortController.signal });
+          const skipEnv = (process.env.ASIS_SKIP_BROWSER_OPEN ?? process.env.PLANNOTATOR_SKIP_BROWSER_OPEN) === "1";
+          const launchId = opened!.shouldOpenBrowser ? opened!.launchId : undefined;
+          let browserAttempted = false;
           const ready = handleAnnotateServerReady(opened!.url, isRemoteSession(), Number(new URL(opened!.url).port), {
             skipBrowserOpen: opened!.shouldOpenBrowser === false ? true : undefined,
-            openBrowser: async (url, options) => (await openBrowserDetached(url, options)) === "opened",
-          }).catch((error) => console.error(error instanceof Error ? error.message : String(error)));
+            openBrowser: async (url, options) => {
+              browserAttempted = true;
+              const releaseLaunch = () => {
+                if (launchId) void client.releaseBrowserLaunch(launchId).catch(() => {});
+              };
+              const outcome = await openBrowserDetached(url, {
+                ...options,
+                onEarlyExitFailure: releaseLaunch,
+              });
+              if (outcome !== "opened" && launchId) {
+                await client.releaseBrowserLaunch(launchId).catch(() => {});
+              }
+              return outcome === "opened";
+            },
+          })
+            .then(async () => {
+              if (launchId && !browserAttempted && skipEnv) {
+                await client.releaseBrowserLaunch(launchId).catch(() => {});
+              }
+            })
+            .catch((error) => console.error(error instanceof Error ? error.message : String(error)));
           try {
             const { approved, feedback = "", annotations } = await waiting;
             return { approved, feedback, annotations, planId: opened!.planId };

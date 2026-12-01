@@ -307,7 +307,7 @@ function customBrowserFromIntent(
 
 export async function openBrowserDetached(
   url: string,
-  options: { isRemote?: boolean } = {},
+  options: { isRemote?: boolean; onEarlyExitFailure?: (reason: string) => void } = {},
 ): Promise<"opened" | "none" | "remote" | "failed"> {
   const intent = resolveBrowserIntent(process.env);
   if (intent.kind === "none") {
@@ -330,6 +330,13 @@ export async function openBrowserDetached(
         env: { ...process.env, PATH: childPath() },
       });
       child.once("spawn", () => {
+        if (options.onEarlyExitFailure) {
+          child.once("exit", (code, signal) => {
+            if (code !== 0 || signal !== null) {
+              options.onEarlyExitFailure?.(signal ? `signal ${signal}` : `exit code ${code}`);
+            }
+          });
+        }
         child.unref();
         resolve(null);
       });

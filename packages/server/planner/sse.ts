@@ -5,13 +5,18 @@ interface SseClient {
   close(): void;
 }
 
+export interface SseResponseOptions {
+  onConnect?: () => void;
+  onDisconnect?: () => void;
+}
+
 export function createPlannerSseHub({ heartbeatMs = 15_000 } = {}) {
   const clients = new Set<SseClient>();
   const encoder = new TextEncoder();
   const frame = (type: string, payload: unknown) => encoder.encode(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
 
   return {
-    createResponse(req: Request): Response {
+    createResponse(req: Request, options?: SseResponseOptions): Response {
       let close = () => {};
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -21,6 +26,7 @@ export function createPlannerSseHub({ heartbeatMs = 15_000 } = {}) {
           }
 
           let closed = false;
+          let registered = false;
           let timer: ReturnType<typeof setInterval> | undefined;
           close = () => {
             if (closed) return;
@@ -28,6 +34,10 @@ export function createPlannerSseHub({ heartbeatMs = 15_000 } = {}) {
             clearInterval(timer);
             clients.delete(client);
             req.signal.removeEventListener("abort", close);
+            if (registered) {
+              registered = false;
+              options?.onDisconnect?.();
+            }
             try { controller.close(); } catch { /* The reader already cancelled. */ }
           };
           const client: SseClient = {
@@ -45,6 +55,8 @@ export function createPlannerSseHub({ heartbeatMs = 15_000 } = {}) {
           client.send(frame("ready", { ok: true, plannerVersion: 1, timestamp: new Date().toISOString() }));
           if (closed) return;
           clients.add(client);
+          registered = true;
+          options?.onConnect?.();
           timer = setInterval(() => {
             client.send(frame("heartbeat", { type: "heartbeat", timestamp: new Date().toISOString() }));
           }, heartbeatMs);

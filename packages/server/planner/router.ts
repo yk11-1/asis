@@ -21,6 +21,7 @@ import { effectiveLatestThreadBinding } from "./identity.ts";
 import type { createGateHub } from "./gate-hub";
 import { PlanPathForbidden } from "./path-guard.ts";
 import type { createPlannerSseHub } from "./sse";
+import { createPlannerTabPresence, isPlannerTabPresenceState, normalizePlannerTabId, normalizePositiveInt } from "./tab-presence.ts";
 
 const PREFIX = "/api/planner";
 const BODY_LIMIT = 10 * 1024 * 1024;
@@ -113,6 +114,9 @@ interface RouterOptions {
   inboxBridge?: PlannerInboxBridgeLike;
   now?: () => number;
   browserOpenCooldownMs?: number;
+  reconnectGraceMs?: number;
+  reloadGraceMs?: number;
+  suspendedGraceMs?: number;
   probeTimeoutMs?: number;
 }
 
@@ -127,12 +131,22 @@ export function createPlannerRouter({
   t3Local,
   inboxBridge,
   now = Date.now,
-  browserOpenCooldownMs = 3_000,
+  browserOpenCooldownMs,
+  reconnectGraceMs,
+  reloadGraceMs,
+  suspendedGraceMs,
   probeTimeoutMs,
 }: RouterOptions) {
   // The frozen store API exposes separate read and active-gate writes. Serialize
   // changes to that pointer across requests so orphan cleanup cannot clobber a new gate.
-  let lastBrowserGrant: number | undefined;
+  const tabPresence = createPlannerTabPresence({
+    dataDir,
+    now,
+    browserOpenCooldownMs,
+    reconnectGraceMs,
+    reloadGraceMs,
+    suspendedGraceMs,
+  });
   let writes: Promise<unknown> = Promise.resolve();
   function write<T>(action: () => Promise<T>): Promise<T> {
     const pending = writes.then(action);
@@ -184,10 +198,12 @@ export function createPlannerRouter({
       const item = segments.length === 2 && Boolean(id);
       const subroute = segments.length === 3 && Boolean(id);
       const opening = single && resource === "gates";
+      const presenceRoute = single && resource === "presence";
+      const releaseLaunchRoute = item && resource === "browser-launch" && id === "release";
       const waiting = subroute && resource === "gates" && action === "wait";
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
       let allowed: string[];
-      if (opening || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
+      if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
       else if (waiting || (single && ["health", "projects", "plans", "events"].includes(resource)) ||
           (subroute && resource === "plans" && action === "doc") ||
@@ -196,7 +212,7 @@ export function createPlannerRouter({
       if (!allowed.includes(method)) {
         return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { Allow: allowed.join(", ") } });
       }
-      if (opening || waiting) {
+      if (opening || waiting || releaseLaunchRoute) {
         if (origin !== null || req.headers.has("sec-fetch-site")) return fail("origin_not_allowed", 403);
         if (!hasToken(req, getToken())) return fail("unauthorized", 401);
       }
@@ -207,7 +223,15 @@ export function createPlannerRouter({
           sseClients: sse.clientCount(), openGates: gateHub.openCount(),
         });
         if (resource === "projects") return Response.json({ projects: await store.listProjects() });
-        if (resource === "events") return sse.createResponse(req);
+        if (resource === "events") {
+          const tabId = normalizePlannerTabId(url.searchParams.get("tabId"));
+          const docId = normalizePlannerTabId(url.searchParams.get("docId"));
+          const gen = normalizePositiveInt(url.searchParams.get("gen"));
+          return sse.createResponse(req, {
+            onConnect: () => tabPresence.onSseConnect(docId, tabId, gen),
+            onDisconnect: () => tabPresence.onSseDisconnect(docId, tabId),
+          });
+        }
         if (resource === "plans") {
           const status = url.searchParams.get("status");
           if (status !== null && !isPlanStatus(status)) return fail("invalid_status", 400);
@@ -216,6 +240,34 @@ export function createPlannerRouter({
             status: status ?? undefined,
           }) });
         }
+      }
+
+      if (method === "POST" && presenceRoute) {
+        const body = await readBody(req);
+        if (body instanceof Response) return body;
+        const tabId = normalizePlannerTabId(body.tabId);
+        const docId = body.docId === undefined ? undefined : normalizePlannerTabId(body.docId);
+        const gen = body.gen === undefined ? undefined : normalizePositiveInt(body.gen);
+        const seq = body.seq === undefined ? undefined : normalizePositiveInt(body.seq);
+        if (
+          !tabId ||
+          (body.docId !== undefined && !docId) ||
+          (body.gen !== undefined && gen === undefined) ||
+          (body.seq !== undefined && seq === undefined) ||
+          !isPlannerTabPresenceState(body.state)
+        ) {
+          return fail("invalid_presence", 400);
+        }
+        tabPresence.reportPresence(tabId, body.state, docId, gen, seq);
+        return Response.json({ ok: true });
+      }
+
+      if (method === "POST" && releaseLaunchRoute) {
+        const body = await readBody(req);
+        if (body instanceof Response) return body;
+        const launchId = normalizePlannerTabId(body.launchId);
+        if (!launchId) return fail("invalid_launch_id", 400);
+        return Response.json({ ok: true, released: tabPresence.releaseBrowserLaunch(launchId) });
       }
 
       if (resource === "plans" && id) {
@@ -426,14 +478,13 @@ export function createPlannerRouter({
           const gate = gateHub.openGate({ planId: plan.id, version: plan.version, agentMeta: plan.agentMeta }, onOrphaned, gateId);
           const localHost = getLocalName?.() || "asis.localhost";
           const activeClients = sse.clientCount();
-          const time = now();
-          const shouldOpenBrowser = activeClients === 0 && (lastBrowserGrant === undefined || time - lastBrowserGrant >= browserOpenCooldownMs);
-          if (shouldOpenBrowser) lastBrowserGrant = time;
+          const { shouldOpenBrowser, launchId } = tabPresence.claimBrowserLaunch(now());
           sse.publish({ type: "plan.upserted", plan: activePlan, isNewVersion, timestamp: timestamp() });
           sse.publish({ type: "gate.opened", gate, plan: activePlan, timestamp: timestamp() });
           return Response.json({
             gateId: gate.gateId, planId: activePlan.id, projectId: activePlan.projectId,
             projectName: activePlan.projectName, version: activePlan.version, isNewVersion, activeClients, shouldOpenBrowser,
+            ...(launchId ? { launchId } : {}),
             url: `http://${localHost}:${port}/?plan=${encodeURIComponent(activePlan.id)}`,
           }, { status: 201 });
         });

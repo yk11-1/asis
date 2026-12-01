@@ -389,6 +389,7 @@ export async function ensureUnifiedServer({
 
 export interface OpenedPlannerGate {
   shouldOpenBrowser?: boolean;
+  launchId?: string;
   activeClients?: number;
   gateId: string;
   planId: string;
@@ -458,6 +459,13 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     }, true);
   const bindPlanThread = (planId: string, bindThread: string, waitOptions?: WaitOptions) =>
     updatePlan(planId, { bindThread }, waitOptions);
+  const releaseBrowserLaunch = (launchId: string, { signal }: WaitOptions = {}) =>
+    request<{ ok: true; released: boolean }>("/browser-launch/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ launchId }),
+      signal,
+    }, true);
 
   return {
     ensureServer,
@@ -466,6 +474,7 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     waitGate,
     updatePlan,
     bindPlanThread,
+    releaseBrowserLaunch,
     async openAndWaitGate(input: UpsertPlanRoundInput, { signal, onOpened }: OpenAndWaitOptions = {}) {
       signal?.throwIfAborted();
       const opened = await openGate(input, { signal });
