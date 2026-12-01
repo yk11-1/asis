@@ -53,7 +53,12 @@ export interface PlanRoundRecord {
   agentMeta?: PlannerAgentMeta | null;
 }
 
-export type PlannerRoundSnapshot = { version: number; plan: string; round: number | null };
+export type PlannerRoundSnapshot = {
+  version: number;
+  plan: string;
+  round: number | null;
+  appliedFeedbackRef?: string | null;
+};
 
 export type GateStatus = "waiting" | "approved" | "feedback" | "orphaned" | "cancelled" | "superseded";
 
@@ -114,13 +119,68 @@ export interface UpsertPlanRoundInput {
   provider?: string;
   branch?: string;
   appliedFeedbackRef?: string | null;
+  baseVersion?: number;
 }
+
+export type PublishPlanRoundFailure =
+  | {
+      ok: false;
+      status: 400;
+      error: "invalid_feedback_ref" | "invalid_base_version";
+    }
+  | {
+      ok: false;
+      status: 404;
+      error: "feedback_not_found";
+      appliedFeedbackRef: string;
+      planId: string;
+    }
+  | {
+      ok: false;
+      status: 409;
+      error:
+        | "version_conflict"
+        | "feedback_version_mismatch"
+        | "stale_feedback"
+        | "feedback_already_applied"
+        | "feedback_ref_mismatch"
+        | "unchanged_revision"
+        | "active_gate_open";
+      expectedVersion?: number;
+      feedbackVersion?: number;
+      appliedVersion?: number;
+      currentVersion: number;
+      gateId?: string;
+      plan: PlanRecord;
+      currentRound?: PlanRoundRecord;
+    }
+  | {
+      ok: false;
+      status: 409;
+      error: "version_conflict";
+      expectedVersion: number;
+      currentVersion: 0;
+    };
+
+export type PublishPlanRoundResult =
+  | {
+      ok: true;
+      plan: PlanRecord;
+      round: PlanRoundRecord;
+      isNewVersion: boolean;
+      replayed: boolean;
+    }
+  | PublishPlanRoundFailure;
 
 export interface PlannerStoreLike {
   deletePlan(planId: string): Promise<PlanRecord | null>;
   upsertPlanRound(
     input: UpsertPlanRoundInput,
   ): Promise<{ plan: PlanRecord; round: PlanRoundRecord; isNewVersion: boolean }>;
+  publishPlanRound(
+    input: UpsertPlanRoundInput,
+    options?: { isGateOpen?: (gateId: string) => boolean },
+  ): Promise<PublishPlanRoundResult>;
   listProjects(): Promise<PlannerProject[]>;
   listPlans(filter?: { projectId?: string; status?: PlanStatus }): Promise<PlanRecord[]>;
   getPlan(planId: string): Promise<{

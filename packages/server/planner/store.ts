@@ -15,7 +15,17 @@ import {
   resolveVisualProvider,
 } from "./identity.ts";
 import { assertNotSecretFilePath, isSecretPlanPath, readGuardedPlanDoc, resolveExternalPlanPath, resolveRelativePathInsideRoot } from "./path-guard.ts";
-import type { PlanFeedbackRecord, PlannerAgentMeta, PlannerProject, PlannerStoreLike, PlanRecord, PlanRoundRecord } from "./types.ts";
+import type {
+  PlanFeedbackRecord,
+  PlannerAgentMeta,
+  PlannerProject,
+  PlannerRoundSnapshot,
+  PlannerStoreLike,
+  PlanRecord,
+  PlanRoundRecord,
+  PublishPlanRoundResult,
+  UpsertPlanRoundInput,
+} from "./types.ts";
 
 function readJson(path: string): unknown {
   let content: string;
@@ -200,8 +210,8 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     let lastRoundVersion = 0;
     return rounds.map((round) => {
       const assigned = round.feedbackRound === undefined
-        ? (round.version >= 2 && (Boolean(round.appliedFeedbackRef?.trim()) || feedback.some((entry) =>
-          entry.version < round.version && entry.version >= Math.max(1, lastRoundVersion))) ? maxRound + 1 : null)
+        ? (round.version >= 2 && (Boolean(round.appliedFeedbackRef?.trim()) || (round.appliedFeedbackRef !== null && feedback.some((entry) =>
+          entry.version < round.version && entry.version >= Math.max(1, lastRoundVersion)))) ? maxRound + 1 : null)
         : round.feedbackRound;
       if (assigned !== null) {
         maxRound = Math.max(maxRound, assigned);
@@ -255,59 +265,81 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
     }
   }
 
+  async function prepareRoundInput(input: UpsertPlanRoundInput) {
+    if (input.filePath !== undefined) assertNotSecretFilePath(input.filePath, input.cwd);
+    const thread = resolveSessionThread(input);
+    // Start Git in parallel, then enqueue upserts in call order even if a
+    // later thread lookup finishes preparing before an earlier bind.
+    const preparation = Promise.allSettled([resolveProjectIdentity(input.cwd), upsertPreparationTail]);
+    upsertPreparationTail = preparation.then(() => {});
+    const [projectResult] = await preparation;
+    if (projectResult.status === "rejected") throw projectResult.reason;
+    const project = projectResult.value;
+    if (input.filePath !== undefined) assertNotSecretFilePath(input.filePath, project.folder);
+    const filePath = input.filePath;
+    const relativePath = filePath ? resolveRelativePathInsideRoot(filePath, project.folder, project.allowedRoot) : null;
+    const resolvedExternalPath = filePath && relativePath === null ? resolveExternalPlanPath(filePath, project.folder) : undefined;
+    if (resolvedExternalPath && isSecretPlanPath(resolvedExternalPath)) throw new Error("Plan path names a secret file");
+    const contentSha256 = computeSha256(input.markdown);
+    return { project, thread, relativePath, resolvedExternalPath, contentSha256 };
+  }
+
+  function resolvePlanRecordIdentity(
+    projectId: string,
+    input: UpsertPlanRoundInput,
+    prepared: Awaited<ReturnType<typeof prepareRoundInput>>,
+  ) {
+    return resolvePlanIdentity({
+      projectId,
+      markdown: input.markdown,
+      explicitPlanId: input.explicitPlanId,
+      relativePath: prepared.relativePath,
+      resolvedExternalPath: prepared.resolvedExternalPath,
+      thread: prepared.thread,
+      findThreadPlanId: (bindings) => {
+        const plans = listPlansOnDisk().filter((plan) => plan.projectId === projectId).sort(compareRecent);
+        for (const binding of bindings) {
+          const match = plans.find((plan) => effectiveLatestThreadBinding(plan) === binding) ??
+            plans.find((plan) => plan.threadBindings.includes(binding));
+          if (match) return match.id;
+        }
+      },
+      contentSha256: prepared.contentSha256,
+    });
+  }
+
+  function buildAgentMeta(
+    input: UpsertPlanRoundInput,
+    thread: ReturnType<typeof resolveSessionThread>,
+    worktreePath: string,
+  ): PlannerAgentMeta {
+    const explicitVisualProvider = input.provider?.trim().toLowerCase() || undefined;
+    const provider = explicitVisualProvider
+      ?? (thread?.provider === "t3" && input.threadId === undefined ? resolveVisualProvider(process.env) : undefined)
+      ?? thread?.provider;
+    return {
+      worktreePath,
+      ...(provider && { provider }),
+      ...(thread && { threadId: thread.threadId }),
+      ...(input.branch !== undefined && { branch: input.branch }),
+    };
+  }
+
   return {
     async upsertPlanRound(input) {
-      if (input.filePath !== undefined) assertNotSecretFilePath(input.filePath, input.cwd);
-      const thread = resolveSessionThread(input);
-      // Start Git in parallel, then enqueue upserts in call order even if a
-      // later thread lookup finishes preparing before an earlier bind.
-      const preparation = Promise.allSettled([resolveProjectIdentity(input.cwd), upsertPreparationTail]);
-      upsertPreparationTail = preparation.then(() => {});
-      const [projectResult] = await preparation;
-      if (projectResult.status === "rejected") throw projectResult.reason;
-      const project = projectResult.value;
+      const prepared = await prepareRoundInput(input);
+      const { project, thread, relativePath, contentSha256 } = prepared;
       const { projectId, projectName, canonicalRoot, allowedRoot, worktreePath } = project;
-      if (input.filePath !== undefined) assertNotSecretFilePath(input.filePath, project.folder);
-      const filePath = input.filePath;
-      const relativePath = filePath ? resolveRelativePathInsideRoot(filePath, project.folder, allowedRoot) : null;
-      const resolvedExternalPath = filePath && relativePath === null ? resolveExternalPlanPath(filePath, project.folder) : undefined;
-      if (resolvedExternalPath && isSecretPlanPath(resolvedExternalPath)) throw new Error("Plan path names a secret file");
-      const contentSha256 = computeSha256(input.markdown);
 
       return withMutationLock(() => {
-        const { id, identitySource } = resolvePlanIdentity({
-          projectId,
-          markdown: input.markdown,
-          explicitPlanId: input.explicitPlanId,
-          relativePath,
-          resolvedExternalPath,
-          thread,
-          findThreadPlanId: (bindings) => {
-            const plans = listPlansOnDisk().filter((plan) => plan.projectId === projectId).sort(compareRecent);
-            for (const binding of bindings) {
-              const match = plans.find((plan) => effectiveLatestThreadBinding(plan) === binding) ??
-                plans.find((plan) => plan.threadBindings.includes(binding));
-              if (match) return match.id;
-            }
-          },
-          contentSha256,
-        });
+        const { id, identitySource } = resolvePlanRecordIdentity(projectId, input, prepared);
         const existing = readPlan(id);
         if (existing && existing.projectId !== projectId) throw new Error("project_mismatch");
         const updatedAt = nowIso();
         const binding = thread ? formatThreadBinding(thread.threadId, thread.provider) : null;
         const threadBindings = addBinding(existing?.threadBindings ?? [], binding);
         const latestThreadBinding = binding ?? (existing ? effectiveLatestThreadBinding(existing) : null);
-        const explicitVisualProvider = input.provider?.trim().toLowerCase() || undefined;
-        const provider = explicitVisualProvider
-          ?? (thread?.provider === "t3" && input.threadId === undefined ? resolveVisualProvider(process.env) : undefined)
-          ?? thread?.provider;
-        const agentMeta: PlannerAgentMeta = {
-          worktreePath,
-          ...(provider && { provider }),
-          ...(thread && { threadId: thread.threadId }),
-          ...(input.branch !== undefined && { branch: input.branch }),
-        };
+        const agentMeta = buildAgentMeta(input, thread, worktreePath);
         const title = input.title?.trim();
         if (existing?.contentSha256 === contentSha256) {
           const round = readRound(id, existing.version);
@@ -350,13 +382,16 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         };
         const priorRounds = Array.from({ length: version - 1 }, (_, i) => readRound(id, i + 1));
         const feedback = readFeedbackRecordsForRounds(id);
+        const appliedFeedbackRef = typeof input.appliedFeedbackRef === "string"
+          ? (input.appliedFeedbackRef.trim() || null)
+          : input.appliedFeedbackRef;
         const round: PlanRoundRecord = {
           version,
           content: input.markdown,
           contentSha256,
           createdAt: updatedAt,
           agentMeta,
-          ...(input.appliedFeedbackRef !== undefined && { appliedFeedbackRef: input.appliedFeedbackRef }),
+          ...(appliedFeedbackRef !== undefined && { appliedFeedbackRef }),
         };
 
         round.feedbackRound = deriveRounds([...priorRounds, round], feedback).at(-1)!.feedbackRound;
@@ -369,6 +404,243 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         releaseBindingFromOtherPlans(projectId, id, binding);
         writeJson(planPath(id), plan);
         return { plan, round, isNewVersion: true };
+      });
+    },
+
+    async publishPlanRound(input, publishOptions): Promise<PublishPlanRoundResult> {
+      const baseVersion = input.baseVersion;
+      if (baseVersion !== undefined && (!Number.isSafeInteger(baseVersion) || baseVersion < 1)) {
+        return { ok: false, status: 400, error: "invalid_base_version" };
+      }
+      let requestedFeedbackRef: string | null | undefined;
+      if (typeof input.appliedFeedbackRef === "string") {
+        const trimmed = input.appliedFeedbackRef.trim();
+        if (!trimmed) return { ok: false, status: 400, error: "invalid_feedback_ref" };
+        requestedFeedbackRef = trimmed;
+      } else {
+        requestedFeedbackRef = input.appliedFeedbackRef;
+      }
+
+      const prepared = await prepareRoundInput(input);
+      const { project, thread, relativePath, contentSha256 } = prepared;
+      const { projectId, projectName, canonicalRoot, allowedRoot, worktreePath } = project;
+
+      return withMutationLock<PublishPlanRoundResult>(() => {
+        const { id, identitySource } = resolvePlanRecordIdentity(projectId, input, prepared);
+        const existing = readPlan(id);
+        if (existing && existing.projectId !== projectId) throw new Error("project_mismatch");
+        const updatedAt = nowIso();
+        const publisherAgentMeta = buildAgentMeta(input, thread, worktreePath);
+
+        if (!existing) {
+          if (baseVersion !== undefined) {
+            return { ok: false, status: 409, error: "version_conflict", expectedVersion: baseVersion, currentVersion: 0 };
+          }
+          if (typeof requestedFeedbackRef === "string") {
+            return { ok: false, status: 404, error: "feedback_not_found", appliedFeedbackRef: requestedFeedbackRef, planId: id };
+          }
+          const binding = thread ? formatThreadBinding(thread.threadId, thread.provider) : null;
+          const threadBindings = addBinding([], binding);
+          const plan: PlanRecord = {
+            id,
+            projectId,
+            projectName,
+            canonicalRoot,
+            allowedRoot,
+            title: input.title?.trim() || extractPlanTitle(input.markdown),
+            pinned: false,
+            status: "active",
+            version: 1,
+            contentSha256,
+            identitySource,
+            relativePath,
+            threadBindings,
+            latestThreadBinding: binding,
+            activeGateId: null,
+            agentMeta: publisherAgentMeta,
+            createdAt: updatedAt,
+            updatedAt,
+          };
+          const round: PlanRoundRecord = {
+            version: 1,
+            content: input.markdown,
+            contentSha256,
+            createdAt: updatedAt,
+            agentMeta: publisherAgentMeta,
+            ...(requestedFeedbackRef === null ? { appliedFeedbackRef: null } : {}),
+            feedbackRound: null,
+          };
+          privateDir(plannerDir);
+          privateDir(plansDir);
+          privateDir(join(plansDir, id));
+          privateDir(dirname(roundPath(id, 1)));
+          writeJson(roundPath(id, 1), round);
+          releaseBindingFromOtherPlans(projectId, id, binding);
+          writeJson(planPath(id), plan);
+          return { ok: true, plan, round, isNewVersion: true, replayed: false };
+        }
+
+        const rawRounds = Array.from({ length: existing.version }, (_, i) => readRound(id, i + 1));
+        const feedback = typeof requestedFeedbackRef === "string"
+          ? readFeedbackRecords(id)
+          : readFeedbackRecordsForRounds(id);
+        const derivedRounds = deriveRounds(rawRounds, feedback);
+        const currentDerivedRound = derivedRounds[derivedRounds.length - 1]!;
+
+        if (typeof requestedFeedbackRef === "string") {
+          const priorMatch = derivedRounds.find((round) => round.appliedFeedbackRef === requestedFeedbackRef);
+          if (priorMatch) {
+            if (priorMatch.contentSha256 === contentSha256 && (baseVersion === undefined || baseVersion === priorMatch.version - 1)) {
+              return { ok: true, plan: existing, round: priorMatch, isNewVersion: false, replayed: true };
+            }
+            return {
+              ok: false,
+              status: 409,
+              error: "feedback_already_applied",
+              appliedVersion: priorMatch.version,
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+          const feedbackEntry = feedback.find((entry) => entry.id === requestedFeedbackRef);
+          if (!feedbackEntry) {
+            return { ok: false, status: 404, error: "feedback_not_found", appliedFeedbackRef: requestedFeedbackRef, planId: id };
+          }
+          if (baseVersion !== undefined && baseVersion !== feedbackEntry.version) {
+            return {
+              ok: false,
+              status: 409,
+              error: "feedback_version_mismatch",
+              feedbackVersion: feedbackEntry.version,
+              expectedVersion: baseVersion,
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+          if (feedbackEntry.version !== existing.version) {
+            return {
+              ok: false,
+              status: 409,
+              error: "stale_feedback",
+              feedbackVersion: feedbackEntry.version,
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+          if (baseVersion !== undefined && baseVersion !== existing.version) {
+            return {
+              ok: false,
+              status: 409,
+              error: "version_conflict",
+              expectedVersion: baseVersion,
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+          if (contentSha256 === existing.contentSha256) {
+            return {
+              ok: false,
+              status: 409,
+              error: "unchanged_revision",
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+        } else {
+          if (baseVersion !== undefined && baseVersion < existing.version) {
+            const target = derivedRounds[baseVersion];
+            if (
+              target &&
+              target.version === baseVersion + 1 &&
+              target.contentSha256 === contentSha256 &&
+              (target.appliedFeedbackRef ?? null) === (requestedFeedbackRef ?? null)
+            ) {
+              return { ok: true, plan: existing, round: target, isNewVersion: false, replayed: true };
+            }
+          }
+          if (contentSha256 === existing.contentSha256) {
+            if (requestedFeedbackRef === null && typeof currentDerivedRound.appliedFeedbackRef === "string") {
+              return {
+                ok: false,
+                status: 409,
+                error: "feedback_ref_mismatch",
+                currentVersion: existing.version,
+                plan: existing,
+                currentRound: currentDerivedRound,
+              };
+            }
+            if (baseVersion !== undefined && baseVersion !== existing.version) {
+              return {
+                ok: false,
+                status: 409,
+                error: "version_conflict",
+                expectedVersion: baseVersion,
+                currentVersion: existing.version,
+                plan: existing,
+                currentRound: currentDerivedRound,
+              };
+            }
+            return { ok: true, plan: existing, round: currentDerivedRound, isNewVersion: false, replayed: true };
+          }
+          if (baseVersion !== undefined && baseVersion !== existing.version) {
+            return {
+              ok: false,
+              status: 409,
+              error: "version_conflict",
+              expectedVersion: baseVersion,
+              currentVersion: existing.version,
+              plan: existing,
+              currentRound: currentDerivedRound,
+            };
+          }
+        }
+
+        if (existing.activeGateId !== null && (publishOptions?.isGateOpen ? publishOptions.isGateOpen(existing.activeGateId) : true)) {
+          return {
+            ok: false,
+            status: 409,
+            error: "active_gate_open",
+            gateId: existing.activeGateId,
+            currentVersion: existing.version,
+            plan: existing,
+            currentRound: currentDerivedRound,
+          };
+        }
+
+        const version = existing.version + 1;
+        // Preserve the existing plan's origin path, identity source, agent metadata, and thread ownership.
+        const plan: PlanRecord = {
+          ...existing,
+          title: input.title?.trim() || existing.title,
+          status: "active",
+          version,
+          contentSha256,
+          activeGateId: null,
+          updatedAt,
+        };
+        const hasPublisherIdentity = Boolean(publisherAgentMeta.provider || publisherAgentMeta.threadId || publisherAgentMeta.branch);
+        const round: PlanRoundRecord = {
+          version,
+          content: input.markdown,
+          contentSha256,
+          createdAt: updatedAt,
+          agentMeta: hasPublisherIdentity ? publisherAgentMeta : existing.agentMeta,
+          ...(requestedFeedbackRef !== undefined && { appliedFeedbackRef: requestedFeedbackRef }),
+        };
+        round.feedbackRound = deriveRounds([...rawRounds, round], feedback).at(-1)!.feedbackRound;
+
+        privateDir(plannerDir);
+        privateDir(plansDir);
+        privateDir(join(plansDir, id));
+        privateDir(dirname(roundPath(id, version)));
+        writeJson(roundPath(id, version), round);
+        writeJson(planPath(id), plan);
+        return { ok: true, plan, round, isNewVersion: true, replayed: false };
       });
     },
 
@@ -406,12 +678,17 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
       const allRounds = deriveRounds(Array.from({ length: plan.version }, (_, index) => readRound(planId, index + 1)), readFeedbackRecordsForRounds(planId));
       const currentRound = allRounds[allRounds.length - 1]!;
       const rounds = allRounds.map(({ content: _content, ...metadata }) => metadata);
-      const roundSnapshots: { version: number; plan: string; round: number | null }[] = [];
+      const roundSnapshots: PlannerRoundSnapshot[] = [];
       let bytes = 0;
       for (const round of allRounds.slice(-12).reverse()) {
         const size = Buffer.byteLength(round.content, "utf8");
         if (roundSnapshots.length && bytes + size > 2 * 1024 * 1024) break;
-        roundSnapshots.unshift({ version: round.version, plan: round.content, round: round.feedbackRound ?? null });
+        roundSnapshots.unshift({
+          version: round.version,
+          plan: round.content,
+          round: round.feedbackRound ?? null,
+          ...(round.appliedFeedbackRef !== undefined ? { appliedFeedbackRef: round.appliedFeedbackRef } : {}),
+        });
         bytes += size;
       }
       return { plan, currentRound, rounds, roundSnapshots };

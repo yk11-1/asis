@@ -505,3 +505,188 @@ test("corrupt feedback.json does not block publishing a new revision or reading 
   const detail = await store.getPlan(first.plan.id);
   expect(detail?.roundSnapshots.map((s) => s.version)).toEqual([1, 2]);
 });
+
+test("appliedFeedbackRef trims whitespace, explicit null leaves clean edits unrounded, and v1 bytes stay intact", async () => {
+  const first = await store.upsertPlanRound({ cwd: project, filePath: ".harness/plan.md", markdown: "# V1\n\nOriginal\n" });
+  const id = first.plan.id;
+  const v1File = join(dataDir, "planner", "plans", id, "rounds", "v1.json");
+  const v1Before = readFileSync(v1File);
+  const v1Digest = computeSha256(first.round.content);
+
+  await store.recordPlanFeedback(id, {
+    id: "pfb_00112233445566778899",
+    planId: id,
+    version: 1,
+    idempotencyKey: "k1",
+    feedback: "Update section 2",
+    delivery: "t3_thread",
+    createdAt: new Date().toISOString(),
+  });
+
+  const clean = await store.upsertPlanRound({
+    cwd: project,
+    explicitPlanId: id,
+    markdown: "# V1\n\nClean typo fix\n",
+    appliedFeedbackRef: null,
+  });
+  expect(clean.round).toMatchObject({ version: 2, appliedFeedbackRef: null, feedbackRound: null });
+
+  const linked = await store.upsertPlanRound({
+    cwd: project,
+    explicitPlanId: id,
+    markdown: "# V1\n\nOriginal\n\n## Section 2\nUpdated\n",
+    appliedFeedbackRef: "  pfb_00112233445566778899  ",
+  });
+  expect(linked.round).toMatchObject({
+    version: 3,
+    appliedFeedbackRef: "pfb_00112233445566778899",
+    feedbackRound: 1,
+  });
+  expect(readFileSync(v1File)).toEqual(v1Before);
+  expect((await store.getRound(id, 1))?.contentSha256).toBe(v1Digest);
+
+  const detail = await store.getPlan(id);
+  expect(detail?.rounds.map((r) => ({ version: r.version, appliedFeedbackRef: r.appliedFeedbackRef, feedbackRound: r.feedbackRound }))).toEqual([
+    { version: 1, appliedFeedbackRef: undefined, feedbackRound: null },
+    { version: 2, appliedFeedbackRef: null, feedbackRound: null },
+    { version: 3, appliedFeedbackRef: "pfb_00112233445566778899", feedbackRound: 1 },
+  ]);
+  expect(detail?.roundSnapshots.map((s) => ({ version: s.version, round: s.round, appliedFeedbackRef: s.appliedFeedbackRef }))).toEqual([
+    { version: 1, round: null },
+    { version: 2, round: null, appliedFeedbackRef: null },
+    { version: 3, round: 1, appliedFeedbackRef: "pfb_00112233445566778899" },
+  ]);
+});
+
+test("publishPlanRound validates feedback refs, prevents double apply, replays exact retries after later edits, and preserves plan metadata", async () => {
+  const created = await store.upsertPlanRound({
+    cwd: project,
+    filePath: ".harness/plan.md",
+    markdown: "# Plan\n\nV1 body.\n",
+    threadId: "t3-owner-1",
+    threadProvider: "t3",
+    provider: "codex",
+    branch: "feat/original",
+  });
+  const id = created.plan.id;
+  const other = await store.upsertPlanRound({ cwd: project, filePath: ".harness/other.md", markdown: "# Other\n" });
+
+  await store.recordPlanFeedback(id, {
+    id: "pfb_v1_primary",
+    planId: id,
+    version: 1,
+    idempotencyKey: "k1",
+    feedback: "Update V1",
+    delivery: "t3_thread",
+    createdAt: new Date().toISOString(),
+  });
+  await store.recordPlanFeedback(other.plan.id, {
+    id: "pfb_other_plan",
+    planId: other.plan.id,
+    version: 1,
+    idempotencyKey: "ko",
+    feedback: "Other plan",
+    delivery: "t3_thread",
+    createdAt: new Date().toISOString(),
+  });
+
+  // Invalid / foreign / wrong base version / unchanged bytes all fail cleanly without creating rounds.
+  expect(await store.publishPlanRound({ cwd: project, explicitPlanId: id, markdown: "# V2", appliedFeedbackRef: "nonsense", baseVersion: 1 })).toMatchObject({
+    ok: false, status: 404, error: "feedback_not_found",
+  });
+  expect(await store.publishPlanRound({ cwd: project, explicitPlanId: id, markdown: "# V2", appliedFeedbackRef: "pfb_other_plan", baseVersion: 1 })).toMatchObject({
+    ok: false, status: 404, error: "feedback_not_found",
+  });
+  expect(await store.publishPlanRound({ cwd: project, explicitPlanId: id, markdown: "# V2", appliedFeedbackRef: "pfb_v1_primary", baseVersion: 2 })).toMatchObject({
+    ok: false, status: 409, error: "feedback_version_mismatch",
+  });
+  expect(await store.publishPlanRound({ cwd: project, explicitPlanId: id, markdown: "# Plan\n\nV1 body.\n", appliedFeedbackRef: "pfb_v1_primary", baseVersion: 1 })).toMatchObject({
+    ok: false, status: 409, error: "unchanged_revision",
+  });
+
+  // Concurrent double application: exactly one succeeds at v2, the other gets 409 feedback_already_applied.
+  const v2Markdown = "# Plan\n\nV2 applied feedback.\n";
+  const [firstAttempt, secondAttempt] = await Promise.all([
+    store.publishPlanRound({
+      cwd: project,
+      explicitPlanId: id,
+      filePath: "tmp/disposable-copy.md",
+      markdown: v2Markdown,
+      appliedFeedbackRef: "pfb_v1_primary",
+      baseVersion: 1,
+      threadId: "helper-thread",
+      threadProvider: "t3",
+      provider: "antigravity",
+      branch: "helper/branch",
+    }),
+    store.publishPlanRound({
+      cwd: project,
+      explicitPlanId: id,
+      markdown: "# Plan\n\nConcurrent different revision.\n",
+      appliedFeedbackRef: "pfb_v1_primary",
+      baseVersion: 1,
+    }),
+  ]);
+  const winner = firstAttempt.ok ? firstAttempt : secondAttempt;
+  const loser = firstAttempt.ok ? secondAttempt : firstAttempt;
+  expect(winner).toMatchObject({
+    ok: true,
+    isNewVersion: true,
+    replayed: false,
+    round: { version: 2, appliedFeedbackRef: "pfb_v1_primary", feedbackRound: 1 },
+  });
+  expect(loser).toMatchObject({
+    ok: false,
+    status: 409,
+    error: "feedback_already_applied",
+    appliedVersion: 2,
+    currentVersion: 2,
+  });
+
+  // Origin path, identitySource, agentMeta, and threadBindings/latestThreadBinding on plan remain preserved.
+  const afterV2 = (await store.getPlan(id))!.plan;
+  expect(created.plan.identitySource).toBe("thread-binding");
+  expect(afterV2).toMatchObject({
+    version: 2,
+    relativePath: ".harness/plan.md",
+    identitySource: created.plan.identitySource,
+    latestThreadBinding: "t3:t3-owner-1",
+    threadBindings: ["t3:t3-owner-1"],
+    agentMeta: { provider: "codex", threadId: "t3-owner-1", branch: "feat/original", worktreePath: project },
+  });
+
+  // Advance to v3 cleanly and open an active gate on v3.
+  const v3 = await store.publishPlanRound({
+    cwd: project,
+    explicitPlanId: id,
+    markdown: "# Plan\n\nV3 clean revision.\n",
+    baseVersion: 2,
+    appliedFeedbackRef: null,
+  });
+  expect(v3).toMatchObject({ ok: true, isNewVersion: true, round: { version: 3, appliedFeedbackRef: null, feedbackRound: null } });
+  await store.setActiveGate(id, "gate-v3", "waiting");
+
+  // Active open gate rejects new non-replayed edits without clearing activeGateId.
+  const blocked = await store.publishPlanRound({ cwd: project, explicitPlanId: id, markdown: "# Plan\n\nV4 unauthorized.\n", baseVersion: 3 }, {
+    isGateOpen: (gateId) => gateId === "gate-v3",
+  });
+  expect(blocked).toMatchObject({ ok: false, status: 409, error: "active_gate_open", gateId: "gate-v3", currentVersion: 3 });
+  expect((await store.getPlan(id))?.plan.activeGateId).toBe("gate-v3");
+
+  // Exact replay of earlier feedback-linked publication (or clean v2->v3) still returns original receipt without touching v3 or its gate.
+  if (!firstAttempt.ok) throw new Error("expected firstAttempt to match winner content for replay check");
+  const replayV2 = await store.publishPlanRound({
+    cwd: project,
+    explicitPlanId: id,
+    markdown: v2Markdown,
+    appliedFeedbackRef: "pfb_v1_primary",
+    baseVersion: 1,
+  }, { isGateOpen: (gateId) => gateId === "gate-v3" });
+  expect(replayV2).toMatchObject({
+    ok: true,
+    isNewVersion: false,
+    replayed: true,
+    round: { version: 2, appliedFeedbackRef: "pfb_v1_primary", feedbackRound: 1 },
+  });
+  expect((await store.getPlan(id))?.plan).toMatchObject({ version: 3, activeGateId: "gate-v3", status: "waiting" });
+});
