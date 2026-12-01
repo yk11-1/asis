@@ -59,11 +59,25 @@ test('canonical Planner URL and legacy redirect preserve the plan without errors
 
     await expect(header.locator('[data-asis-branch-pill], [data-asis-branch-popover]')).toHaveCount(0);
     await expect(header.getByRole('button', { name: /copiar|renombrar|archivar/i })).toHaveCount(0);
-    await header.locator('[data-asis-user-title]').first().click();
-    await expect(header.locator('input')).toHaveCount(0);
+    const title = header.locator('button[data-asis-user-title]');
+    const originalTitle = await title.innerText();
+    await title.click();
+    const titleInput = header.getByRole('textbox', { name: 'Editar título del plan' });
+    await expect(titleInput).toBeFocused();
+    await titleInput.fill('Discarded title');
+    await titleInput.press('Escape');
+    await expect(title).toHaveText(originalTitle);
+    await title.click();
+    await titleInput.fill('Renamed / draft');
+    await expect(titleInput).toBeFocused();
+    await titleInput.fill('Renamed Planner session');
+    await titleInput.press('Enter');
+    await expect(title).toHaveText('Renamed Planner session');
+    await expect(page.locator(`[data-asis-plan-row="${gate.planId}"]`)).toContainText('Renamed Planner session');
 
     await expect(page).toHaveURL(gate.url);
     await page.reload();
+    await expect(title).toHaveText('Renamed Planner session');
     await expect(page.getByText('Paragraph 0:', { exact: false })).toBeVisible();
     expect(page.url()).toBe(gate.url);
     expect(errors).toEqual([]);

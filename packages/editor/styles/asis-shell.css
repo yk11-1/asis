@@ -3563,8 +3563,23 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   min-width: 0;
 }
 
-.asis-v2-doc-title.is-editable {
+.asis-v2-title-button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   cursor: text;
+}
+
+.asis-v2-title-button:focus-visible {
+  outline-offset: -1px;
 }
 
 .asis-v2-inline-edit-btn {

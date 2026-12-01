@@ -669,6 +669,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       <AsisPlanHeaderBar
         title="Migración Vercel"
         projectName="acme-app"
+        planId="plan-1"
         version={2}
         viewingVersion={2}
         status="waiting"
@@ -729,17 +730,74 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(openedGit).toBe(1);
     expect(container.querySelector('[data-asis-branch-popover="true"]')).toBeNull();
 
-    // Inline rename: edit -> Enter saves
-    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Renombrar plan"]')!;
+    // Inline rename: clicking title focuses/selects input -> Enter saves and restores focus
+    const editBtn = container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!;
+    expect(container.querySelectorAll('.asis-v2-plan-identity button')).toHaveLength(1);
     await act(async () => {
       editBtn.click();
     });
     const renameInput = container.querySelector<HTMLInputElement>('input[aria-label="Editar título del plan"]')!;
     expect(renameInput).not.toBeNull();
+    expect(document.activeElement).toBe(renameInput);
+    expect(renameInput.selectionStart).toBe(0);
+    expect(renameInput.selectionEnd).toBe('Migración Vercel'.length);
     await setInputValue(renameInput, 'Migración Vercel v2');
+    // IME composition ignores Enter
+    await act(async () => {
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    });
+    expect(renamed).toEqual([]);
     await act(async () => {
       renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
+    expect(renamed).toEqual(['Migración Vercel v2']);
+
+    // Escape cancels without saving and restores focus
+    const title = container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!;
+    expect(document.activeElement).toBe(title);
+    await act(async () => title.click());
+    const cancelInput = container.querySelector<HTMLInputElement>('.asis-v2-title-input')!;
+    await setInputValue(cancelInput, 'Discard this title');
+    await act(async () => {
+      cancelInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Migración Vercel');
+    expect(document.activeElement).toBe(container.querySelector<HTMLButtonElement>('button[data-asis-user-title]'));
+    expect(renamed).toEqual(['Migración Vercel v2']);
+
+    // Blur cancels without saving
+    await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
+    const blurInput = container.querySelector<HTMLInputElement>('.asis-v2-title-input')!;
+    await setInputValue(blurInput, 'Blur discarded title');
+    await act(async () => {
+      blurInput.blur();
+    });
+    expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Migración Vercel');
+    expect(renamed).toEqual(['Migración Vercel v2']);
+
+    // Switching planId cancels an in-progress rename without calling onRenameTitle
+    await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
+    expect(container.querySelector('input.asis-v2-title-input')).not.toBeNull();
+    await act(async () => {
+      root?.render(
+        <AsisPlanHeaderBar
+          title="Otro Plan"
+          projectName="acme-app"
+          planId="plan-2"
+          version={1}
+          viewingVersion={1}
+          status="active"
+          branches={SAMPLE_BRANCHES}
+          canRename
+          onRenameTitle={(next) => renamed.push(next)}
+          capsuleSlot={<div data-test-capsule-slot="true" />}
+        />,
+      );
+    });
+    await settle();
+    expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Otro Plan');
     expect(renamed).toEqual(['Migración Vercel v2']);
 
     // Conflict state marks the single-line branch pill without adding a second status row
@@ -748,6 +806,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
         <AsisPlanHeaderBar
           title="Migración Vercel"
           projectName="acme-app"
+          planId="plan-1"
           version={3}
           viewingVersion={2}
           status="waiting"

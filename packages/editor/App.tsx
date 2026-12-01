@@ -9224,14 +9224,19 @@ const App: React.FC = () => {
               headerRef={asisHeaderBarRef}
               title={activePlanTitle}
               projectName={activeProjectName}
-              planId={planner.isUnifiedMode ? undefined : planner.selectedPlanId ?? undefined}
+              planId={planner.selectedPlanId ?? undefined}
               version={activePlanVersion}
               viewingVersion={activeViewingVersion}
               status={activePlanStatus}
               statusLabel={activeStatusLabel}
               hasConflict={Boolean(activeUnifiedConflict)}
               branches={activePlanBranches}
-              canRename={false}
+              canRename={Boolean(activeUnifiedPlan)}
+              onRenameTitle={activeUnifiedPlan ? (title) => {
+                void planner.updatePlan(activeUnifiedPlan.id, { title }).then((updated) => {
+                  if (!updated) showAsisToast('err', 'No se pudo guardar el título');
+                });
+              } : undefined}
               isSettled={activePlanStatus === 'settled'}
               callbackReturnLink={callbackReturnLink}
               showBranchControl={!planner.isUnifiedMode}

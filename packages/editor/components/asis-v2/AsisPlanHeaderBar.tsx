@@ -161,22 +161,28 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   showBranchControl = true,
 }) => {
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{ planId: string | undefined } | null>(null);
+  const isRenaming = canRename && renameTarget !== null && renameTarget.planId === planId;
   const [renameDraft, setRenameDraft] = useState(title);
 
   const popoverId = useId();
   const branchButtonRef = useRef<HTMLButtonElement>(null);
   const branchPopoverRef = useRef<HTMLDivElement>(null);
+  const titleButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreTitleFocus = useRef(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setRenameDraft(title);
-  }, [title]);
+    setRenameTarget(null);
+  }, [planId]);
 
   useEffect(() => {
     if (isRenaming) {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
+    } else if (restoreTitleFocus.current) {
+      restoreTitleFocus.current = false;
+      titleButtonRef.current?.focus();
     }
   }, [isRenaming]);
 
@@ -218,12 +224,12 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   const startRename = () => {
     if (!canRename || !onRenameTitle) return;
     setRenameDraft(title);
-    setIsRenaming(true);
+    setRenameTarget({ planId });
   };
 
   const commitRename = () => {
     const trimmed = renameDraft.trim();
-    setIsRenaming(false);
+    setRenameTarget(null);
     if (!trimmed || trimmed === title) {
       setRenameDraft(title);
       return;
@@ -232,7 +238,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   };
 
   const cancelRename = () => {
-    setIsRenaming(false);
+    setRenameTarget(null);
     setRenameDraft(title);
   };
 
@@ -256,40 +262,32 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             value={renameDraft}
             aria-label="Editar título del plan"
             onChange={(event) => setRenameDraft(event.target.value)}
-            onBlur={commitRename}
+            onBlur={cancelRename}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
+                event.stopPropagation();
+                restoreTitleFocus.current = true;
                 commitRename();
               } else if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
+                restoreTitleFocus.current = true;
                 cancelRename();
               }
             }}
           />
         ) : (
           <div className="asis-v2-title-row">
-            <h2
-              className={`asis-v2-doc-title${canRename && onRenameTitle ? ' is-editable' : ''}`}
-              data-asis-user-title="true"
-              title={projectName ? `${title} · ${projectName}` : title}
-              onClick={canRename && onRenameTitle ? startRename : undefined}
-            >
-              {title}
+            <h2 className="asis-v2-doc-title" title={projectName ? `${title} · ${projectName}` : title}>
+              {canRename && onRenameTitle ? (
+                <button ref={titleButtonRef} type="button" className="asis-v2-title-button" data-asis-user-title="true" onClick={startRename}>
+                  {title}
+                </button>
+              ) : <span data-asis-user-title="true">{title}</span>}
             </h2>
             {planId && onCopyPlanId && <button type="button" className="asis-v2-inline-edit-btn" title={`Copiar ${planId}`} aria-label="Copiar ID del plan" onClick={onCopyPlanId}><AsisV2Icon id="iconoir-copy" size={12} /></button>}
-            {canRename && onRenameTitle && (
-              <button
-                type="button"
-                className="asis-v2-inline-edit-btn"
-                aria-label="Renombrar plan"
-                title="Renombrar plan"
-                onClick={startRename}
-              >
-                <AsisV2Icon id="iconoir-edit-pencil" size={12} />
-              </button>
-            )}
             {onToggleSettle && (
               <button
                 type="button"
