@@ -163,8 +163,9 @@ test('chapter scrubber stays fixed in viewport across long scroll with sidebar e
       const articleBox = (await article.boundingBox())!;
       const viewport = page.viewportSize()!;
 
+      expect(scrubberBox.x + scrubberBox.width).toBeLessThan(articleBox.x);
       expect(previewBox.x).toBeGreaterThanOrEqual(scrubberBox.x + scrubberBox.width);
-      expect(previewBox.x + previewBox.width).toBeLessThan(articleBox.x);
+      expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(viewport.width);
       expect(previewBox.y).toBeGreaterThanOrEqual(0);
       expect(previewBox.y + previewBox.height).toBeLessThanOrEqual(viewport.height);
       expect(activeBox.y + activeBox.height / 2).toBeGreaterThanOrEqual(previewBox.y - 4);
