@@ -70,6 +70,9 @@ export function ChapterScrubber<T extends Chapter>({
   const [placement, setPlacement] = useState({ side, minTop: 0, maxTop: 0, height: 0 });
   const activeIndex = hovered ?? focused ?? -1;
   const activeChapter = chapters[activeIndex] ?? null;
+  const hasActiveMeta = activeChapter
+    ? (typeof activeChapter.meta === 'string' ? activeChapter.meta.trim().length > 0 : Boolean(activeChapter.meta))
+    : false;
   const rovingIndex = clamp(focused ?? currentIndex, 0, last);
   const resolvedSide = placement.side;
 
@@ -184,7 +187,7 @@ export function ChapterScrubber<T extends Chapter>({
         {chapters.map((chapter, index) => {
           const current = index === currentIndex;
           const chapterLabel = [chapter.title, chapter.meta, chapter.description]
-            .filter(part => typeof part === 'string' && part).join('. ');
+            .filter(part => typeof part === 'string' && part.trim().length > 0).join('. ');
           return (
             <button
               key={chapter.id}
@@ -231,7 +234,7 @@ export function ChapterScrubber<T extends Chapter>({
             ...(resolvedSide === 'right' ? { left: peakLength + GAP } : { right: peakLength + GAP }),
           }}
         >
-          {activeChapter.meta && <div className="asis-chapter-meta">{activeChapter.meta}</div>}
+          {hasActiveMeta && <div className="asis-chapter-meta">{activeChapter.meta}</div>}
           <div className="asis-chapter-title">{activeChapter.title}</div>
           {activeChapter.description && <p className="asis-chapter-description">{activeChapter.description}</p>}
         </motion.div>

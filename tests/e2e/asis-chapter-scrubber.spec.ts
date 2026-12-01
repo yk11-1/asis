@@ -43,7 +43,9 @@ test('chapter minimap navigates the plan without obstructing document comments',
     await matrix.hover();
     await expect(preview.locator('.asis-chapter-title')).toHaveText('Matriz de sedes piloto');
     await expect(preview.locator('.asis-chapter-description')).toContainText('Caleta Azul · Catálogo local · Martes 07:00');
-    await expect(preview.locator('.asis-chapter-meta')).toHaveText('Línea 13');
+    await expect(preview.locator('.asis-chapter-meta')).toHaveCount(0);
+    await expect(preview).not.toContainText('Línea');
+    expect(await matrix.getAttribute('aria-label')).not.toContain('Línea');
     await expect(preview).toHaveCSS('pointer-events', 'none');
     await expect.poll(async () => Number(await preview.evaluate(el => getComputedStyle(el).opacity))).toBeGreaterThan(0.99);
     expect((await preview.boundingBox())!.x + (await preview.boundingBox())!.width).toBeLessThan((await article.boundingBox())!.x);
@@ -71,7 +73,10 @@ test('chapter minimap navigates the plan without obstructing document comments',
     await composer.fill('Confirmar el identificador de los comprobantes.');
     await page.getByRole('button', { name: /^(Save|Comment)$/ }).filter({ visible: true }).last().click();
     await continuationOption.hover();
-    await expect(preview.locator('.asis-chapter-meta')).toContainText('1 anotación');
+    await expect(preview.locator('.asis-chapter-meta')).toHaveText('1 anotación');
+    await expect(preview).not.toContainText('Línea');
+    expect(await continuationOption.getAttribute('aria-label')).toContain('1 anotación');
+    expect(await continuationOption.getAttribute('aria-label')).not.toContain('Línea');
 
     await page.locator('#back-to-tree').click();
     await expect(page.locator('#view-tree')).toBeVisible();

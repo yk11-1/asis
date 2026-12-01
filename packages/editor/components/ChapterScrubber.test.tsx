@@ -94,3 +94,31 @@ test.skipIf(typeof document === 'undefined')('keyboard focus previews without ch
   expect(options[1].hasAttribute('aria-current')).toBe(false);
   expect(options[2].getAttribute('aria-selected')).toBe('true');
 });
+
+test.skipIf(typeof document === 'undefined')('omits .asis-chapter-meta and keeps clean aria-label when meta is missing or empty', async () => {
+  const sparseChapters = [
+    { id: 'intro', title: 'Introducción', description: 'Resumen inicial.' },
+    { id: 'empty-meta', title: 'Detalles', description: 'Paso siguiente.', meta: '   ' },
+    { id: 'annotated', title: 'Cierre', description: 'Último tramo.', meta: '1 anotación' },
+  ];
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  await act(async () => root?.render(<ChapterScrubber chapters={sparseChapters} />));
+  const options = Array.from(host.querySelectorAll<HTMLButtonElement>('button'));
+
+  expect(options[0].getAttribute('aria-label')).toBe('Introducción. Resumen inicial.');
+  expect(options[1].getAttribute('aria-label')).toBe('Detalles. Paso siguiente.');
+  expect(options[2].getAttribute('aria-label')).toBe('Cierre. 1 anotación. Último tramo.');
+  for (const option of options) {
+    expect(option.getAttribute('aria-label')).not.toContain('Línea');
+  }
+
+  await act(async () => options[0].focus());
+  expect(host.querySelector('.asis-chapter-preview .asis-chapter-meta')).toBeNull();
+
+  await act(async () => options[1].focus());
+  expect(host.querySelector('.asis-chapter-preview .asis-chapter-meta')).toBeNull();
+
+  await act(async () => options[2].focus());
+  expect(host.querySelector('.asis-chapter-preview .asis-chapter-meta')?.textContent).toBe('1 anotación');
+});

@@ -10,7 +10,7 @@ export interface PlanChapter {
   blockId: string;
   title: string;
   description?: string;
-  meta: string;
+  meta?: string;
   level: number;
 }
 
@@ -157,12 +157,13 @@ export function derivePlanChapters(blocks: Block[], annotations: Annotation[], a
       ? prose.find(text => text !== lead)
       : prose[1] ?? (lead !== title ? lead : undefined);
     const count = (byItem.get(itemIndex)?.length ?? 0) + (itemIndex === 0 ? globals.length : 0);
+    const meta = count > 0 ? `${count} ${count === 1 ? 'anotación' : 'anotaciones'}` : undefined;
     return {
       id: block.id,
       blockId: block.id,
       title,
       ...(preview ? { description: clip(preview, 180) } : {}),
-      meta: `Línea ${block.startLine}` + (count ? ` · ${count} ${count === 1 ? 'anotación' : 'anotaciones'}` : ''),
+      ...(meta ? { meta } : {}),
       level,
     };
   });

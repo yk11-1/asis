@@ -101,9 +101,10 @@ describe('derivePlanChapters', () => {
     const { chapters, currentIndex, chapterIndexByBlockId } = derivePlanChapters(blocks, annotations, child.id);
     expect(chapters).toHaveLength(24);
     expect(chapters[currentIndex].blockId).toBe(parent.id);
-    expect(chapters[currentIndex].meta).toContain('2 anotaciones');
-    expect(chapters[chapterIndexByBlockId.get(next.id)!].meta).not.toContain('anotaci');
-    expect(chapters[0].meta).toContain('1 anotación');
+    expect(chapters[currentIndex].meta).toBe('2 anotaciones');
+    expect(chapters[chapterIndexByBlockId.get(next.id)!].meta).toBeUndefined();
+    expect(chapters[0].meta).toBe('1 anotación');
+    expect(chapters.every(chapter => !chapter.meta?.includes('Línea'))).toBe(true);
   });
 
   test('plain previews use readable paragraphs, list items and table rows', () => {
@@ -132,6 +133,7 @@ describe('derivePlanChapters', () => {
     const { chapters, currentIndex } = derivePlanChapters(blocks, [], anchor.id);
     expect(chapters[currentIndex].blockId).toBe(anchor.id);
     expect(chapters[currentIndex].description).toContain('Caleta Azul');
+    expect(chapters.every(chapter => chapter.meta === undefined)).toBe(true);
     expect(chapters.at(-1)?.title).toBe('Cierre — Informe del Concejo');
 
     const continuity = chapters.findIndex(chapter => chapter.title === 'Ensayo de continuidad sin cortes');
