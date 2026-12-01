@@ -2633,43 +2633,98 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
     restorePlannerGlobals();
   });
 
-  test.skipIf(!hasDom)('round feedback opens only on a clean click and closes with Escape', async () => {
-    const before = 'Keep this.\n\nOld sentence.\n\nRemove this.';
-    const markdown = 'Keep this.\n\nNew sentence.';
+  test.skipIf(!hasDom)('round feedback opens only from the explicit pill via click or keyboard and leaves highlighted text purely visual', async () => {
+    const before = 'Keep **alpha** and old phrase.\n\nOld sentence.\n\n> Quoted old claim.\n\nRemove this.\n\nKeep trailing.';
+    const markdown = 'Keep **alpha** and **new phrase**.\n\nNew sentence.\n\n> Quoted revised claim.\n\nKeep trailing.\n\nAdded without note.';
     host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
-    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'f', version: 1, feedback: '', annotations: [{ id: 'a', type: 'COMMENT', originalText: 'Old sentence.', text: 'Change it' }, { id: 'b', type: 'DELETION', originalText: 'Remove this.' }] }]} />));
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'f', version: 1, feedback: 'Fallback round note', annotations: [{ id: 'a', type: 'COMMENT', originalText: 'old phrase', text: 'Clarify inline phrase' }, { id: 'b', type: 'COMMENT', originalText: 'Old sentence.', text: 'Change it' }, { id: 'q', type: 'COMMENT', originalText: 'old claim', text: 'Tighten quote' }, { id: 'd', type: 'DELETION', originalText: 'Remove this.' }] }]} />));
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    const highlight = host.querySelector<HTMLElement>('[data-asis-round-interactive="true"]');
-    expect(highlight).not.toBeNull();
-    const selection = spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection);
-    await act(async () => highlight!.click());
+    expect(host.querySelector('[data-asis-round-interactive]')).toBeNull();
+
+    // Highlighted text (inline + mixed bold + blockquote) stays purely visual.
+    const inlineHl = host.querySelector<HTMLElement>('.asis-round-hl.asis-round-r1')!;
+    expect(inlineHl.getAttribute('role')).toBeNull();
+    expect(inlineHl.getAttribute('tabindex')).toBeNull();
+    const boldInsideHl = inlineHl.querySelector<HTMLElement>('strong')!;
+    expect(boldInsideHl.textContent).toBe('new phrase');
+    await act(async () => boldInsideHl.click());
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    selection.mockRestore();
-    await act(async () => highlight!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+
+    const quote = host.querySelector<HTMLElement>('blockquote')!;
+    expect(quote.getAttribute('role')).toBeNull();
+    expect(quote.getAttribute('tabindex')).toBeNull();
+    const quoteHl = quote.querySelector<HTMLElement>('.asis-round-hl.asis-round-r1')!;
+    expect(quoteHl.getAttribute('role')).toBeNull();
+    await act(async () => quoteHl.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+
+    // Added paragraph without exact annotation has a decorative badge, never an interactive pill.
+    const addedParagraph = [...host.querySelectorAll<HTMLElement>('p.asis-round-block')].find(p => p.textContent?.includes('Added without note.'))!;
+    expect(addedParagraph).toBeDefined();
+    expect(addedParagraph.getAttribute('role')).toBeNull();
+    expect(addedParagraph.querySelector('button[data-asis-round-trigger]')).toBeNull();
+    expect(addedParagraph.querySelector('span.asis-round-block-badge')?.getAttribute('aria-hidden')).toBe('true');
+
+    // Explicit inline pill toggles via keyboard (Enter / Space) and click, and closes with Escape.
+    const inlinePill = inlineHl.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+    expect(inlinePill).not.toBeNull();
+    expect(inlinePill.hasAttribute('data-pinpoint-ignore')).toBe(true);
+    expect(inlinePill.classList.contains('annotation-exclude')).toBe(true);
+    expect(inlinePill.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => inlinePill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(inlinePill.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Clarify inline phrase');
+    const repeatEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    await act(async () => { inlinePill.dispatchEvent(repeatEnter); });
+    expect(repeatEnter.defaultPrevented).toBe(true);
+    expect(inlinePill.getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('[data-asis-round-why-card]')).not.toBeNull();
-    await act(async () => highlight!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+    await act(async () => inlinePill.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })));
+    expect(inlinePill.getAttribute('aria-expanded')).toBe('false');
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    await act(async () => {
-      highlight!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 }));
-      highlight!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 25, clientY: 10 }));
-      highlight!.click();
-    });
+    const repeatSpace = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    await act(async () => { inlinePill.dispatchEvent(repeatSpace); });
+    expect(repeatSpace.defaultPrevented).toBe(true);
+    expect(inlinePill.getAttribute('aria-expanded')).toBe('false');
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    await act(async () => highlight!.click());
+
+    // Blockquote explicit pill opens its exact why card.
+    const quotePill = quoteHl.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+    expect(quotePill).not.toBeNull();
+    await act(async () => quotePill.click());
+    expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Tighten quote');
+    await act(async () => quotePill.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+
+    // Second paragraph pill opens, verifies no strikethrough, and closes with Escape.
+    const sentenceParagraph = [...host.querySelectorAll<HTMLElement>('p')].find(p => p.textContent?.includes('sentence.'))!;
+    const sentencePill = sentenceParagraph.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+    await act(async () => sentencePill.click());
     expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Change it');
     expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Old sentence.');
     expect(window.getComputedStyle(host.querySelector('[data-asis-round-why-card]')!).textDecorationLine).not.toContain('line-through');
-    await act(async () => highlight!.click());
-    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    await act(async () => highlight!.click());
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+
     await act(async () => host!.querySelector<HTMLElement>('[data-asis-round-removed-chip]')!.click());
     expect(host.querySelector('[data-asis-round-why-card]')?.textContent).toContain('Remove this.');
     expect(host.querySelector('del')).toBeNull();
     await act(async () => host!.querySelector<HTMLElement>('[data-round-filter="clean"]')!.click());
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
     expect(host.querySelector('[data-asis-round-removed-chip]')).toBeNull();
+    expect(host.querySelector('button[data-asis-round-trigger]')).toBeNull();
+  });
+
+  test.skipIf(!hasDom)('mixed inline rounds only make pills interactive when exact feedback exists for that round', async () => {
+    const v1 = 'Keep old-alpha and old-beta steady.';
+    const v2 = 'Keep new-alpha and old-beta steady.';
+    const v3 = 'Keep new-alpha and new-beta steady.';
+    host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(v3)} markdown={v3} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: v1 }, { version: 2, plan: v2, round: 1 }, { version: 3, plan: v3, round: 2 }]} roundFeedbackHistory={[{ id: 'f1', version: 1, feedback: '', annotations: [{ id: 'a1', type: 'COMMENT', originalText: 'old-alpha', text: 'Update alpha' }] }, { id: 'f2', version: 2, feedback: 'Unmatched round note' }]} />));
+    expect(host.querySelector('button[data-asis-round-trigger="1"]')).not.toBeNull();
+    expect(host.querySelector('button[data-asis-round-trigger="2"]')).toBeNull();
+    expect(host.querySelector('.asis-round-hl.asis-round-r2 > sup.asis-round-badge')).not.toBeNull();
   });
 
   test.skipIf(!hasDom)('a deletion-only round groups removed points and clean mode hides them', async () => {
@@ -2688,15 +2743,21 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
     expect(host.querySelector('[data-asis-round-removed-chip]')).toBeNull();
   });
 
-  test.skipIf(!hasDom)('a highlighted code block opens its feedback below the block', async () => {
+  test.skipIf(!hasDom)('a highlighted code block opens its exact feedback below the block only from its pill', async () => {
     const before = '```ts\nconst old = 1;\n```';
     const markdown = '```ts\nconst newer = 1;\n```';
     host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
-    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'code', version: 1, feedback: '', annotations: [{ id: 'a', type: 'COMMENT', originalText: 'const old = 1;', text: 'Rename the variable' }] }]} />));
-    const block = host.querySelector<HTMLElement>('.asis-round-block[data-asis-round-interactive="true"]');
+    await act(async () => root!.render(<Viewer blocks={parseMarkdownToBlocks(markdown)} markdown={markdown} annotations={[]} onAddAnnotation={() => {}} onSelectAnnotation={() => {}} selectedAnnotationId={null} mode="comment" inputMethod="drag" taterMode={false} stickyActions={false} disableCodePathValidation roundSnapshots={[{ version: 1, plan: before }, { version: 2, plan: markdown, round: 1 }]} roundFeedbackHistory={[{ id: 'code', version: 1, feedback: '', annotations: [{ id: 'c1', type: 'COMMENT', originalText: 'const old = 1;', text: 'Rename the variable' }] }]} />));
+    const block = host.querySelector<HTMLElement>('.asis-round-block');
     expect(block).not.toBeNull();
+    expect(block!.getAttribute('role')).toBeNull();
     await act(async () => block!.click());
+    expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
+    const pill = block!.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+    expect(pill).not.toBeNull();
+    await act(async () => pill.click());
     expect(block!.nextElementSibling?.getAttribute('data-asis-round-why-card')).toBe('true');
+    expect(block!.nextElementSibling?.textContent).toContain('Rename the variable');
   });
 
   test.skipIf(!hasDom)('unmatched highlighted blocks and global notes never open a massive round feedback card', async () => {
@@ -2728,19 +2789,19 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
         }]}
       />,
     ));
-    const interactive = [...host.querySelectorAll<HTMLElement>('[data-asis-round-interactive="true"]')];
-    expect(interactive).toHaveLength(1);
-    expect(interactive[0]!.textContent).toContain('New');
+    const triggers = [...host.querySelectorAll<HTMLButtonElement>('button[data-asis-round-trigger]')];
+    expect(triggers).toHaveLength(1);
+    expect(triggers[0]!.closest('[data-block-id]')?.textContent).toContain('New');
     const unmatchedHighlight = [...host.querySelectorAll<HTMLElement>('.asis-round-hl')].find(el => el.textContent?.includes('new'));
     expect(unmatchedHighlight).toBeDefined();
-    expect(unmatchedHighlight?.getAttribute('data-asis-round-interactive')).toBeNull();
+    expect(unmatchedHighlight?.closest('[data-block-id]')?.querySelector('button[data-asis-round-trigger]')).toBeNull();
     const addedBlock = [...host.querySelectorAll<HTMLElement>('.asis-round-block')].find(el => el.textContent?.includes('Added paragraph in R1.'));
     expect(addedBlock).toBeDefined();
-    expect(addedBlock?.getAttribute('data-asis-round-interactive')).toBeNull();
+    expect(addedBlock?.querySelector('button[data-asis-round-trigger]')).toBeNull();
     await act(async () => unmatchedHighlight!.click());
     await act(async () => addedBlock!.click());
     expect(host.querySelector('[data-asis-round-why-card]')).toBeNull();
-    await act(async () => interactive[0]!.click());
+    await act(async () => triggers[0]!.click());
     const card = host.querySelector('[data-asis-round-why-card]');
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain('Ronda 1 · v1 -> v2');

@@ -13,7 +13,7 @@ import { computeListIndices, extractFrontmatter, groupBlocks, selectionSourceLin
 import { buildHeadingSlugMap } from '../utils/slugify';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { getRichCopyEnabled } from '../utils/richCopyPolicy';
-import { BlockRenderer } from './BlockRenderer';
+import { BlockRenderer, RoundBadge } from './BlockRenderer';
 import {
   computeRoundHighlights,
   isRoundHighlightVisible,
@@ -2018,40 +2018,19 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, []);
-  const suppressNextRoundClickRef = useRef(false);
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    let down: { x: number; y: number } | null = null;
-    let clearTimer: ReturnType<typeof setTimeout> | undefined;
-    const onDown = (event: MouseEvent | PointerEvent) => {
-      down = { x: event.clientX, y: event.clientY };
-      suppressNextRoundClickRef.current = false;
-      if (clearTimer) clearTimeout(clearTimer);
-    };
-    const onUp = (event: MouseEvent) => {
-      if (!down) return;
-      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4;
-      down = null;
-      if (moved || window.getSelection()?.isCollapsed === false) {
-        suppressNextRoundClickRef.current = true;
-        clearTimer = setTimeout(() => { suppressNextRoundClickRef.current = false; }, 0);
-      }
-    };
-    container.addEventListener('pointerdown', onDown, true);
-    container.addEventListener('mousedown', onDown, true);
-    container.addEventListener('mouseup', onUp, true);
-    return () => {
-      container.removeEventListener('pointerdown', onDown, true);
-      container.removeEventListener('mousedown', onDown, true);
-      container.removeEventListener('mouseup', onUp, true);
-      if (clearTimer) clearTimeout(clearTimer);
-    };
-  }, []);
+  const isExactRoundFeedbackItem = (item: RoundFeedbackItem): boolean =>
+    !('matchKind' in item) || (item as { matchKind?: string }).matchKind === 'exact';
+  const getExactBlockRoundFeedback = (blockId: string, round?: number): readonly RoundFeedbackItem[] => {
+    const items = roundFeedbackContext?.byBlockId.get(blockId);
+    if (!items?.length) return [];
+    return items.filter(item => isExactRoundFeedbackItem(item) && (round === undefined || item.round === round));
+  };
+  const getInspectableRoundsForBlock = (blockId: string): readonly number[] | undefined => {
+    const rounds = [...new Set(getExactBlockRoundFeedback(blockId).map(item => item.round))];
+    return rounds.length > 0 ? rounds : undefined;
+  };
   const inspectRound = (blockId: string, round: number) => {
-    if (suppressNextRoundClickRef.current) { suppressNextRoundClickRef.current = false; return; }
-    if (toolbarState) return;
-    if (!roundFeedbackContext?.byBlockId.get(blockId)?.some(item => item.round === round)) return;
+    if (!getExactBlockRoundFeedback(blockId, round).length) return;
     setActiveRoundInspect(prev => prev?.kind === 'block' && prev.blockId === blockId && prev.round === round ? null : { kind: 'block', blockId, round });
   };
   const whyCard = (items: readonly (RoundFeedbackItem | RoundRemovedItem)[]) => {
@@ -2064,7 +2043,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     </div>;
   };
   const afterRoundBlock = (blockId: string | null) => <>
-    {blockId && activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && whyCard((roundFeedbackContext?.byBlockId.get(blockId) ?? []).filter(item => item.round === activeRoundInspect.round))}
+    {blockId && activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && whyCard(getExactBlockRoundFeedback(blockId, activeRoundInspect.round))}
     {availableRounds.filter(round => isRoundHighlightVisible(round, activeRoundFilter)).map(round => {
       const items = (roundFeedbackContext?.removedByAnchorBlockId.get(blockId) ?? []).filter(item => item.round === round);
       if (!items.length) return null;
@@ -2082,31 +2061,22 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     const r = hl.wholeBlockRound;
     const palette = roundPaletteIndex(r);
     const active = isRoundHighlightVisible(r, activeRoundFilter);
-    const interactive = active && roundFeedbackContext?.byBlockId.get(blockId)?.some(item => item.round === r);
+    const interactive = active && getExactBlockRoundFeedback(blockId, r).length > 0;
     return (
       <React.Fragment key={`round-wrap-${blockId}`}><div
         className={`relative asis-round-block asis-round-r${palette}`}
         data-asis-round={String(r)}
         data-asis-round-block={String(r)}
         data-asis-round-active={active ? 'true' : 'false'}
-        data-asis-round-interactive={interactive ? 'true' : undefined}
-        role={interactive ? 'button' : undefined}
-        tabIndex={interactive ? 0 : undefined}
-        aria-expanded={interactive ? activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && activeRoundInspect.round === r : undefined}
-        onKeyDown={interactive ? event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); inspectRound(blockId, r); } } : undefined}
-        onClick={interactive ? event => {
-          if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
-          event.stopPropagation(); inspectRound(blockId, r);
-        } : undefined}
       >
         {node}
-        <span
-          className="asis-round-block-badge annotation-exclude select-none"
-          data-pinpoint-ignore=""
-          aria-hidden="true"
-        >
-          R{r}
-        </span>
+        <RoundBadge
+          round={r}
+          variant="block"
+          interactive={interactive}
+          expanded={activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === blockId && activeRoundInspect.round === r}
+          onInspect={() => inspectRound(blockId, r)}
+        />
       </div>{afterRoundBlock(blockId)}</React.Fragment>
     );
   };
@@ -2289,7 +2259,9 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
               const indices = computeListIndices(group.blocks);
               return (
                 <div key={group.key} data-pinpoint-group="list" className="py-1 -mx-2 px-2">
-                  {group.blocks.map((block, i) => (
+                  {group.blocks.map((block, i) => {
+                    const inspectableRounds = getInspectableRoundsForBlock(block.id);
+                    return (
                     <React.Fragment key={block.id}><BlockRenderer
                       imageBaseDir={imageBaseDir}
                       onImageClick={onBlockImageClick}
@@ -2297,8 +2269,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                       block={block}
                       roundHighlight={roundHighlights?.byBlockId.get(block.id)}
                       activeRoundFilter={activeRoundFilter}
-                      onInspectRound={roundFeedbackContext?.byBlockId.has(block.id) ? inspectRound : undefined}
-                      inspectableRounds={roundFeedbackContext?.byBlockId.get(block.id)?.map(item => item.round)}
+                      onInspectRound={inspectableRounds ? inspectRound : undefined}
+                      inspectableRounds={inspectableRounds}
                       inspectedRound={activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === block.id ? activeRoundInspect.round : null}
                       orderedIndex={indices[i]}
                       onOpenLinkedDoc={onOpenLinkedDoc}
@@ -2310,7 +2282,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                       headingAnchorId={headingSlugMap.get(block.id)}
                       onNavigateAnchor={scrollToAnchor}
                     />{afterRoundBlock(block.id)}</React.Fragment>
-                  ))}
+                    );
+                  })}
                 </div>
               );
             })()
@@ -2458,6 +2431,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   </div>
                 );
               }
+              const inspectableRounds = getInspectableRoundsForBlock(group.block.id);
               const rendered = (
                 <BlockRenderer
                   imageBaseDir={imageBaseDir}
@@ -2466,8 +2440,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   block={group.block}
                   roundHighlight={roundHighlights?.byBlockId.get(group.block.id)}
                   activeRoundFilter={activeRoundFilter}
-                  onInspectRound={roundFeedbackContext?.byBlockId.has(group.block.id) ? inspectRound : undefined}
-                  inspectableRounds={roundFeedbackContext?.byBlockId.get(group.block.id)?.map(item => item.round)}
+                  onInspectRound={inspectableRounds ? inspectRound : undefined}
+                  inspectableRounds={inspectableRounds}
                   inspectedRound={activeRoundInspect?.kind === 'block' && activeRoundInspect.blockId === group.block.id ? activeRoundInspect.round : null}
                   onOpenLinkedDoc={onOpenLinkedDoc}
                   onOpenCodeFile={onOpenCodeFile}

@@ -66,7 +66,10 @@ test('Planner keeps round colors and feedback context across live versions and r
   const chip = article.locator('[data-asis-round-removed-chip]');
   const card = article.locator('[data-asis-round-why-card="true"]');
   const r1 = article.locator('.asis-round-hl.asis-round-r1').filter({ hasText: 'JSON local' });
+  const r1Pill = r1.locator('button[data-asis-round-trigger="1"]');
   const r2 = article.locator('.asis-round-hl.asis-round-r2').filter({ hasText: 'automáticamente' });
+  const r2Pill = r2.locator('button[data-asis-round-trigger="2"]');
+  const addedBlock = article.locator('.asis-round-block.asis-round-r1').filter({ hasText: added });
   const current = (text: string) => article.getByText(text, { exact: true });
   const closeCard = async () => {
     await page.keyboard.press('Escape');
@@ -108,7 +111,10 @@ test('Planner keeps round colors and feedback context across live versions and r
     expect(second).toMatchObject({ version: 2, planId: first.planId, activeClients: 1 });
     await expect(r1).toBeVisible();
     await expect(r1).toHaveAttribute('data-asis-round-active', 'true');
-    await expect(article.locator('.asis-round-block.asis-round-r1').filter({ hasText: added })).toBeVisible();
+    await expect(r1).not.toHaveAttribute('role', 'button');
+    await expect(r1Pill).toBeVisible();
+    await expect(addedBlock).toBeVisible();
+    await expect(addedBlock.locator('button[data-asis-round-trigger]')).toHaveCount(0);
     await expect(chip).toHaveCount(1);
     await expect(chip).toBeVisible();
     await expect(article.getByText(redis, { exact: true })).toHaveCount(0);
@@ -119,8 +125,32 @@ test('Planner keeps round colors and feedback context across live versions and r
     await expect(bar.locator('.asis-round-dot')).toHaveCSS('background-color', 'rgb(37, 99, 235)');
     await capture('02-v2-r1-azul-instantaneo.png');
 
-    await showWhy(r1, memoryWhy, 'En v1 decía: "en memoria"');
+    // Only the explicit small pill opens/closes the exact why card (click + keyboard, including repeat).
+    await showWhy(r1Pill, memoryWhy, 'En v1 decía: "en memoria"');
     await capture('03-v2-clic-por-que-r1.png');
+    await closeCard();
+
+    await r1Pill.focus();
+    await page.keyboard.down('Enter');
+    await expect(card).toBeVisible();
+    await expect(r1Pill).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.down('Enter');
+    await expect(card).toBeVisible();
+    await expect(r1Pill).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.up('Enter');
+    await expect(card).toBeVisible();
+
+    await page.keyboard.down('Space');
+    await expect(card).toHaveCount(0);
+    await expect(r1Pill).toHaveAttribute('aria-expanded', 'false');
+    await page.keyboard.down('Space');
+    await expect(card).toHaveCount(0);
+    await expect(r1Pill).toHaveAttribute('aria-expanded', 'false');
+    await page.keyboard.up('Space');
+    await expect(card).toHaveCount(0);
+
+    await page.keyboard.press('Space');
+    await expect(card).toBeVisible();
     await closeCard();
 
     await showWhy(chip, redisWhy, `En v1 decía: "${redis}"`);
@@ -167,11 +197,14 @@ test('Planner keeps round colors and feedback context across live versions and r
     await expect(chip).toBeVisible();
     await filter('R2');
     await expect(r1).toHaveAttribute('data-asis-round-active', 'false');
+    await expect(r1Pill).toHaveCount(0);
     await expect(r2).toHaveAttribute('data-asis-round-active', 'true');
+    await expect(r2Pill).toBeVisible();
     await expect(chip).toHaveCount(0);
-    await showWhy(r2, automationWhy, 'En v2 decía: "manualmente"');
+    await showWhy(r2Pill, automationWhy, 'En v2 decía: "manualmente"');
     await filter('Limpia');
     await expect(article.locator('[data-asis-round-active="true"]')).toHaveCount(0);
+    await expect(article.locator('button[data-asis-round-trigger]')).toHaveCount(0);
     await expect(r1).toHaveAttribute('data-asis-round-active', 'false');
     await expect(r2).toHaveAttribute('data-asis-round-active', 'false');
     await expect(chip).toHaveCount(0);
@@ -189,7 +222,7 @@ test('Planner keeps round colors and feedback context across live versions and r
     await expect(r1).toHaveAttribute('data-asis-round-active', 'true');
     await expect(r2).toHaveAttribute('data-asis-round-active', 'true');
     await expect(chip).toBeVisible();
-    await showWhy(r1, memoryWhy, 'En v1 decía: "en memoria"');
+    await showWhy(r1Pill, memoryWhy, 'En v1 decía: "en memoria"');
     await closeCard();
     expect(readFileSync(filePath, 'utf8')).toBe(v4);
 
@@ -208,7 +241,7 @@ test('Planner keeps round colors and feedback context across live versions and r
   }
 });
 
-test('Select mode click opens why card while drag-select opens annotation toolbar, and deletion-only round shows filter bar', async ({ page }) => {
+test('Explicit round pill opens why card while drag-select opens annotation toolbar, and deletion-only round shows filter bar', async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.emulateMedia({ colorScheme: 'light' });
@@ -258,9 +291,11 @@ test('Select mode click opens why card while drag-select opens annotation toolba
     const replaced = `# Plan de limpieza\n\nConservar almacenamiento en formato JSON.\n`;
     await publish(replaced);
     const r2 = article.locator('.asis-round-hl.asis-round-r2').filter({ hasText: 'en formato JSON' });
+    const r2Pill = r2.locator('button[data-asis-round-trigger="2"]');
     await expect(r2).toBeVisible();
-    // Select mode clean click opens the why card without selecting the word.
-    await r2.click();
+    await expect(r2Pill).toBeVisible();
+    // Explicit pill opens the why card via click and keyboard; Escape closes it.
+    await r2Pill.click();
     await expect(card).toBeVisible();
     await expect(card).toContainText('Aclarar formato JSON');
     await expect(card.locator('.asis-round-previous')).toHaveText('En v2 decía: "local"');

@@ -46,6 +46,60 @@ export interface RoundInlineProps {
   onNavigateAnchor?: (hash: string) => void;
 }
 
+export const RoundBadge: React.FC<{
+  round: number;
+  variant: 'inline' | 'block';
+  interactive: boolean;
+  expanded: boolean;
+  onInspect?: () => void;
+}> = ({ round, variant, interactive, expanded, onInspect }) => {
+  const baseClass = variant === 'inline' ? 'asis-round-badge' : 'asis-round-block-badge';
+  if (!interactive || !onInspect) {
+    const Tag = variant === 'inline' ? 'sup' : 'span';
+    return (
+      <Tag
+        className={`${baseClass} annotation-exclude select-none`}
+        data-pinpoint-ignore=""
+        aria-hidden="true"
+      >
+        R{round}
+      </Tag>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={`${baseClass} asis-round-badge-trigger annotation-exclude select-none`}
+      data-asis-round-trigger={String(round)}
+      data-pinpoint-ignore=""
+      aria-expanded={expanded}
+      aria-label={`Ver feedback de la ronda R${round}`}
+      title={`Ver feedback de la ronda R${round}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onInspect();
+      }}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) onInspect();
+        }
+      }}
+      onKeyUp={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
+      R{round}
+    </button>
+  );
+};
+
 export const RoundInlineSegments: React.FC<{
   segments: readonly RoundInlineSegment[];
   activeRoundFilter: RoundFilter;
@@ -66,31 +120,24 @@ export const RoundInlineSegments: React.FC<{
       }
       const palette = roundPaletteIndex(seg.round);
       const active = isRoundHighlightVisible(seg.round, activeRoundFilter);
-      const interactive = active && onInspectRound && blockId && (!inspectableRounds || inspectableRounds.includes(seg.round));
+      const interactive = Boolean(
+        active && onInspectRound && blockId && (!inspectableRounds || inspectableRounds.includes(seg.round)),
+      );
       return (
         <span
           key={idx}
           className={`asis-round-hl asis-round-r${palette}`}
           data-asis-round={String(seg.round)}
           data-asis-round-active={active ? 'true' : 'false'}
-          data-asis-round-interactive={interactive ? 'true' : undefined}
-          role={interactive ? 'button' : undefined}
-          tabIndex={interactive ? 0 : undefined}
-          aria-expanded={interactive ? inspectedRound === seg.round : undefined}
-          onKeyDown={interactive ? event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound!(blockId!, seg.round!); } } : undefined}
-          onClick={interactive ? (event) => {
-            if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
-            event.stopPropagation(); onInspectRound!(blockId!, seg.round!);
-          } : undefined}
         >
           <InlineMarkdown {...inlineProps} text={seg.text} />
-          <sup
-            className="asis-round-badge annotation-exclude select-none"
-            data-pinpoint-ignore=""
-            aria-hidden="true"
-          >
-            R{seg.round}
-          </sup>
+          <RoundBadge
+            round={seg.round}
+            variant="inline"
+            interactive={interactive}
+            expanded={inspectedRound === seg.round}
+            onInspect={onInspectRound && blockId ? () => onInspectRound(blockId, seg.round!) : undefined}
+          />
         </span>
       );
     })}
@@ -109,31 +156,22 @@ const wholeBlockRoundAttrs = (
   if (r == null) return { className: '', attrs: {} as Record<string, string | undefined>, badge: null as React.ReactNode };
   const palette = roundPaletteIndex(r);
   const active = isRoundHighlightVisible(r, activeRoundFilter);
-  const interactive = active && onInspectRound && (!inspectableRounds || inspectableRounds.includes(r));
+  const interactive = Boolean(active && onInspectRound && (!inspectableRounds || inspectableRounds.includes(r)));
   return {
     className: ` asis-round-block asis-round-r${palette}`,
     attrs: {
       'data-asis-round': String(r),
       'data-asis-round-block': String(r),
       'data-asis-round-active': active ? 'true' : 'false',
-      'data-asis-round-interactive': interactive ? 'true' : undefined,
-      role: interactive ? 'button' : undefined,
-      tabIndex: interactive ? 0 : undefined,
-      'aria-expanded': interactive ? inspectedRound === r : undefined,
-      onKeyDown: interactive ? (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound!(blockId, r); } } : undefined,
-      onClick: interactive ? (event: React.MouseEvent) => {
-        if (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false) return;
-        event.stopPropagation(); onInspectRound!(blockId, r);
-      } : undefined,
     },
     badge: (
-      <span
-        className="asis-round-block-badge annotation-exclude select-none"
-        data-pinpoint-ignore=""
-        aria-hidden="true"
-      >
-        R{r}
-      </span>
+      <RoundBadge
+        round={r}
+        variant="block"
+        interactive={interactive}
+        expanded={inspectedRound === r}
+        onInspect={onInspectRound ? () => onInspectRound(blockId, r) : undefined}
+      />
     ),
   };
 };

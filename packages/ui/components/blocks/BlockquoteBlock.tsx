@@ -7,7 +7,7 @@ import { Callout } from './Callout';
 // BlockRenderer renders this, and this renders the quote's inner blocks with
 // BlockRenderer: a cycle that only meets at render time, after both modules
 // have loaded (the QuestionContext precedent).
-import { BlockRenderer, RoundInlineSegments } from '../BlockRenderer';
+import { BlockRenderer, RoundBadge, RoundInlineSegments } from '../BlockRenderer';
 import {
   isRoundHighlightVisible,
   roundPaletteIndex,
@@ -106,32 +106,29 @@ export const BlockquoteBlock: React.FC<BlockquoteBlockProps> = ({
 
   const wholeRound = roundHighlight?.wholeBlockRound;
   const wholeClass = wholeRound != null ? ` asis-round-block asis-round-r${roundPaletteIndex(wholeRound)}` : '';
+  const wholeActive = wholeRound != null && isRoundHighlightVisible(wholeRound, activeRoundFilter);
+  const wholeInteractive = Boolean(
+    wholeActive &&
+      onInspectRound &&
+      (!inspectableRounds || inspectableRounds.includes(wholeRound!)),
+  );
   const wholeAttrs =
     wholeRound != null
       ? {
           'data-asis-round': String(wholeRound),
           'data-asis-round-block': String(wholeRound),
-          'data-asis-round-active': isRoundHighlightVisible(wholeRound, activeRoundFilter) ? 'true' : 'false',
-          'data-asis-round-interactive': isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 'true' : undefined,
-          role: isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 'button' : undefined,
-          tabIndex: isRoundHighlightVisible(wholeRound, activeRoundFilter) && onInspectRound && (!inspectableRounds || inspectableRounds.includes(wholeRound)) ? 0 : undefined,
-          'aria-expanded': onInspectRound ? inspectedRound === wholeRound : undefined,
-          onKeyDown: (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && onInspectRound && isRoundHighlightVisible(wholeRound, activeRoundFilter) && (!inspectableRounds || inspectableRounds.includes(wholeRound)) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); onInspectRound(block.id, wholeRound); } },
-          onClick: (event: React.MouseEvent) => {
-            if (!onInspectRound || !isRoundHighlightVisible(wholeRound, activeRoundFilter) || (inspectableRounds && !inspectableRounds.includes(wholeRound)) || (typeof window !== 'undefined' && window.getSelection()?.isCollapsed === false)) return;
-            event.stopPropagation(); onInspectRound(block.id, wholeRound);
-          },
+          'data-asis-round-active': wholeActive ? 'true' : 'false',
         }
       : {};
   const wholeBadge =
     wholeRound != null ? (
-      <span
-        className="asis-round-block-badge annotation-exclude select-none"
-        data-pinpoint-ignore=""
-        aria-hidden="true"
-      >
-        R{wholeRound}
-      </span>
+      <RoundBadge
+        round={wholeRound}
+        variant="block"
+        interactive={wholeInteractive}
+        expanded={inspectedRound === wholeRound}
+        onInspect={onInspectRound ? () => onInspectRound(block.id, wholeRound) : undefined}
+      />
     ) : null;
 
   if (atCap || isProseQuote(inner)) {

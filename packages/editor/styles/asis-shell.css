@@ -4828,8 +4828,38 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   padding-bottom: 0.35em;
 }
 
-.asis-round-hl[data-asis-round-interactive="true"],
-.asis-round-block[data-asis-round-interactive="true"] { cursor: pointer; }
+.asis-round-badge-trigger {
+  appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid var(--round-border);
+  background: var(--asis-surface);
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.asis-round-badge.asis-round-badge-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  border-radius: 999px;
+  opacity: 0.95;
+}
+.asis-round-r1 > .asis-round-badge-trigger { --round-color: var(--asis-r1-dot); --round-border: var(--asis-r1-border); --round-bg: var(--asis-r1-bg); }
+.asis-round-r2 > .asis-round-badge-trigger { --round-color: var(--asis-r2-dot); --round-border: var(--asis-r2-border); --round-bg: var(--asis-r2-bg); }
+.asis-round-r3 > .asis-round-badge-trigger { --round-color: var(--asis-r3-dot); --round-border: var(--asis-r3-border); --round-bg: var(--asis-r3-bg); }
+.asis-round-r4 > .asis-round-badge-trigger { --round-color: var(--asis-r4-dot); --round-border: var(--asis-r4-border); --round-bg: var(--asis-r4-bg); }
+.asis-round-hl > .asis-round-badge-trigger:hover,
+.asis-round-hl > .asis-round-badge-trigger[aria-expanded="true"],
+.asis-round-block > .asis-round-badge-trigger:hover,
+.asis-round-block > .asis-round-badge-trigger[aria-expanded="true"] {
+  background: var(--round-bg);
+  opacity: 1;
+}
+.asis-round-badge-trigger:focus-visible {
+  outline: 2px solid var(--round-color);
+  outline-offset: 1px;
+  opacity: 1;
+}
 .asis-round-why-card, .asis-round-removed-chip { --round-color: var(--asis-r1-dot); --round-border: var(--asis-r1-border); }
 .asis-round-why-card.asis-round-r2, .asis-round-removed-chip.asis-round-r2 { --round-color: var(--asis-r2-dot); --round-border: var(--asis-r2-border); }
 .asis-round-why-card.asis-round-r3, .asis-round-removed-chip.asis-round-r3 { --round-color: var(--asis-r3-dot); --round-border: var(--asis-r3-border); }
