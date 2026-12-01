@@ -30,7 +30,20 @@ function Harness({ enabled = true, clicksEnabled = true, annotationUiOpen = fals
     <div>
       <div ref={containerRef} data-testid="doc">
         <p>{TEXT}</p>
-        <p><span data-asis-round-interactive="true">round words</span> <a href="#x">linked words</a> <button type="button">Press</button> <mark className="annotation-highlight">marked words</mark></p>
+        <p>
+          <span className="asis-round-hl asis-round-r1" data-asis-round="1" data-asis-round-active="true">
+            round <strong>bold</strong>
+            <button
+              type="button"
+              className="asis-round-badge asis-round-badge-trigger annotation-exclude select-none"
+              data-asis-round-trigger="1"
+              data-pinpoint-ignore=""
+            >
+              R1
+            </button>
+          </span>{' '}
+          <a href="#x">linked words</a> <button type="button">Press</button> <mark className="annotation-highlight">marked words</mark>
+        </p>
       </div>
       <p data-testid="outside">outside words</p>
     </div>
@@ -107,13 +120,25 @@ const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeo
 const AFTER = CLICK_WORD_WAIT_MS + 60;
 
 describe.if(hasDom)('useClickWord: a click on a word', () => {
-  test('does not select a word from an interactive round highlight', async () => {
+  test('selects words inside a round highlight (including inline markup) but ignores clicks on the explicit round pill', async () => {
     const { picked } = await mount();
-    const span = host!.querySelector<HTMLElement>('[data-asis-round-interactive]')!;
-    click(span, { node: span.firstChild!, offset: 2 });
+    const span = host!.querySelector<HTMLElement>('.asis-round-hl')!;
+    const strong = span.querySelector<HTMLElement>('strong')!;
+    const pill = span.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+
+    click(pill, { node: pill.firstChild!, offset: 1 });
     await wait(AFTER);
     expect(picked).toEqual([]);
     expect(window.getSelection()?.isCollapsed).toBe(true);
+
+    click(span, { node: span.firstChild!, offset: 2 });
+    await wait(AFTER);
+    expect(picked).toEqual(['round']);
+
+    window.getSelection()?.removeAllRanges();
+    click(strong, { node: strong.firstChild!, offset: 2 });
+    await wait(AFTER);
+    expect(picked).toEqual(['round', 'bold']);
   });
 
   test('selects the word at once and hands it over after the wait', async () => {

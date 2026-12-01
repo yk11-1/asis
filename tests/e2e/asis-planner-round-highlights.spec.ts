@@ -65,6 +65,7 @@ test('Planner keeps round colors and feedback context across live versions and r
   const bar = article.locator('[data-asis-round-filter-bar]');
   const chip = article.locator('[data-asis-round-removed-chip]');
   const card = article.locator('[data-asis-round-why-card="true"]');
+  const toolbar = page.locator('[data-annotation-toolbar], .annotation-toolbar, [role="toolbar"][aria-label*="nnot" i], button[aria-label*="Comment" i], button[title*="Comment" i]').first();
   const r1 = article.locator('.asis-round-hl.asis-round-r1').filter({ hasText: 'JSON local' });
   const r1Pill = r1.locator('button[data-asis-round-trigger="1"]');
   const r2 = article.locator('.asis-round-hl.asis-round-r2').filter({ hasText: 'automáticamente' });
@@ -157,7 +158,26 @@ test('Planner keeps round colors and feedback context across live versions and r
     await capture('04-v2-clic-punto-retirado.png');
     await closeCard();
 
+    // In default Pinpoint mode, clicking highlighted text pins for annotation and leaves why card closed.
     await r1.scrollIntoViewIfNeeded();
+    const textCenter = await r1.evaluate(el => {
+      const range = document.createRange();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode();
+      while (text && !text.textContent?.includes('JSON local')) text = walker.nextNode();
+      if (!text?.textContent) throw new Error('Missing highlighted JSON text');
+      const start = text.textContent.indexOf('JSON local');
+      range.setStart(text, start);
+      range.setEnd(text, start + 'JSON local'.length);
+      const { left, top, width, height } = range.getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    });
+    await page.mouse.click(textCenter.x, textCenter.y);
+    await expect(card).toHaveCount(0);
+    await expect(toolbar).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.mouse.click(2, 2);
+
     const bounds = await r1.evaluate(el => {
       const range = document.createRange();
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -241,7 +261,7 @@ test('Planner keeps round colors and feedback context across live versions and r
   }
 });
 
-test('Explicit round pill opens why card while drag-select opens annotation toolbar, and deletion-only round shows filter bar', async ({ page }) => {
+test('Select mode click-word and drag-select annotate round-highlighted text while explicit pill opens why card, and deletion-only round shows filter bar', async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.emulateMedia({ colorScheme: 'light' });
@@ -268,8 +288,8 @@ test('Explicit round pill opens why card while drag-select opens annotation tool
   const card = article.locator('[data-asis-round-why-card="true"]');
 
   try {
-    const base = `# Plan de limpieza\n\nConservar almacenamiento local.\n\nRetirar servicio auxiliar innecesario.\n`;
-    const onlyDeleted = `# Plan de limpieza\n\nConservar almacenamiento local.\n`;
+    const base = `# Plan de limpieza\n\nConservar almacenamiento local para consultas.\n\nRetirar servicio auxiliar innecesario.\n`;
+    const onlyDeleted = `# Plan de limpieza\n\nConservar almacenamiento local para consultas.\n`;
 
     const p1 = await publish(base);
     await Promise.all([
@@ -288,39 +308,89 @@ test('Explicit round pill opens why card while drag-select opens annotation tool
     await bar.getByRole('button', { name: 'Todas', exact: true }).click();
 
     await sendFeedback(p2, [{ id: 'c2', type: 'COMMENT', originalText: 'local', text: 'Aclarar formato JSON' }]);
-    const replaced = `# Plan de limpieza\n\nConservar almacenamiento en formato JSON.\n`;
+    const replaced = `# Plan de limpieza\n\nConservar almacenamiento en formato JSON para consultas.\n`;
     await publish(replaced);
     const r2 = article.locator('.asis-round-hl.asis-round-r2').filter({ hasText: 'en formato JSON' });
     const r2Pill = r2.locator('button[data-asis-round-trigger="2"]');
+    const toolbar = page.locator('[data-annotation-toolbar], .annotation-toolbar, [role="toolbar"][aria-label*="nnot" i], button[aria-label*="Comment" i], button[title*="Comment" i]').first();
     await expect(r2).toBeVisible();
     await expect(r2Pill).toBeVisible();
+
+    // Select mode click on a word inside highlighted text uses ClickWord to open annotation toolbar (not the why card).
+    const wordCenter = await r2.evaluate(el => {
+      const range = document.createRange();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let text = walker.nextNode();
+      while (text && !text.textContent?.includes('formato')) text = walker.nextNode();
+      if (!text?.textContent) throw new Error('Missing highlighted word');
+      const start = text.textContent.indexOf('formato');
+      range.setStart(text, start);
+      range.setEnd(text, start + 'formato'.length);
+      const { left, top, width, height } = range.getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    });
+    await page.mouse.click(wordCenter.x, wordCenter.y);
+    await expect(toolbar).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.mouse.click(2, 2);
+
     // Explicit pill opens the why card via click and keyboard; Escape closes it.
     await r2Pill.click();
     await expect(card).toBeVisible();
     await expect(card).toContainText('Aclarar formato JSON');
     await expect(card.locator('.asis-round-previous')).toHaveText('En v2 decía: "local"');
+    await r2Pill.focus();
+    await page.keyboard.press('Space');
+    await expect(card).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(card).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(card).toHaveCount(0);
 
-    // Select mode drag-select opens annotation toolbar and leaves why card closed.
-    const bounds = await r2.evaluate(el => {
-      const range = document.createRange();
+    // Select mode drag-select across highlighted text and its inline R2 pill opens annotation toolbar,
+    // leaves why card closed, drops "R2", and preserves the space before "para".
+    const paragraph = article.locator('p').filter({ hasText: 'Conservar almacenamiento' });
+    const bounds = await paragraph.evaluate(el => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let text = walker.nextNode();
-      while (text && !text.textContent?.includes('formato JSON')) text = walker.nextNode();
-      if (!text?.textContent) throw new Error('Missing highlighted text');
-      const start = text.textContent.indexOf('formato JSON');
-      range.setStart(text, start);
-      range.setEnd(text, start + 'formato JSON'.length);
-      const { left, top, right, height } = range.getBoundingClientRect();
-      return { x: left - 1, y: top + height / 2, end: right + 1 };
+      let startNode: Node | null = null;
+      let endNode: Node | null = null;
+      let node = walker.nextNode();
+      while (node) {
+        if (!startNode && node.textContent?.includes('formato')) startNode = node;
+        if (node.textContent?.includes('para')) endNode = node;
+        node = walker.nextNode();
+      }
+      if (!startNode?.textContent || !endNode?.textContent) throw new Error('Missing cross-pill text');
+      const startRange = document.createRange();
+      const startOffset = startNode.textContent.indexOf('formato');
+      startRange.setStart(startNode, startOffset);
+      startRange.setEnd(startNode, startOffset + 1);
+      const endRange = document.createRange();
+      const endOffset = endNode.textContent.indexOf('para') + 'para'.length;
+      endRange.setStart(endNode, endOffset - 1);
+      endRange.setEnd(endNode, endOffset);
+      const s = startRange.getBoundingClientRect();
+      const e = endRange.getBoundingClientRect();
+      return { x: s.left - 1, y: s.top + s.height / 2, endX: e.right + 1, endY: e.top + e.height / 2 };
     });
     await page.mouse.move(bounds.x, bounds.y);
     await page.mouse.down();
-    await page.mouse.move(bounds.end, bounds.y, { steps: 10 });
+    await page.mouse.move(bounds.endX, bounds.endY, { steps: 12 });
     await page.mouse.up();
     await expect(card).toHaveCount(0);
-    await expect(page.locator('[data-annotation-toolbar], .annotation-toolbar, [role="toolbar"][aria-label*="nnot" i], button[aria-label*="Comment" i], button[title*="Comment" i]').first()).toBeVisible();
+    await expect(toolbar).toBeVisible();
+    await page.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(page.getByText('"formato JSON para"', { exact: true })).toBeVisible();
+    const commentBox = page.getByRole('textbox', { name: 'Add a comment...' });
+    await expect(commentBox).toBeVisible();
+    await commentBox.fill('Validar esquema JSON');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const paintedQuote = await article.evaluate(() =>
+      Array.from(document.querySelectorAll('mark.annotation-highlight')).map(el => el.textContent).join(''),
+    );
+    expect(paintedQuote).toBe('formato JSON para');
+    expect(paintedQuote).not.toContain('R2');
     expect(errors).toEqual([]);
   } finally {
     try { await page.close(); } finally { await world.close(); }

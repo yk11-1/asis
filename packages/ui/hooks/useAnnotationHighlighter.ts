@@ -777,7 +777,7 @@ const rangeTextPieces = (range: Range): RangeTextPiece[] | null => {
     const slice = (text.textContent ?? '').slice(from, to);
     if (slice) {
       const excluded = isAnnotationExcludedTextNode(text);
-      pieces.push(excluded && text.parentElement?.closest('[data-footnote-ref-mark]') ? { text: slice, excluded, inline: true } : { text: slice, excluded });
+      pieces.push(excluded && text.parentElement?.closest('[data-footnote-ref-mark], .asis-round-badge') ? { text: slice, excluded, inline: true } : { text: slice, excluded });
     }
     if (text === endContainer) return pieces;
   }
@@ -2333,8 +2333,7 @@ export function useAnnotationHighlighter({
       // links and scrollbars keep the browser's own handling.
       const target = event.target instanceof Element ? event.target : null;
       if (event.detail > 1 || event.shiftKey || event.altKey || event.metaKey) return;
-      const control = target?.closest(NOT_A_TEXT_PRESS);
-      if (!target || (control && !control.matches('[data-asis-round-interactive="true"]')) || isScrollbarPress(event)) return;
+      if (!target || target.closest(NOT_A_TEXT_PRESS) || isScrollbarPress(event)) return;
       const anchor = textCaretAt(container, event.clientX, event.clientY);
       if (anchor) caretDrag = { x0: event.clientX, y0: event.clientY, anchor, moved: false, caretMoves: 0, driving: false };
     };

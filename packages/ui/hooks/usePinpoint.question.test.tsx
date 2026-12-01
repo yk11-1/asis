@@ -57,7 +57,31 @@ function Harness() {
     setAnnotations((current) => upsertQuestionAnswerAnnotation(current, blockId, answer, key));
   return (
     <div ref={containerRef}>
-      <p data-block-id="round-test"><span className="asis-round-hl" data-asis-round-interactive="true">Highlighted text</span> outside text</p>
+      <p data-block-id="round-test">
+        <span className="asis-round-hl asis-round-r1" data-asis-round="1" data-asis-round-active="true">
+          Highlighted <strong>inline</strong> text
+          <button
+            type="button"
+            className="asis-round-badge asis-round-badge-trigger annotation-exclude select-none"
+            data-asis-round-trigger="1"
+            data-pinpoint-ignore=""
+          >
+            R1
+          </button>
+        </span>{' '}
+        outside text
+      </p>
+      <p data-block-id="round-whole" className="asis-round-block asis-round-r1" data-asis-round="1" data-asis-round-block="1" data-asis-round-active="true">
+        Whole block text
+        <button
+          type="button"
+          className="asis-round-block-badge asis-round-badge-trigger annotation-exclude select-none"
+          data-asis-round-trigger="1"
+          data-pinpoint-ignore=""
+        >
+          R1
+        </button>
+      </p>
       {blocks.map((block) => {
         const question = index.find((q) => q.blockId === block.id);
         return (
@@ -99,15 +123,45 @@ const row = (el: HTMLElement, label: string) =>
   Array.from(el.querySelectorAll<HTMLLabelElement>('label[data-question-option]')).find((l) => l.textContent?.includes(label))!;
 
 describe('usePinpoint over a question card', () => {
-  test.skipIf(!hasDom)('interactive round spans do not trigger pinpoint hover or selection', async () => {
+  test.skipIf(!hasDom)('round-highlighted text stays pinnable (excluding pill text) while the explicit round pill is ignored', async () => {
     const el = await mount();
-    const span = el.querySelector<HTMLElement>('.asis-round-hl')!;
+    const paragraph = el.querySelector<HTMLElement>('[data-block-id="round-test"]')!;
+    const span = paragraph.querySelector<HTMLElement>('.asis-round-hl')!;
+    const strong = span.querySelector<HTMLElement>('strong')!;
+    const pill = span.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+
     await act(async () => {
       span.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-      span.click();
+    });
+    expect(paragraph.hasAttribute('data-pinpoint-hover')).toBe(true);
+
+    // Moving onto the explicit pill clears hover and clicking it never pins.
+    await act(async () => {
+      pill.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      pill.click();
     });
     expect(pinned).toEqual([]);
     expect(el.querySelector('[data-pinpoint-hover]')).toBeNull();
+
+    // Clicking highlighted text pins the block; clicking inline markup pins that inline target.
+    await act(async () => {
+      span.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      strong.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    });
+    expect(pinned[0]).toContain('Highlighted inline text');
+    expect(pinned[1]).toBe('inline');
+
+    // Whole-block highlighted paragraph stays pinnable and excludes its trailing pill text from the range.
+    const wholeBlock = el.querySelector<HTMLElement>('[data-block-id="round-whole"]')!;
+    const wholePill = wholeBlock.querySelector<HTMLButtonElement>('button[data-asis-round-trigger="1"]')!;
+    await act(async () => {
+      wholePill.click();
+    });
+    expect(pinned).toHaveLength(2);
+    await act(async () => {
+      wholeBlock.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    });
+    expect(pinned[2]).toBe('Whole block text');
   });
 
   test.skipIf(!hasDom)('a click on option text pins it and does not pick the option', async () => {
