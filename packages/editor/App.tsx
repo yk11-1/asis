@@ -312,6 +312,7 @@ import {
   AsisFloatingSidebar,
   AsisGateNotificationToast,
   AsisGitPanelView,
+  AsisNotesPopover,
   AsisPlanHeaderBar,
   AsisSettingsModal,
   AsisSkillsView,
@@ -9240,6 +9241,13 @@ const App: React.FC = () => {
               isSettled={activePlanStatus === 'settled'}
               callbackReturnLink={callbackReturnLink}
               showBranchControl={!planner.isUnifiedMode}
+              rightSlot={planner.isUnifiedMode && activeUnifiedPlan ? (
+                <AsisNotesPopover
+                  key={activeUnifiedPlan.projectId}
+                  planId={activeUnifiedPlan.id}
+                  projectId={activeUnifiedPlan.projectId}
+                />
+              ) : undefined}
               onOpenGitView={planner.isUnifiedMode ? undefined : () => setAsisView('git')}
               capsuleSlot={
                 <AsisDecisionCapsule

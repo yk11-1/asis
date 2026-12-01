@@ -3647,11 +3647,19 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   white-space: nowrap;
 }
 
-/* Zone 3: Single-line Branch Pill & Popover */
-.asis-v2-branch-slot {
+/* Zone 3: Single-line Branch Pill & Popover + Notes */
+.asis-v2-header-right {
   grid-column: 3;
   min-width: 0;
   justify-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.asis-v2-branch-slot {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -4730,3 +4738,438 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
 .asis-round-why-card .asis-round-previous { color: var(--asis-text-muted); }
 .asis-round-removed-chip { display: flex; align-items: center; gap: .4rem; margin: .4rem 0; padding: .25rem .6rem; border: 1px solid var(--round-border); border-radius: 999px; background: var(--asis-surface); color: var(--asis-text-muted); font-size: .8rem; }
 .asis-round-removed-chip:hover { background: var(--asis-surface-raised); color: var(--asis-text); }
+
+
+/* ==========================================================================
+   Asis Notes Popover (Charismatic Rounded Card + Ruled Paper)
+   ========================================================================== */
+.asis-notes-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.asis-notes-trigger {
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.asis-notes-trigger .is-open {
+  transform: rotate(180deg);
+}
+
+.asis-notes-popover {
+  --notes-paper: #f6f4ec;
+  --notes-tint: #efece1;
+  --notes-border: #dcd7c9;
+  --notes-rule: #cfe0dc;
+  --notes-margin: #e8a39c;
+  --notes-ink: #1e2a25;
+  --notes-muted: #6f776f;
+  --notes-pill-bg: #1e2a25;
+  --notes-pill-fg: #f6f4ec;
+  --notes-hum: #2e7d5b;
+  --notes-ai: #2f4fd8;
+  --notes-paste: #b86a00;
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 70;
+  width: min(500px, calc(100vw - 32px));
+  max-height: calc(100dvh - 110px);
+  overflow: hidden;
+  border: 1px solid var(--notes-border);
+  border-radius: 24px;
+  background: var(--notes-paper);
+  color: var(--notes-ink);
+  box-shadow: 0 24px 64px rgba(18, 28, 22, 0.22), 0 4px 12px rgba(18, 28, 22, 0.08);
+}
+
+html[data-mode="dark"] .asis-notes-popover {
+  --notes-paper: #111613;
+  --notes-tint: #18201b;
+  --notes-border: #26302a;
+  --notes-rule: #1d2b26;
+  --notes-margin: #5a2b28;
+  --notes-ink: #e6ece7;
+  --notes-muted: #89938b;
+  --notes-pill-bg: #e6ece7;
+  --notes-pill-fg: #111613;
+  --notes-hum: #5ccf98;
+  --notes-ai: #8ea2ff;
+  --notes-paste: #f5b04a;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.asis-notes-sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--notes-paper);
+}
+
+.asis-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 18px 10px 22px;
+}
+
+.asis-notes-title-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.asis-notes-title-form input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--notes-ink);
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 32px;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
+.asis-notes-title-form input::placeholder,
+.asis-notes-inline-search input::placeholder {
+  color: var(--notes-muted);
+}
+
+.asis-notes-title-form input:focus-visible,
+.asis-notes-inline-search input:focus-visible,
+.asis-notes-ta:focus-visible {
+  outline: none;
+}
+
+.asis-notes-dup-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--notes-paste) 16%, transparent);
+  color: var(--notes-paste);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.asis-notes-nav-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.asis-notes-trash-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--notes-muted);
+  cursor: pointer;
+}
+
+.asis-notes-trash-btn:hover {
+  background: var(--notes-tint);
+  color: var(--notes-ink);
+}
+
+.asis-notes-confirm-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.asis-notes-del-confirm,
+.asis-notes-del-cancel {
+  border: 1px solid var(--notes-border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.asis-notes-del-confirm {
+  background: var(--notes-pill-bg);
+  border-color: var(--notes-pill-bg);
+  color: var(--notes-pill-fg);
+}
+
+.asis-notes-del-cancel {
+  background: var(--notes-paper);
+  color: var(--notes-ink);
+}
+
+.asis-notes-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--notes-border);
+  border-radius: 999px;
+  background: var(--notes-tint);
+}
+
+.asis-notes-circle-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--notes-ink);
+  cursor: pointer;
+}
+
+.asis-notes-circle-btn:hover:not(:disabled) {
+  background: var(--notes-paper);
+}
+
+.asis-notes-circle-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.asis-notes-arrow-left {
+  transform: rotate(180deg);
+}
+
+.asis-notes-counter {
+  min-width: 28px;
+  padding-inline: 2px;
+  color: var(--notes-muted);
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.asis-notes-new-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--notes-pill-bg);
+  color: var(--notes-pill-fg);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.asis-notes-strip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 12px 22px;
+  border-bottom: 1px solid var(--notes-border);
+}
+
+.asis-notes-title-strip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
+
+.asis-notes-title-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.asis-notes-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 168px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--notes-border);
+  border-radius: 999px;
+  background: var(--notes-tint);
+  color: var(--notes-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.asis-notes-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asis-notes-pill[aria-pressed="true"] {
+  background: var(--notes-pill-bg);
+  border-color: var(--notes-pill-bg);
+  color: var(--notes-pill-fg);
+}
+
+.asis-notes-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+}
+
+.asis-notes-dot[data-author="human"] { background: var(--notes-hum); }
+.asis-notes-dot[data-author="ai"] { background: var(--notes-ai); }
+.asis-notes-dot[data-author="paste"] { background: var(--notes-paste); }
+
+.asis-notes-search-trigger {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--notes-border);
+  border-radius: 999px;
+  background: var(--notes-paper);
+  color: var(--notes-muted);
+  cursor: pointer;
+}
+
+.asis-notes-inline-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  width: 158px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--notes-hum);
+  border-radius: 999px;
+  background: var(--notes-tint);
+  color: var(--notes-muted);
+}
+
+.asis-notes-inline-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--notes-ink);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.asis-notes-search-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--notes-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.asis-notes-empty {
+  color: var(--notes-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.asis-notes-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--notes-border);
+  background: color-mix(in srgb, var(--notes-paste) 14%, var(--notes-paper));
+  color: var(--notes-ink);
+  font-size: 12px;
+}
+
+.asis-notes-error-bar button {
+  border: 1px solid var(--notes-border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  background: var(--notes-paper);
+  cursor: pointer;
+}
+
+.asis-notes-paper-scroll {
+  height: clamp(230px, calc(100dvh - 285px), 360px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.asis-notes-paper {
+  position: relative;
+  min-height: 100%;
+  background-color: var(--notes-paper);
+  background-image:
+    linear-gradient(to right, transparent 42px, var(--notes-margin) 42px, var(--notes-margin) 43px, transparent 43px),
+    repeating-linear-gradient(to bottom, transparent 0 29px, var(--notes-rule) 29px 30px);
+  background-position: 0 0, 0 14px;
+}
+
+.asis-notes-text,
+.asis-notes-ta {
+  font: 400 15px/30px Geist, ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.005em;
+  padding: 16px 20px 26px 56px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  tab-size: 4;
+}
+
+.asis-notes-text {
+  color: var(--notes-hum);
+  pointer-events: none;
+}
+
+.asis-notes-text .c-h { color: var(--notes-hum); }
+.asis-notes-text .c-a {
+  color: var(--notes-ai);
+  background: color-mix(in srgb, var(--notes-ai) 15%, transparent);
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--notes-ai) 55%, transparent);
+  border-radius: 2px;
+}
+.asis-notes-text .c-p {
+  color: var(--notes-paste);
+  background: color-mix(in srgb, var(--notes-paste) 15%, transparent);
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--notes-paste) 55%, transparent);
+  border-radius: 2px;
+}
+
+.asis-notes-ta {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--notes-ink);
+}
+
+.asis-notes-ta::placeholder {
+  color: var(--notes-muted);
+  -webkit-text-fill-color: var(--notes-muted);
+  opacity: 0.7;
+}

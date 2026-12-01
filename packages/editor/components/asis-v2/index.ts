@@ -60,3 +60,11 @@ export {
   type AsisGateNotificationToastProps,
   type UseAsisDesktopGateNotificationsOptions,
 } from './AsisGateNotificationToast';
+
+export {
+  AsisNotesPopover,
+  type AsisNotesPopoverProps,
+  type ConceptNoteAuthor,
+  type ConceptNoteItem,
+  type ConceptNoteRun,
+} from './AsisNotesPopover';

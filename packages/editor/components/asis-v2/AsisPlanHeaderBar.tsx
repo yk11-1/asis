@@ -130,6 +130,7 @@ export interface AsisPlanHeaderBarProps {
   hasConflict?: boolean;
   branches: AsisV2BranchItem[];
   capsuleSlot?: React.ReactNode;
+  rightSlot?: React.ReactNode;
   canRename?: boolean;
   onRenameTitle?: (nextTitle: string) => void;
   onToggleSettle?: () => void;
@@ -152,6 +153,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
   hasConflict = false,
   branches,
   capsuleSlot,
+  rightSlot,
   canRename = false,
   onRenameTitle,
   onToggleSettle,
@@ -315,8 +317,10 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
       {/* Zone 2 (Center-Top): Decision Capsule Slot */}
       {capsuleSlot}
 
-      {/* Zone 3 (Right): Single-line Branch Pill + Popover */}
-      {showBranchControl && <div className="asis-v2-branch-slot">
+      {/* Zone 3 (Right): Single-line Branch Pill + Optional Notes Slot */}
+      {(showBranchControl || rightSlot) && <div className="asis-v2-header-right">
+        {rightSlot}
+        {showBranchControl && <div className="asis-v2-branch-slot">
         <button
           ref={branchButtonRef}
           type="button"
@@ -363,6 +367,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             </button>
           </div>
         )}
+      </div>}
       </div>}
     </div>
   );
