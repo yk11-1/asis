@@ -16,6 +16,7 @@
 
 @import "../ui/theme.css";
 @import "./styles/asis-shell.css";
+@import "./styles/chapter-scrubber.css";
 
 /* Keep xterm's scrollback layer aligned with the host app terminal palette. */
 [data-annotate-agent-terminal="true"] .webtui-shell {
