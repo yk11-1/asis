@@ -9351,7 +9351,7 @@ const App: React.FC = () => {
             )}
 
             {/* Active View Canvas: Plan | Árbol de Contexto | Skills del Plan | Git · Push & Merge */}
-            <div className={`asis-v2-canvas${usesDocumentScroll && asisView === 'plan' ? ' is-doc-scroll' : ''}${asisView === 'tree' ? ' is-tree-view' : ''}`}>
+            <div className={`asis-v2-canvas${usesDocumentScroll && asisView === 'plan' ? ' is-doc-scroll' : ''}${asisView === 'tree' ? ' is-tree-view' : ''}${showPlanChapters ? ' is-plan-chapters' : ''}`}>
               {asisView === 'tree' ? (
                 <AsisContextTreeView
                   repoDisplay={activeProjectName || titleRepo?.display || headerDocumentName?.name || compactDocumentTitle || 'asis'}
@@ -9386,8 +9386,32 @@ const App: React.FC = () => {
                   }}
                 />
               ) : (
-                /* Document Area */
-                <OverlayScrollArea
+                <>
+                  {showPlanChapters && (
+                    <aside
+                      className="asis-plan-chapter-rail"
+                      data-print-hide
+                      onWheel={(event) => {
+                        if (event.ctrlKey || event.metaKey) return;
+                        const viewport = mainViewportRef.current;
+                        if (!viewport) return;
+                        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+                        viewport.scrollBy({ top: event.deltaY * unit, left: event.deltaX * unit });
+                      }}
+                    >
+                      <ChapterScrubber
+                        key={`${planner.selectedPlanId ?? ''}:${viewerContentKey}`}
+                        chapters={planChapters}
+                        currentIndex={currentChapterIndex}
+                        side="right"
+                        peakLength={44}
+                        label="Capítulos del plan"
+                        onSelect={chapter => handleTocNavigate(chapter.blockId, CONTENTS_ACTIVATION_OFFSET - CONTENTS_SNAP_TOLERANCE)}
+                      />
+                    </aside>
+                  )}
+                  {/* Document Area */}
+                  <OverlayScrollArea
                   element="main"
                   className={resolveDocumentAreaClassName({
                     isHtmlSurface,
@@ -9453,20 +9477,6 @@ const App: React.FC = () => {
                     )}
 
                     <div className={showPlanChapters ? 'asis-plan-chapter-layout' : 'w-full flex flex-col items-center flex-1'}>
-                      {showPlanChapters && (
-                        <aside className="asis-plan-chapter-rail" data-print-hide>
-                          <ChapterScrubber
-                            key={`${planner.selectedPlanId ?? ''}:${viewerContentKey}`}
-                            chapters={planChapters}
-                            currentIndex={currentChapterIndex}
-                            side="right"
-                            peakLength={44}
-                            label="Capítulos del plan"
-                            onSelect={chapter => handleTocNavigate(chapter.blockId, CONTENTS_ACTIVATION_OFFSET - CONTENTS_SNAP_TOLERANCE)}
-                          />
-                        </aside>
-                      )}
-
                       <div className={showPlanChapters ? 'asis-v2-doc-body' : 'w-full flex-1 flex flex-col items-center'}>
                         {/* Plan Diff View — rendered when diff data exists, hidden when inactive */}
                         {!planner.isUnifiedMode && planDiff.diffBlocks && planDiff.diffStats && !goalSetupMode && (
@@ -9742,6 +9752,7 @@ const App: React.FC = () => {
                     )}
                   </div>
                 </OverlayScrollArea>
+                </>
               )}
 
               {/* Full AnnotationPanel / AI Drawer (on-demand) */}

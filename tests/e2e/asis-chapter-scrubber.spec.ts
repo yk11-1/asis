@@ -88,3 +88,84 @@ test('chapter minimap navigates the plan without obstructing document comments',
     try { await page.close(); } finally { await world.close(); }
   }
 });
+
+test('chapter scrubber stays fixed in viewport across long scroll with sidebar expanded and collapsed', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.emulateMedia({ colorScheme: 'light' });
+  const world = await startAsisPlannerWorld('asis-chapters-scroll-');
+  const errors = watchPlannerPageErrors(page);
+  const cwd = world.createProject('bibliotecas');
+  const filePath = join(cwd, 'brujula-largo.md');
+  writeFileSync(filePath, markdown);
+
+  try {
+    const gate = await world.pushPlan({ cwd, filePath, markdown });
+    await page.goto(gate.url);
+
+    const scrubber = page.locator('.asis-chapter-scrubber');
+    const sidebar = page.locator('[data-asis-v2-sidebar="true"]');
+    const sidebarToggle = page.locator('[data-asis-sidebar-toggle="true"]');
+    const article = page.locator('[data-asis-unified-mode="true"] article[data-doc-text-root]');
+    const preview = page.locator('.asis-chapter-preview');
+    const main = page.locator('main[data-print-region="document"]');
+
+    await expect(scrubber).toBeVisible();
+    await expect(article).toBeVisible();
+
+    const maxScroll = await main.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(maxScroll).toBeGreaterThanOrEqual(1200);
+
+    const assertFixedAcrossScroll = async (sidebarState: 'expanded' | 'collapsed') => {
+      await main.evaluate((el) => { el.scrollTop = 0; });
+      const boxAt0 = (await scrubber.boundingBox())!;
+      const sidebarBox = (await sidebar.boundingBox())!;
+      expect(boxAt0).not.toBeNull();
+      expect(boxAt0.x).toBeGreaterThanOrEqual(sidebarBox.x + sidebarBox.width);
+
+      for (const targetTop of [120, 600, 1200, maxScroll]) {
+        await main.evaluate((el, top) => { el.scrollTop = top; }, targetTop);
+        const box = (await scrubber.boundingBox())!;
+        expect(Math.abs(box.y - boxAt0.y), `${sidebarState} scrollTop=${targetTop}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.x - boxAt0.x), `${sidebarState} horizontal drift at scrollTop=${targetTop}`).toBeLessThanOrEqual(1);
+      }
+
+      // Hover the active bar while scrolled down >= 1200 and verify preview placement.
+      await main.evaluate((el) => { el.scrollTop = 1200; });
+      const activeOption = scrubber.locator('[role="option"][aria-current="location"]');
+      await expect(activeOption).toHaveCount(1);
+      await activeOption.hover();
+      await expect(preview).toBeVisible();
+      await expect.poll(async () => Number(await preview.evaluate((el) => getComputedStyle(el).opacity))).toBeGreaterThan(0.99);
+
+      const activeBox = (await activeOption.boundingBox())!;
+      const scrubberBox = (await scrubber.boundingBox())!;
+      const previewBox = (await preview.boundingBox())!;
+      const articleBox = (await article.boundingBox())!;
+      const viewport = page.viewportSize()!;
+
+      expect(previewBox.x).toBeGreaterThanOrEqual(scrubberBox.x + scrubberBox.width);
+      expect(previewBox.x + previewBox.width).toBeLessThan(articleBox.x);
+      expect(previewBox.y).toBeGreaterThanOrEqual(0);
+      expect(previewBox.y + previewBox.height).toBeLessThanOrEqual(viewport.height);
+      expect(activeBox.y + activeBox.height / 2).toBeGreaterThanOrEqual(previewBox.y - 4);
+      expect(activeBox.y + activeBox.height / 2).toBeLessThanOrEqual(previewBox.y + previewBox.height + 4);
+
+      // Move pointer away so hover card closes before toggling sidebar.
+      await page.mouse.move(articleBox.x + 20, articleBox.y + 20);
+      await expect(preview).toHaveCount(0);
+    };
+
+    await expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    await assertFixedAcrossScroll('expanded');
+
+    await sidebarToggle.click();
+    await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    // Wait for sidebar width transition (150ms) to finish before measuring x.
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(48);
+    await assertFixedAcrossScroll('collapsed');
+
+    expect(errors).toEqual([]);
+  } finally {
+    try { await page.close(); } finally { await world.close(); }
+  }
+});

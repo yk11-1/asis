@@ -1798,13 +1798,18 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   gap: 10px;
 }
 
+.asis-plan-chapter-layout > .asis-v2-doc-body {
+  grid-column: 2;
+}
+
 .asis-plan-chapter-rail {
+  --chapter-gutter: clamp(248px, 22cqw, 326px);
   --chapter-card-width: min(260px, var(--chapter-gutter) - 66px);
-  position: sticky;
+  position: absolute;
   top: 0;
-  height: calc(100vh - 96px);
-  height: calc(100dvh - 96px);
-  justify-self: start;
+  bottom: 0;
+  left: 10px;
+  z-index: 20;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -2673,6 +2678,9 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   .asis-shell {
     grid-template-columns: minmax(0, 1fr) !important;
   }
+  .asis-plan-chapter-layout > .asis-v2-doc-body {
+    grid-column: 1 !important;
+  }
 }
 
 /* ==========================================================================
@@ -2897,7 +2905,8 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   background: var(--asis-v2-bg);
 }
 
-.asis-v2-canvas.is-doc-scroll {
+.asis-v2-canvas.is-doc-scroll,
+.asis-v2-canvas.is-plan-chapters {
   overflow: visible;
 }
 
@@ -2960,6 +2969,10 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
 
   .asis-plan-chapter-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asis-plan-chapter-layout > .asis-v2-doc-body {
+    grid-column: 1;
   }
 }
 
