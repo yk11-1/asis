@@ -2309,4 +2309,91 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBeNull();
     expect(mounted.state.incomingUpdate).toBeNull();
   });
+
+  test('adopts a non-blocking feedback-linked plan.upserted revision and exposes appliedFeedbackRef, feedbackRound, and snapshots', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-nb');
+    const planV1 = makePlan({
+      id: 'plan-nb',
+      version: 1,
+      status: 'active',
+      activeGateId: null,
+      latestThreadBinding: 't3:thread-1',
+    });
+    const planV2 = {
+      ...planV1,
+      version: 2,
+      contentSha256: 'sha-v2',
+      updatedAt: '2026-12-01T10:05:00.000Z',
+    };
+    const r1 = makeRound(1, '# v1');
+    const r2 = {
+      ...makeRound(2, '# v2'),
+      appliedFeedbackRef: 'pfb_00112233445566778899',
+      feedbackRound: 1,
+    };
+    let latestVersion = 1;
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [latestVersion === 1 ? planV1 : planV2] });
+      if (url === '/api/planner/plans/plan-nb') {
+        return jsonResponse(
+          latestVersion === 1
+            ? {
+                plan: planV1,
+                currentRound: r1,
+                rounds: [makeRoundSummary(r1)],
+                roundSnapshots: [{ version: 1, plan: '# v1', round: null }],
+                feedbackHistory: [{ id: 'pfb_00112233445566778899', version: 1, feedback: 'Clarify', delivery: 't3_thread', createdAt: 'now' }],
+                feedbackTarget: { kind: 't3_thread', threadId: 'thread-1', label: 'T3 · thread-1', reachable: true },
+              }
+            : {
+                plan: planV2,
+                currentRound: r2,
+                rounds: [makeRoundSummary(r1), makeRoundSummary(r2)],
+                roundSnapshots: [{ version: 1, plan: '# v1', round: null }, { version: 2, plan: '# v2', round: 1 }],
+                feedbackHistory: [{ id: 'pfb_00112233445566778899', version: 1, feedback: 'Clarify', delivery: 't3_thread', createdAt: 'now' }],
+                feedbackTarget: { kind: 't3_thread', threadId: 'thread-1', label: 'T3 · thread-1', reachable: true },
+              },
+        );
+      }
+      if (url === '/api/planner/plans/plan-nb/rounds/1') return jsonResponse({ round: r1 });
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+    expect(mounted.state.selectedPlanDetail?.currentRound.version).toBe(1);
+
+    latestVersion = 2;
+    const es = FakeEventSource.instances[0]!;
+    await act(async () => {
+      es.emitNamed('plan.upserted', { type: 'plan.upserted', plan: planV2, isNewVersion: true, timestamp: planV2.updatedAt });
+    });
+    expect(mounted.state.incomingUpdate).toEqual({ viewingVersion: 1, latestVersion: 2, plan: planV2 });
+    expect(mounted.state.incomingNotifications).toEqual([]);
+
+    let adopted = false;
+    await act(async () => {
+      adopted = await mounted.state.adoptLatestAfterConflict({ shouldApply: () => true });
+    });
+    expect(adopted).toBe(true);
+    expect(mounted.state.selectedPlanDetail?.plan).toMatchObject({ id: 'plan-nb', version: 2, status: 'active', activeGateId: null });
+    expect(mounted.state.selectedPlanDetail?.currentRound).toMatchObject({
+      version: 2,
+      appliedFeedbackRef: 'pfb_00112233445566778899',
+      feedbackRound: 1,
+    });
+    expect(mounted.state.selectedPlanDetail?.rounds[1]).toMatchObject({
+      version: 2,
+      appliedFeedbackRef: 'pfb_00112233445566778899',
+      feedbackRound: 1,
+    });
+    expect(mounted.state.selectedPlanDetail?.roundSnapshots).toEqual([
+      { version: 1, plan: '# v1', round: null },
+      { version: 2, plan: '# v2', round: 1 },
+    ]);
+    expect(mounted.state.selectedPlanDetail?.feedbackHistory[0]?.id).toBe('pfb_00112233445566778899');
+  });
 });

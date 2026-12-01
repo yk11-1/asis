@@ -185,7 +185,10 @@ export function computeRoundFeedbackContext({
     for (const [newIdx, oldIdx] of pairs) oldToNew.set(oldIdx, newIdx);
 
     const round = next.round && next.round >= 1 ? next.round : null;
-    const entries = round === null ? [] : safeHistory.filter(e => e.version >= previousConfirmed && e.version < next.version);
+    const entries = round === null ? [] : typeof next.appliedFeedbackRef === 'string'
+      ? safeHistory.filter(e => e.id === next.appliedFeedbackRef)
+      : next.appliedFeedbackRef === null ? []
+      : safeHistory.filter(e => e.version >= previousConfirmed && e.version < next.version);
     if (round !== null) previousConfirmed = next.version;
 
     const notes: Note[] = entries.flatMap(e => {

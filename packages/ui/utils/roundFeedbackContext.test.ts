@@ -300,3 +300,15 @@ test('keeps a deletion when an empty comment covers the same replacement', () =>
     { id: 'f:delete', why: 'Marcado para retirar en esta ronda', previousText: 'memory' },
   ]);
 });
+
+test('attributes a revision only to its applied feedback marker', () => {
+  const result = contextFor([
+    { version: 1, plan: 'Use memory.' },
+    { version: 2, plan: 'Use disk.', round: 1, appliedFeedbackRef: 'applied' },
+  ], [
+    { id: 'other', version: 1, feedback: 'Wrong reason', annotations: [{ id: 'a0', type: 'COMMENT', originalText: 'memory', text: 'Wrong reason' }] },
+    { id: 'applied', version: 1, feedback: 'Correct reason', annotations: [{ id: 'a1', type: 'COMMENT', originalText: 'memory', text: 'Correct reason' }] },
+  ]);
+  expect(result.byBlockId.get(result.currentBlocks[0].id)).toMatchObject([{ why: 'Correct reason' }]);
+  expect(JSON.stringify([...result.byBlockId.values()])).not.toContain('Wrong reason');
+});

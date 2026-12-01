@@ -55,6 +55,7 @@ export interface PlannerRoundDto {
   contentSha256: string;
   createdAt: string;
   appliedFeedbackRef?: string | null;
+  feedbackRound?: number | null;
   agentMeta?: PlannerAgentMetaDto | null;
 }
 

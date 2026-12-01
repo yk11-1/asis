@@ -25,6 +25,7 @@ export interface RoundSnapshot {
    * omitted for an ordinary revision without verifiable feedback linkage.
    */
   round?: number | null;
+  appliedFeedbackRef?: string | null;
 }
 
 export type RoundFilter = "all" | "clean" | number;
