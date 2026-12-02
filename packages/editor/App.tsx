@@ -46,6 +46,9 @@ import { parseMarkdownToBlocks, exportAnnotations, exportLinkedDocAnnotations, e
 import { fetchSkillCatalog, onSkillCatalogReload, primeSkillCatalog, primeSkillContentsForExport, setSkillCatalogTransport, setSkillContentTransport, resetSkillCatalogTransport, resetSkillContentTransport } from '@plannotator/ui/utils/skillCatalog';
 import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
 import { Viewer, ViewerHandle } from '@plannotator/ui/components/Viewer';
+import type { HtmlEmbedHost } from '@plannotator/ui/components/html-embed/HtmlEmbedBlock';
+import { isHtmlEmbedLanguage } from '@plannotator/ui/components/html-embed/languages';
+import { parseHtmlBlockAnchor } from '@plannotator/core/html-block-anchor';
 import type { AnnotationRestoreReport } from '@plannotator/ui/hooks/useAnnotationHighlighter';
 import { HtmlViewer } from '@plannotator/ui/components/html-viewer';
 import { MarkdownEditor, type MarkdownEditorHandle } from '@plannotator/ui/components/MarkdownEditor';
@@ -574,6 +577,21 @@ const itemId = (item: { id: string }): string => item.id;
 
 /** Hint shown following the cursor while hovering a sidebar/panel resize handle. */
 const RESIZE_HANDLE_TOOLTIP = 'Click to close · Drag to resize';
+
+async function registerPlannerEmbed(kind: 'embeds' | 'embed-pages', scope: string, html: string): Promise<string | null> {
+  const path = `/api/planner/${kind}${scope}`;
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ html }),
+  });
+  if (!response.ok) return null;
+  const { url } = await response.json() as { url?: unknown };
+  if (typeof url !== 'string' || !url.startsWith(path + '/')) return null;
+  const ids = url.slice(path.length + 1);
+  const expected = kind === 'embeds' ? /^[a-f0-9]{32}\/[a-f0-9]{32}$/ : /^[a-f0-9]{32}$/;
+  return expected.test(ids) ? url : null;
+}
 
 /** Maps F1 PlanBranchItem[] into Bloque 2 AsisV2BranchItem[] without data loss. */
 function mapPlannerBranches(plan: PlannerPlanDto, allPlans?: PlannerPlanDto[]): AsisV2BranchItem[] {
@@ -2841,18 +2859,21 @@ const App: React.FC = () => {
   }, [planner.selectedPlanId, planner.isUnifiedMode, unifiedRoundKey, annotationHistory]);
 
   // Synchronize markdown/blocks/frontmatter with the active Unified Planner round.
-  const lastUnifiedPlanSyncRef = useRef<string | null>(null);
+  const [lastUnifiedPlanSyncKey, setLastUnifiedPlanSyncKey] = useState<string | null>(null);
+  const unifiedRoundSyncKey = unifiedRoundKey && planner.selectedPlanDetail
+    ? `${unifiedRoundKey}:${planner.selectedPlanDetail.currentRound.contentSha256}`
+    : null;
   useEffect(() => {
     if (!planner.isUnifiedMode) {
-      lastUnifiedPlanSyncRef.current = null;
+      setLastUnifiedPlanSyncKey(null);
       return;
     }
     const detail = planner.selectedPlanDetail;
-    if (!detail) return;
-    const syncKey = `${detail.plan.id}:v${detail.currentRound.version}:${detail.currentRound.contentSha256}`;
-    if (lastUnifiedPlanSyncRef.current === syncKey) return;
-    const prevPlanId = lastUnifiedPlanSyncRef.current?.split(':')[0] ?? null;
-    lastUnifiedPlanSyncRef.current = syncKey;
+    if (!detail || !unifiedRoundSyncKey) return;
+    const syncKey = unifiedRoundSyncKey;
+    if (lastUnifiedPlanSyncKey === syncKey) return;
+    const prevPlanId = lastUnifiedPlanSyncKey?.split(':')[0] ?? null;
+    setLastUnifiedPlanSyncKey(syncKey);
 
     const normalized = detail.currentRound.content.replace(/\r\n?/g, '\n');
     setRenderAs('markdown');
@@ -2863,7 +2884,7 @@ const App: React.FC = () => {
       setIsPlanDiffActive(false);
       setEditGeneration((g) => g + 1);
     }
-  }, [planner.isUnifiedMode, planner.selectedPlanDetail]);
+  }, [planner.isUnifiedMode, planner.selectedPlanDetail, unifiedRoundSyncKey, lastUnifiedPlanSyncKey]);
 
   const activeDiffPreviousPlan = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffPreviousPlan : previousPlan;
   const activeDiffVersionInfo = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffVersionInfo : versionInfo;
@@ -9008,6 +9029,51 @@ const App: React.FC = () => {
       ? `unified:${planner.selectedPlanDetail.plan.id}:v${planner.selectedPlanDetail.currentRound.version}:${editGeneration}`
       : viewerContentKey;
 
+  const embedPlan = planner.selectedPlanDetail;
+  const plannerEmbedScope = unifiedRoundKey && embedPlan && !linkedDocHook.isActive &&
+    !isSharedSession && !isLoadingShared &&
+    lastUnifiedPlanSyncKey === unifiedRoundSyncKey
+    ? `/${encodeURIComponent(embedPlan.plan.id)}/${embedPlan.currentRound.version}`
+    : null;
+  const plannerEmbedBlockIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    if (plannerEmbedScope) {
+      for (const block of blocks) {
+        if (block.type === 'code' && isHtmlEmbedLanguage(block.language)) index.set(block.id, index.size + 1);
+      }
+    }
+    return index;
+  }, [blocks, plannerEmbedScope]);
+  const plannerEmbedAnnotations = useMemo(
+    () => viewerAnnotations.filter((annotation) => annotation.htmlBlockAnchor != null),
+    [viewerAnnotations],
+  );
+  useEffect(() => {
+    if (!plannerEmbedScope) return;
+    // A missing fence has no frame to report its saved comments as unanchored.
+    const missing = plannerEmbedAnnotations.filter((annotation) => {
+      const anchor = parseHtmlBlockAnchor(annotation.htmlBlockAnchor);
+      return !anchor || anchor.index > plannerEmbedBlockIndex.size;
+    }).map((annotation) => annotation.id);
+    if (missing.length > 0) handleRestoreReport({ attempted: missing, unanchored: missing });
+  }, [plannerEmbedScope, plannerEmbedAnnotations, plannerEmbedBlockIndex, handleRestoreReport]);
+  const plannerHtmlEmbeds: HtmlEmbedHost | undefined = plannerEmbedScope ? {
+    frameUrl: (html) => registerPlannerEmbed('embeds', plannerEmbedScope, html),
+    annotate: documentReadOnly ? undefined : {
+      frameUrl: (html) => registerPlannerEmbed('embed-pages', plannerEmbedScope, html),
+      indexOf: (block) => plannerEmbedBlockIndex.get(block.id) ?? 0,
+      annotations: plannerEmbedAnnotations,
+      onAdd: (annotation) => {
+        handleAddAnnotation(annotation);
+        return true;
+      },
+      selectedId: selectedAnnotationId,
+      onSelect: handleSelectAnnotation,
+      onRestoreReport: handleRestoreReport,
+      allowImages: false,
+    },
+  } : undefined;
+
   const showCompactPlanCompletion =
     isCompactTouchLayout &&
     compactPlanSurface.type === 'artifact' &&
@@ -9669,6 +9735,7 @@ const App: React.FC = () => {
                               ref={viewerRef}
                               imageLightboxStepping
                               imageRegionComments
+                              htmlEmbeds={plannerHtmlEmbeds}
                               questionContractLines={false}
                               onDeleteAnnotation={handleDeleteAnnotation}
                               onEditAnnotation={handleEditAnnotation}
