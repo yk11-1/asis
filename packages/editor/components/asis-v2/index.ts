@@ -66,5 +66,6 @@ export {
   type AsisNotesPopoverProps,
   type ConceptNoteAuthor,
   type ConceptNoteItem,
+  type ConceptNoteMark,
   type ConceptNoteRun,
 } from './AsisNotesPopover';

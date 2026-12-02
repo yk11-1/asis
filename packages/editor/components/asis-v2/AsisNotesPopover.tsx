@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AsisV2Icon } from './types';
 
 export type ConceptNoteAuthor = 'human' | 'ai' | 'paste';
-export type ConceptNoteRun = { text: string; by: ConceptNoteAuthor };
+export type ConceptNoteMark = 'yellow' | 'blue' | 'green' | 'rose';
+export type ConceptNoteRun = { text: string; by: ConceptNoteAuthor; mark?: ConceptNoteMark };
 export type ConceptNoteItem = {
   id: string;
   title: string;
@@ -18,6 +19,14 @@ export interface AsisNotesPopoverProps {
 }
 
 const AUTHORS: ConceptNoteAuthor[] = ['human', 'ai', 'paste'];
+const MARKS: ConceptNoteMark[] = ['yellow', 'blue', 'green', 'rose'];
+
+const MARK_OPTIONS: ReadonlyArray<{ mark: ConceptNoteMark; label: string }> = [
+  { mark: 'yellow', label: 'Remarcar amarillo' },
+  { mark: 'blue', label: 'Remarcar azul' },
+  { mark: 'green', label: 'Remarcar verde' },
+  { mark: 'rose', label: 'Remarcar rosa' },
+];
 
 function normalizeTitle(title: string): string {
   return title.trim().toLocaleLowerCase('es').normalize('NFD').replace(/\p{Diacritic}/gu, '');
@@ -25,16 +34,6 @@ function normalizeTitle(title: string): string {
 
 function isNoteEmpty(note: Pick<ConceptNoteItem, 'title' | 'runs'>): boolean {
   return !note.title.trim() && !note.runs.some((run) => run.text.trim().length > 0);
-}
-
-function dominantAuthor(note: Pick<ConceptNoteItem, 'runs'>): ConceptNoteAuthor {
-  const tally = { human: 0, ai: 0, paste: 0 };
-  for (const run of note.runs) {
-    tally[run.by] += run.text.replace(/\s/g, '').length;
-  }
-  if (tally.ai > tally.human && tally.ai >= tally.paste) return 'ai';
-  if (tally.paste > tally.human && tally.paste > tally.ai) return 'paste';
-  return 'human';
 }
 
 function createDraftNote(): ConceptNoteItem {
@@ -51,6 +50,21 @@ function createDraftNote(): ConceptNoteItem {
   };
 }
 
+function coalesceRuns(
+  chars: Array<{ char: string; by: ConceptNoteAuthor; mark?: ConceptNoteMark }>,
+): ConceptNoteRun[] {
+  const out: ConceptNoteRun[] = [];
+  for (const item of chars) {
+    const last = out[out.length - 1];
+    if (last && last.by === item.by && last.mark === item.mark) {
+      last.text += item.char;
+    } else {
+      out.push(item.mark ? { text: item.char, by: item.by, mark: item.mark } : { text: item.char, by: item.by });
+    }
+  }
+  return out;
+}
+
 function sanitizeServerNotes(raw: unknown): ConceptNoteItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ConceptNoteItem[] = [];
@@ -65,7 +79,8 @@ function sanitizeServerNotes(raw: unknown): ConceptNoteItem[] {
       if (!run || typeof run !== 'object') continue;
       const r = run as Record<string, unknown>;
       if (typeof r.text === 'string' && AUTHORS.includes(r.by as ConceptNoteAuthor)) {
-        runs.push({ text: r.text, by: r.by as ConceptNoteAuthor });
+        const mark = MARKS.includes(r.mark as ConceptNoteMark) ? (r.mark as ConceptNoteMark) : undefined;
+        runs.push(mark ? { text: r.text, by: r.by as ConceptNoteAuthor, mark } : { text: r.text, by: r.by as ConceptNoteAuthor });
       }
     }
     out.push({
@@ -82,6 +97,7 @@ function sanitizeServerNotes(raw: unknown): ConceptNoteItem[] {
 
 export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, projectId }) => {
   const popoverId = useId();
+  const dropdownId = useId();
   const [open, setOpen] = useState(false);
   const [loadedProject, setLoadedProject] = useState<string | null>(null);
   const [notes, setNotes] = useState<ConceptNoteItem[]>(() => [createDraftNote()]);
@@ -89,17 +105,21 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
   const [revision, setRevision] = useState<number>(0);
   const [saveError, setSaveError] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [selection, setSelection] = useState<{ start: number; end: number } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const stripRef = useRef<HTMLElement>(null);
+  const selectorBarRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const dropdownTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const focusTitleRef = useRef(false);
+  const focusSearchRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const revisionRef = useRef(0);
   const notesRef = useRef(notes);
@@ -108,14 +128,19 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
 
   const activeIndex = Math.max(0, notes.findIndex((note) => note.id === selectedId));
   const active = notes[activeIndex] ?? notes[0];
-  const visibleNotes = searchOpen && query.trim()
+  const visibleNotes = query.trim()
     ? notes.filter((note) => normalizeTitle(note.title).includes(normalizeTitle(query)))
     : notes;
 
   const persistNotes = useCallback(async (nextNotes: ConceptNoteItem[], targetPlanId = planId) => {
     const payloadNotes = nextNotes
       .filter((note) => !isNoteEmpty(note))
-      .map(({ id, title, runs, updatedAt }) => ({ id, title, runs, updatedAt }));
+      .map(({ id, title, runs, updatedAt }) => ({
+        id,
+        title,
+        runs: runs.map(({ text, by, mark }) => (mark ? { text, by, mark } : { text, by })),
+        updatedAt,
+      }));
 
     try {
       const res = await fetch(`/api/planner/plans/${encodeURIComponent(targetPlanId)}/concept-notes`, {
@@ -186,8 +211,9 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     setLoadedProject(null);
     setSaveError(false);
     setConfirmDelete(false);
-    setSearchOpen(false);
+    setDropdownOpen(false);
     setQuery('');
+    setSelection(null);
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -227,22 +253,44 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     };
   }, [planId, projectId]);
 
+  const closeDropdown = useCallback((restoreFocus = false) => {
+    const returnToSearch = focusSearchRef.current;
+    focusSearchRef.current = false;
+    setQuery('');
+    setDropdownOpen(false);
+    if (restoreFocus) {
+      (returnToSearch ? searchButtonRef.current : dropdownTriggerRef.current)?.focus();
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     const handleOutside = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
-      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
-      setOpen(false);
+      if (triggerRef.current?.contains(target)) return;
+      if (!popoverRef.current?.contains(target)) {
+        setOpen(false);
+        return;
+      }
+      if (
+        dropdownOpen &&
+        !dropdownRef.current?.contains(target) &&
+        !selectorBarRef.current?.contains(target)
+      ) {
+        closeDropdown(false);
+      }
     };
     const handleDocumentKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      if (searchOpen) {
-        setQuery('');
-        setSearchOpen(false);
-        searchButtonRef.current?.focus();
+      if (dropdownOpen) {
+        closeDropdown(true);
+        return;
+      }
+      if (selection !== null) {
+        setSelection(null);
         return;
       }
       setOpen(false);
@@ -254,7 +302,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleDocumentKeyDown);
     };
-  }, [open, searchOpen]);
+  }, [open, dropdownOpen, selection, closeDropdown]);
 
   useEffect(() => {
     if (!open) {
@@ -266,22 +314,12 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         if (!next.some((note) => note.id === selectedId)) setSelectedId(next[0].id);
         return next;
       });
-      setSearchOpen(false);
+      setDropdownOpen(false);
       setQuery('');
       setConfirmDelete(false);
+      setSelection(null);
     }
   }, [open, selectedId]);
-
-  useEffect(() => {
-    const container = stripRef.current;
-    const pill = container?.querySelector<HTMLElement>('[aria-pressed="true"]');
-    if (!pill || !container) return;
-    const left = pill.offsetLeft - container.offsetLeft;
-    if (left < container.scrollLeft) container.scrollLeft = left;
-    else if (left + pill.offsetWidth > container.scrollLeft + container.clientWidth) {
-      container.scrollLeft = left + pill.offsetWidth - container.clientWidth;
-    }
-  }, [active.id, open, visibleNotes.length]);
 
   useEffect(() => {
     if (focusTitleRef.current && open) {
@@ -291,10 +329,10 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
   }, [active.id, open]);
 
   useEffect(() => {
-    if (searchOpen) {
+    if (dropdownOpen && focusSearchRef.current) {
       searchInputRef.current?.focus();
     }
-  }, [searchOpen]);
+  }, [dropdownOpen]);
 
   const openNote = (id: string) => {
     setNotes((current) => {
@@ -306,8 +344,9 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     });
     setSelectedId(id);
     setConfirmDelete(false);
+    setSelection(null);
     setQuery('');
-    setSearchOpen(false);
+    setDropdownOpen(false);
   };
 
   const stepNote = (delta: -1 | 1) => {
@@ -324,8 +363,9 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     const draft = createDraftNote();
     setNotes((current) => [draft, ...current]);
     setQuery('');
-    setSearchOpen(false);
+    setDropdownOpen(false);
     setConfirmDelete(false);
+    setSelection(null);
     focusTitleRef.current = true;
     setSelectedId(draft.id);
   };
@@ -336,6 +376,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     setNotes(nextNotes);
     setSelectedId(nextNotes[0].id);
     setConfirmDelete(false);
+    setSelection(null);
     flushSave(nextNotes);
   };
 
@@ -366,6 +407,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     const nextIndex = baseIndex + delta;
     if (nextIndex < 0 || nextIndex >= baseHistory.length) return;
     const restoredRuns = baseHistory[nextIndex] ?? [];
+    setSelection(null);
     setNotes((current) => {
       const updated = current.map((note) =>
         note.id === active.id
@@ -379,7 +421,13 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
 
   const handleTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
     const currentText = active.runs.map((run) => run.text).join('');
-    const chars = active.runs.flatMap((run) => Array.from({ length: run.text.length }, () => run.by));
+    const chars = active.runs.flatMap((run) =>
+      Array.from({ length: run.text.length }, (_, idx) => ({
+        char: run.text[idx] ?? '',
+        by: run.by,
+        mark: run.mark,
+      })),
+    );
     const nextText = event.target.value;
     let pre = 0;
     while (pre < Math.min(currentText.length, nextText.length) && currentText[pre] === nextText[pre]) pre++;
@@ -390,32 +438,79 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     ) {
       suf++;
     }
-    const inputType = (event.nativeEvent as InputEvent).inputType || '';
-    const by: ConceptNoteAuthor = inputType === 'insertFromPaste' || inputType === 'insertFromDrop' ? 'paste' : 'human';
     const inserted = nextText.slice(pre, nextText.length - suf);
-    const nextAuthors = [
+    const leftMark = pre > 0 ? chars[pre - 1]?.mark : undefined;
+    const rightMark = suf > 0 ? chars[currentText.length - suf]?.mark : undefined;
+    const inheritedMark = leftMark && leftMark === rightMark ? leftMark : undefined;
+    const nextChars = [
       ...chars.slice(0, pre),
-      ...Array.from({ length: inserted.length }, () => by),
+      ...Array.from({ length: inserted.length }, (_, idx) => ({
+        char: inserted[idx] ?? '',
+        by: 'human' as const,
+        mark: inheritedMark,
+      })),
       ...chars.slice(currentText.length - suf),
     ];
-    const nextRuns: ConceptNoteRun[] = [];
-    for (let i = 0; i < nextText.length; i++) {
-      const last = nextRuns[nextRuns.length - 1];
-      const author = nextAuthors[i] ?? 'human';
-      if (last && last.by === author) last.text += nextText[i];
-      else nextRuns.push({ text: nextText[i], by: author });
+    setSelection(null);
+    applyRevision(coalesceRuns(nextChars));
+  };
+
+  const syncSelection = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (start !== end) {
+      setSelection({ start: Math.min(start, end), end: Math.max(start, end) });
+    } else {
+      setSelection(null);
     }
-    applyRevision(nextRuns);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleSelectionChange = () => {
+      if (document.activeElement === textareaRef.current) {
+        syncSelection();
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [open, syncSelection]);
+
+  const applyHighlight = (mark: ConceptNoteMark | undefined) => {
+    if (!selection) return;
+    const endPos = selection.end;
+    const chars = active.runs.flatMap((run) =>
+      Array.from({ length: run.text.length }, (_, idx) => ({
+        char: run.text[idx] ?? '',
+        by: run.by,
+        mark: run.mark,
+      })),
+    );
+    const nextChars = chars.map((item, idx) =>
+      idx >= selection.start && idx < selection.end ? { ...item, mark } : item,
+    );
+    applyRevision(coalesceRuns(nextChars));
+    setSelection(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(endPos, endPos);
+    });
   };
 
   const handlePopoverKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (searchOpen) {
-        setQuery('');
-        setSearchOpen(false);
-        searchButtonRef.current?.focus();
+      if (dropdownOpen) {
+        closeDropdown(true);
+        return;
+      }
+      if (selection !== null) {
+        setSelection(null);
         return;
       }
       setOpen(false);
@@ -424,7 +519,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     }
     const target = event.target as HTMLElement | null;
     const editing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
-    if (!editing && !searchOpen && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    if (!editing && !dropdownOpen && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
       stepNote(event.key === 'ArrowLeft' ? -1 : 1);
     }
@@ -434,6 +529,13 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
   const hasDuplicateTitle = Boolean(
     active.title.trim() &&
     notes.some((note) => note.id !== active.id && normalizeTitle(note.title) === normalizeTitle(active.title)),
+  );
+  const selectionHasMark = Boolean(
+    selection &&
+    active.runs
+      .flatMap((run) => Array.from({ length: run.text.length }, () => run.mark))
+      .slice(selection.start, selection.end)
+      .some(Boolean),
   );
 
   return (
@@ -563,102 +665,194 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
               </div>
             </header>
 
-            <div className="asis-notes-strip-bar">
-              {searchOpen && (
-                <label className="asis-notes-inline-search">
-                  <AsisV2Icon id="iconoir-search" size={13} />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    value={query}
-                    placeholder="Buscar…"
-                    aria-label="Buscar por título"
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="asis-notes-search-close"
-                    aria-label="Cerrar búsqueda"
-                    onClick={() => {
-                      setQuery('');
-                      setSearchOpen(false);
-                      searchButtonRef.current?.focus();
-                    }}
-                  >
-                    ×
-                  </button>
-                </label>
-              )}
+            <div ref={selectorBarRef} className="asis-notes-selector-bar">
+              <button
+                ref={dropdownTriggerRef}
+                type="button"
+                className="asis-notes-dropdown-trigger"
+                aria-expanded={dropdownOpen}
+                aria-haspopup="listbox"
+                aria-controls={dropdownId}
+                data-asis-notes-dropdown-trigger="true"
+                onClick={() => {
+                  focusSearchRef.current = false;
+                  setSelection(null);
+                  setDropdownOpen((prev) => !prev);
+                }}
+              >
+                <span>{active.title.trim() || 'Sin título'}</span>
+                <AsisV2Icon id="iconoir-nav-arrow-down" size={12} className={dropdownOpen ? 'is-open' : undefined} />
+              </button>
 
-              <nav ref={stripRef} className="asis-notes-title-strip" aria-label="Notas">
-                {visibleNotes.length > 0 ? visibleNotes.map((note) => (
-                  <button
-                    key={note.id}
-                    type="button"
-                    className="asis-notes-pill"
-                    aria-pressed={note.id === active.id}
-                    onClick={() => openNote(note.id)}
-                  >
-                    <i className="asis-notes-dot" data-author={dominantAuthor(note)} aria-hidden="true" />
-                    <span>{note.title.trim() || 'Sin título'}</span>
-                  </button>
-                )) : (
-                  <span className="asis-notes-empty" role="status">Sin coincidencias</span>
-                )}
-              </nav>
-
-              {!searchOpen && (
-                <button
-                  ref={searchButtonRef}
-                  type="button"
-                  className="asis-notes-search-trigger"
-                  aria-label="Buscar por título"
-                  title="Buscar por título"
-                  onClick={() => setSearchOpen(true)}
-                >
-                  <AsisV2Icon id="iconoir-search" size={13} />
-                </button>
-              )}
+              <button
+                ref={searchButtonRef}
+                type="button"
+                className="asis-notes-search-trigger"
+                aria-label="Buscar nota"
+                title="Buscar nota"
+                data-asis-notes-search-trigger="true"
+                onClick={() => {
+                  focusSearchRef.current = true;
+                  setSelection(null);
+                  if (dropdownOpen) {
+                    searchInputRef.current?.focus();
+                  } else {
+                    setDropdownOpen(true);
+                  }
+                }}
+              >
+                <AsisV2Icon id="iconoir-search" size={13} />
+              </button>
             </div>
 
-            {saveError && (
-              <div className="asis-notes-error-bar" role="status">
-                <span>Error al guardar</span>
-                <button type="button" onClick={() => flushSave()}>
-                  Reintentar
-                </button>
-              </div>
-            )}
-
-            <div className="asis-notes-paper-scroll">
-              <div className="asis-notes-paper">
-                <div className="asis-notes-text" aria-hidden="true">
-                  {active.runs.map((run, idx) => (
-                    <span key={idx} className={`c-${run.by === 'human' ? 'h' : run.by === 'ai' ? 'a' : 'p'}`}>
-                      {run.text}
-                    </span>
-                  ))}
-                  {'\n'}
+            <div className="asis-notes-body-wrap">
+              {saveError && (
+                <div className="asis-notes-error-bar" role="status">
+                  <span>Error al guardar</span>
+                  <button type="button" onClick={() => flushSave()}>
+                    Reintentar
+                  </button>
                 </div>
-                <textarea
-                  ref={textareaRef}
-                  className="asis-notes-ta"
-                  value={text}
-                  placeholder="Empieza con lo que sabes del título."
-                  aria-label="Editor de nota"
-                  onChange={handleTextareaChange}
-                  onKeyDown={(event) => {
-                    if (!(event.ctrlKey || event.metaKey)) return;
-                    const key = event.key.toLowerCase();
-                    if (key === 'z' || key === 'y') {
-                      event.preventDefault();
-                      stepHistory(key === 'y' || event.shiftKey ? 1 : -1);
-                    } else if (key === 'enter') {
-                      event.preventDefault();
-                      flushSave();
-                    }
-                  }}
-                />
+              )}
+
+              {dropdownOpen && (
+                <div
+                  ref={dropdownRef}
+                  id={dropdownId}
+                  className="asis-notes-dropdown"
+                  data-asis-notes-dropdown="true"
+                >
+                  <label className="asis-notes-dropdown-search">
+                    <AsisV2Icon id="iconoir-search" size={13} />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      value={query}
+                      placeholder="Buscar nota…"
+                      aria-label="Buscar por título"
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        className="asis-notes-search-close"
+                        aria-label="Limpiar búsqueda"
+                        onClick={() => {
+                          setQuery('');
+                          searchInputRef.current?.focus();
+                        }}
+                      >
+                        <AsisV2Icon id="iconoir-xmark" size={11} />
+                      </button>
+                    )}
+                  </label>
+
+                  {visibleNotes.length > 0 ? (
+                    <div className="asis-notes-dropdown-list" role="listbox" aria-label="Notas del repositorio">
+                      {visibleNotes.map((note) => {
+                        const isSelected = note.id === active.id;
+                        return (
+                          <button
+                            key={note.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className="asis-notes-dropdown-item"
+                            onClick={() => openNote(note.id)}
+                          >
+                            <span>{note.title.trim() || 'Sin título'}</span>
+                            {isSelected && <AsisV2Icon id="iconoir-check" size={12} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="asis-notes-empty" role="status">Sin coincidencias</div>
+                  )}
+                </div>
+              )}
+
+              {selection !== null && !dropdownOpen && (
+                <div
+                  className="asis-notes-selection-bar"
+                  role="toolbar"
+                  aria-label="Opciones de remarcación"
+                  data-asis-notes-selection-bar="true"
+                >
+                  {MARK_OPTIONS.map(({ mark, label }) => (
+                    <button
+                      key={mark}
+                      type="button"
+                      className={`asis-notes-swatch is-${mark}`}
+                      aria-label={label}
+                      title={label}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyHighlight(mark)}
+                    />
+                  ))}
+                  {selectionHasMark && (
+                    <button
+                      type="button"
+                      className="asis-notes-sel-action"
+                      aria-label="Quitar remarcación"
+                      title="Quitar remarcación"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyHighlight(undefined)}
+                    >
+                      <AsisV2Icon id="iconoir-xmark" size={12} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="asis-notes-sel-action"
+                    aria-label="Copiar selección"
+                    title="Copiar selección"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      const slice = text.slice(selection.start, selection.end);
+                      void navigator.clipboard?.writeText(slice);
+                      setSelection(null);
+                    }}
+                  >
+                    <AsisV2Icon id="iconoir-copy" size={12} />
+                  </button>
+                </div>
+              )}
+
+              <div className="asis-notes-paper-scroll">
+                <div className="asis-notes-paper">
+                  <div className="asis-notes-text" aria-hidden="true">
+                    {active.runs.map((run, idx) => (
+                      <span key={idx} className={run.mark ? `asis-notes-mark is-${run.mark}` : undefined}>
+                        {run.text}
+                      </span>
+                    ))}
+                    {'\n'}
+                  </div>
+                  <textarea
+                    ref={textareaRef}
+                    className="asis-notes-ta"
+                    value={text}
+                    spellCheck={false}
+                    placeholder="Empieza con lo que sabes del título."
+                    aria-label="Editor de nota"
+                    onChange={handleTextareaChange}
+                    onSelect={syncSelection}
+                    onMouseUp={syncSelection}
+                    onKeyUp={syncSelection}
+                    onKeyDown={(event) => {
+                      if (!(event.ctrlKey || event.metaKey)) return;
+                      const key = event.key.toLowerCase();
+                      if (key === 'z' || key === 'y') {
+                        event.preventDefault();
+                        stepHistory(key === 'y' || event.shiftKey ? 1 : -1);
+                      } else if (key === 'enter') {
+                        event.preventDefault();
+                        flushSave();
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </div>
           </div>
