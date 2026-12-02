@@ -17,6 +17,7 @@ import {
 import { assertNotSecretFilePath, isSecretPlanPath, readGuardedPlanDoc, resolveExternalPlanPath, resolveRelativePathInsideRoot } from "./path-guard.ts";
 import type {
   ConceptNoteAuthor,
+  ConceptNoteMark,
   ConceptNoteRecord,
   ConceptNoteRun,
   PlanFeedbackRecord,
@@ -139,8 +140,15 @@ function isConceptNoteAuthor(value: unknown): value is ConceptNoteAuthor {
   return value === "human" || value === "ai" || value === "paste";
 }
 
+function isConceptNoteMark(value: unknown): value is ConceptNoteMark {
+  return value === "yellow" || value === "blue" || value === "green" || value === "rose";
+}
+
 function isConceptNoteRun(value: unknown): value is ConceptNoteRun {
-  return isObject(value) && typeof value.text === "string" && isConceptNoteAuthor(value.by);
+  return isObject(value)
+    && typeof value.text === "string"
+    && isConceptNoteAuthor(value.by)
+    && (value.mark === undefined || isConceptNoteMark(value.mark));
 }
 
 function isConceptNoteRecord(value: unknown): value is ConceptNoteRecord {
@@ -862,7 +870,11 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
           sanitized.push({
             id: note.id.trim(),
             title: note.title,
-            runs: note.runs.map((run) => ({ text: run.text, by: run.by })),
+            runs: note.runs.map((run) => ({
+              text: run.text,
+              by: run.by,
+              ...(run.mark ? { mark: run.mark } : {}),
+            })),
             updatedAt: note.updatedAt || updatedAt,
           });
         }

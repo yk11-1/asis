@@ -3,7 +3,7 @@ import { resolve, sep } from "node:path";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
-import type { ConceptNoteRecord, GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
+import type { ConceptNoteMark, ConceptNoteRecord, GateRecord, PlanFeedbackDeliveryNote, PlanFeedbackRecord, PlanRecord, PlanStatus, PlannerStoreLike, UpsertPlanRoundInput } from "./types.ts";
 import {
   buildFeedbackResponsePayload,
   createPlannerT3Claims,
@@ -28,6 +28,7 @@ const CONCEPT_NOTES_LIMIT = 1024 * 1024;
 const MAX_CONCEPT_NOTES = 500;
 const BODY_LIMIT = 10 * 1024 * 1024;
 const CONCEPT_NOTE_AUTHORS = new Set<unknown>(["human", "ai", "paste"]);
+const CONCEPT_NOTE_MARKS = new Set<unknown>(["yellow", "blue", "green", "rose"]);
 
 function parseConceptNotesBody(body: Record<string, unknown>): { notes: ConceptNoteRecord[]; expectedRevision?: number } | Response {
   const { notes, expectedRevision } = body;
@@ -55,7 +56,12 @@ function parseConceptNotesBody(body: Record<string, unknown>): { notes: ConceptN
       if (!runEntry || typeof runEntry !== "object" || Array.isArray(runEntry)) return fail("invalid_notes", 400);
       const run = runEntry as Record<string, unknown>;
       if (typeof run.text !== "string" || !CONCEPT_NOTE_AUTHORS.has(run.by)) return fail("invalid_notes", 400);
-      runs.push({ text: run.text, by: run.by as ConceptNoteRecord["runs"][number]["by"] });
+      if (run.mark !== undefined && !CONCEPT_NOTE_MARKS.has(run.mark)) return fail("invalid_notes", 400);
+      runs.push({
+        text: run.text,
+        by: run.by as ConceptNoteRecord["runs"][number]["by"],
+        ...(run.mark ? { mark: run.mark as ConceptNoteMark } : {}),
+      });
     }
     parsed.push({
       id: record.id.trim(),

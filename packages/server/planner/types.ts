@@ -173,10 +173,12 @@ export type PublishPlanRoundResult =
   | PublishPlanRoundFailure;
 
 export type ConceptNoteAuthor = "human" | "ai" | "paste";
+export type ConceptNoteMark = "yellow" | "blue" | "green" | "rose";
 
 export interface ConceptNoteRun {
   text: string;
   by: ConceptNoteAuthor;
+  mark?: ConceptNoteMark;
 }
 
 export interface ConceptNoteRecord {

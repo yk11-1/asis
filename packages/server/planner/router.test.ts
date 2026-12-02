@@ -1440,7 +1440,7 @@ test("concept notes persist per repository, isolate different repos, and reject 
     body: JSON.stringify({
       expectedRevision: 0,
       notes: [
-        { id: "n1", title: "7 Seekers", runs: [{ text: "Reglas fijas", by: "human" }, { text: " cita", by: "paste" }] },
+        { id: "n1", title: "7 Seekers", runs: [{ text: "Reglas fijas", by: "human", mark: "yellow" }, { text: " cita", by: "paste" }] },
         { id: "empty-draft", title: "   ", runs: [{ text: "   ", by: "human" }] },
       ],
     }),
@@ -1452,12 +1452,17 @@ test("concept notes persist per repository, isolate different repos, and reject 
   expect(savedA.notes[0]).toMatchObject({
     id: "n1",
     title: "7 Seekers",
-    runs: [{ text: "Reglas fijas", by: "human" }, { text: " cita", by: "paste" }],
+    runs: [{ text: "Reglas fijas", by: "human", mark: "yellow" }, { text: " cita", by: "paste" }],
   });
+  expect("mark" in savedA.notes[0].runs[1]).toBe(false);
 
   // Another plan in the SAME repo sees the same notes.
   const sharedA2 = await (await request(`/plans/${planA2.planId}/concept-notes`)).json();
   expect(sharedA2.notes.map((n: { title: string }) => n.title)).toEqual(["7 Seekers"]);
+  expect(sharedA2.notes[0].runs).toEqual([
+    { text: "Reglas fijas", by: "human", mark: "yellow" },
+    { text: " cita", by: "paste" },
+  ]);
 
   // A plan in a DIFFERENT repo is strictly isolated.
   const isolatedB = await (await request(`/plans/${planB.planId}/concept-notes`)).json();
@@ -1477,6 +1482,11 @@ test("concept notes persist per repository, isolate different repos, and reject 
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ notes: [{ id: "bad", title: "Bad", runs: [{ text: "x", by: "unknown" }] }] }),
+  })).status).toBe(400);
+  expect((await request(`/plans/${planA1.planId}/concept-notes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes: [{ id: "bad-mark", title: "Bad mark", runs: [{ text: "x", by: "human", mark: "neon" }] }] }),
   })).status).toBe(400);
   expect((await request("/plans/pln_000000000000000000000000/concept-notes")).status).toBe(404);
 });
