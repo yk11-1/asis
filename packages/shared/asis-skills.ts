@@ -136,7 +136,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     upstreamName: "plannotator-visual-explainer",
     asisName: "asis-visual-explainer",
     sourceRelativeDir: "apps/skills/extra/plannotator-visual-explainer",
-    defaultModelInvocable: false,
+    defaultModelInvocable: true,
     claudeInjection: false,
   },
   {
@@ -266,7 +266,9 @@ export function normalizeModelInvocableSet(
   input?: readonly string[] | string,
 ): Set<AsisSkillName> {
   const result = new Set<AsisSkillName>(["asis"]);
-  if (!input) return result;
+  if (input === undefined) {
+    return new Set(ASIS_SKILL_ENTRIES.filter((entry) => entry.defaultModelInvocable).map((entry) => entry.asisName));
+  }
 
   const rawTokens =
     typeof input === "string"

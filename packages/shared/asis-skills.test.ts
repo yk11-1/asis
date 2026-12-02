@@ -140,7 +140,7 @@ describe("asis-skills generation from single upstream source", () => {
     expect(filesA).toContain("extra/asis-compound/scripts/extract_exit_plan_mode_outcomes.py");
   });
 
-  test("preserves model-invocable general reference (`asis`), locks the other 7, and supports overrides", () => {
+  test("enables the general reference and visual explainer by default with explicit overrides", () => {
     const outLocked = makeTempDir("asis-skills-locked-");
     const locked = generateAsisSkills({ repoRoot: REPO_ROOT, outDir: outLocked });
 
@@ -160,11 +160,20 @@ describe("asis-skills generation from single upstream source", () => {
     expect(coreAsisYaml).toContain("allow_implicit_invocation: true");
 
     for (const item of locked) {
-      if (item.entry.asisName === "asis") continue;
+      const expected = ["asis", "asis-visual-explainer"].includes(item.entry.asisName);
       const md = readFileSync(join(item.destDir, "SKILL.md"), "utf8");
-      expect(md).toContain("disable-model-invocation: true");
-      expect(item.provenance.modelInvocable).toBe(false);
+      expect(md.includes("disable-model-invocation: true")).toBe(!expected);
+      expect(item.provenance.modelInvocable).toBe(expected);
     }
+
+    const explicit = generateAsisSkills({
+      repoRoot: REPO_ROOT,
+      outDir: makeTempDir("asis-skills-explicit-none-"),
+      modelInvocable: "none",
+    });
+    const visual = explicit.find((item) => item.entry.asisName === "asis-visual-explainer")!;
+    expect(readFileSync(join(visual.destDir, "SKILL.md"), "utf8")).toContain("disable-model-invocation: true");
+    expect(visual.provenance.modelInvocable).toBe(false);
 
     const outUnlocked = makeTempDir("asis-skills-unlocked-");
     const unlocked = generateAsisSkills({

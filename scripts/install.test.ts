@@ -160,8 +160,7 @@ describe("install.sh", () => {
   });
 
   test("suggests installing extras via --extras without invoking upstream npx skills add", () => {
-    expect(script).toContain("Optional skills (compound planning, setup-goal, visual explainer):");
-    expect(script).toContain("--extras to install asis-compound, asis-setup-goal, and asis-visual-explainer");
+    expect(script).toContain("--extras to install asis-compound and asis-setup-goal");
     expect(script).not.toContain("npx skills add backnotprop/plannotator");
   });
 
@@ -477,7 +476,6 @@ describe("install.ps1", () => {
   });
 
   test("suggests installing extras via npx skills add", () => {
-    expect(script).toContain("Optional skills (compound planning, setup-goal, visual explainer):");
     expect(script).toContain("npx skills add backnotprop/plannotator/apps/skills/extra --global");
   });
 
@@ -1016,20 +1014,9 @@ describe("Core Plannotator skills", () => {
     }
   });
 
-  test("every skill in the repo sets disable-model-invocation: true (knowledge skill excepted)", () => {
-    // Maintainer rule: ALL Plannotator skills are user-invoked, never
-    // model-auto-invoked. Load-bearing for #842: Pi natively discovers
-    // ~/.agents/skills, and this frontmatter line is the only thing keeping
-    // skills out of Pi's system prompt (<available_skills>). Scans every
-    // SKILL.md dynamically so newly added skills are covered automatically.
-    //
-    // ONE deliberate exception: apps/skills/core/plannotator, the knowledge
-    // layer. Its whole purpose is that an agent asked to "use Plannotator"
-    // can pull in the CLI reference itself, so it ships model-invocable; it
-    // only loads reference text and runs nothing. Asserted both ways below
-    // so neither an accidental lock of the knowledge skill nor an accidental
-    // unlock of any other skill can slip through.
-    const MODEL_INVOCABLE_SKILLS = new Set(["plannotator"]);
+  test("only the knowledge skill and visual explainer are model-invocable in source", () => {
+    // Pi discovers shared skills directly, so also guard the source frontmatter.
+    const MODEL_INVOCABLE_SKILLS = new Set(["plannotator", "plannotator-visual-explainer"]);
     const skillRoots = [
       join(scriptsDir, "..", "apps", "skills", "core"),
       join(scriptsDir, "..", "apps", "skills", "extra"),
@@ -1050,9 +1037,8 @@ describe("Core Plannotator skills", () => {
         checked++;
       }
     }
-    // Four core skills and three extras are user-invoked.
-    expect(checked).toBeGreaterThanOrEqual(7);
-    expect(invocableSeen).toBe(1);
+    expect(checked).toBeGreaterThanOrEqual(6);
+    expect(invocableSeen).toBe(MODEL_INVOCABLE_SKILLS.size);
   });
 
   test("the knowledge skill's Codex sidecar allows implicit invocation", () => {
@@ -5137,7 +5123,24 @@ describe.skipIf(process.platform === "win32" || !Bun.which("node"))(
       expect(Object.keys(manifest.entries).length).toBeGreaterThanOrEqual(1);
     });
 
-    test("--extras installs asis-compound, asis-setup-goal, and asis-visual-explainer with ownership tracking", () => {
+    test("the visual explainer installs as invocable with --no-extras", () => {
+      const sandbox = setupInstallSandbox();
+      const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
+      const skill = join(skillsSourceDir, "apps", "skills", "extra", "plannotator-visual-explainer");
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, "SKILL.md"), "---\nname: plannotator-visual-explainer\ndisable-model-invocation: true\n---\nVisual explainer.\n");
+      const { code, out } = runInstallSh(sandbox, ["--non-interactive", "--no-extras"], {
+        ASIS_RELEASE_ARTIFACTS_DIR: artifactsDir,
+        ASIS_SKILLS_SOURCE_DIR: skillsSourceDir,
+      });
+      expect(code, out).toBe(0);
+      for (const agent of [".claude", ".agents"]) {
+        const installed = join(sandbox.home, agent, "skills", "asis-visual-explainer", "SKILL.md");
+        expect(readFileSync(installed, "utf8")).not.toContain("disable-model-invocation: true");
+      }
+    });
+
+    test("--extras installs optional skills alongside the visual explainer with ownership tracking", () => {
       const sandbox = setupInstallSandbox();
       const { artifactsDir, skillsSourceDir } = setupCoexistenceArtifacts(sandbox);
       for (const extra of ["plannotator-compound", "plannotator-setup-goal", "plannotator-visual-explainer"]) {

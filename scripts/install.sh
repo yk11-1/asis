@@ -129,7 +129,7 @@ Options:
                          enabled by PLANNOTATOR_INSTALL_CALLDIFF=1 or
                          { "installCallFlow": true } in config.json.
   --extras               Install the optional Asis extra skills (asis-compound,
-                         asis-setup-goal, asis-visual-explainer) without asking.
+                         asis-setup-goal) without asking.
   --with-t3              Install the optional T3 Code Claude Bash hook into
                          ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json.
                          Off by default. Authorize T3 separately with
@@ -140,7 +140,7 @@ Options:
   --no-extras            Skip the extras without asking.
   --model-invocable <l>  Comma-separated skill names to make model-invocable
                          (e.g. plannotator-review,plannotator-compound), or
-                         "none". Skills are user-invoked-only by default.
+                         "none". Asis and its visual explainer are model-invocable by default.
   --minimal              Install only the plannotator binary (aliased
                          --binary-only). Skips the CallDiff runtime, the
                          agent-terminal runtime, and every per-agent
@@ -206,7 +206,7 @@ Options:
                          config key: skipInstall.claudePlugin.
   --non-interactive      Never prompt, even in a terminal. Uses flags, then
                          saved answers from a previous run, then the defaults
-                         (no extras, nothing model-invocable).
+                         (no extras, Asis and its visual explainer model-invocable).
   --reconfigure          Re-open the guided questions even if answers were
                          saved by a previous run.
   -h, --help             Show this help and exit.
@@ -3339,8 +3339,9 @@ MIGRATIONS_DIR="$_asis_state_dir/migrations"
 
 # --- Guided install (interactive terminals only) ---
 PREFS_FILE="$_asis_state_dir/install-prefs"
-CORE_SKILL_NAMES="asis-review asis-annotate asis-last"
-EXTRA_SKILL_NAMES="asis-compound asis-setup-goal asis-visual-explainer"
+CORE_SKILL_NAMES="asis-visual-explainer asis-review asis-annotate asis-last"
+DEFAULT_MODEL_INVOCABLE="asis-visual-explainer"
+EXTRA_SKILL_NAMES="asis-compound asis-setup-goal"
 
 saved_extras=""
 saved_invocable=""
@@ -3496,7 +3497,7 @@ if [ "$run_wizard" -eq 1 ]; then
         # Flag already answered this question — don't ask and then ignore.
         extras_choice="$EXTRAS_FLAG"
     else
-        extras_choice=$(ask_yes_no "Install the extra skills (compound planning, setup-goal, visual explainer)?" "${saved_extras:-no}") || wizard_timed_out=1
+        extras_choice=$(ask_yes_no "Install the extra skills (compound planning, setup-goal)?" "${saved_extras:-no}") || wizard_timed_out=1
     fi
     invocable_list="$CORE_SKILL_NAMES"
     if [ "$extras_choice" = "yes" ]; then
@@ -3506,11 +3507,11 @@ if [ "$run_wizard" -eq 1 ]; then
         # Flag already answered this question — don't ask and then ignore.
         invocable_choice="$MODEL_INVOCABLE_FLAG"
     else
-        want_invocable=$(ask_yes_no "Make any skills callable by the model (instead of user-invoked only)?" "no") || wizard_timed_out=1
+        want_invocable=$(ask_yes_no "Customize which skills the model can invoke?" "no") || wizard_timed_out=1
         if [ "$want_invocable" = "yes" ]; then
-            invocable_choice=$(select_skills_checkbox "$invocable_list" "$saved_invocable")
+            invocable_choice=$(select_skills_checkbox "$invocable_list" "${saved_invocable:-$DEFAULT_MODEL_INVOCABLE}")
         else
-            invocable_choice="none"
+            invocable_choice="${saved_invocable:-$DEFAULT_MODEL_INVOCABLE}"
         fi
     fi
 fi
@@ -3519,7 +3520,7 @@ fi
 [ -n "$EXTRAS_FLAG" ] && extras_choice="$EXTRAS_FLAG"
 [ -n "$MODEL_INVOCABLE_FLAG" ] && invocable_choice="$MODEL_INVOCABLE_FLAG"
 [ -z "$extras_choice" ] && extras_choice="${saved_extras:-no}"
-[ -z "$invocable_choice" ] && invocable_choice="${saved_invocable:-none}"
+[ -z "$invocable_choice" ] && invocable_choice="${saved_invocable:-$DEFAULT_MODEL_INVOCABLE}"
 
 # Persist only when the wizard ran with real answers, or a flag set something.
 # Silent re-runs must not clobber saved answers with defaults, and a wizard that
@@ -3536,7 +3537,7 @@ fi
 # Optional extras are derived into asis-* skills with ownership tracking inside
 # the skills installation step below (never via upstream npx skills add).
 if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" = "yes" ]; then
-    echo "Optional extra skills (asis-compound, asis-setup-goal, asis-visual-explainer) selected."
+    echo "Optional extra skills (asis-compound, asis-setup-goal) selected."
 fi
 
 # Skills/commands opt-out. HONEST reporting like the per-agent family: the
@@ -3648,6 +3649,19 @@ install_asis_skill() {
             esac
         done < <(find "$source_dir" -type f -print0)
         rm -f "$stage_dir/.asis-skill-provenance.json"
+
+        if [ "$asis_name" = "asis-visual-explainer" ]; then
+            case ",$invocable_choice," in
+                *,asis-visual-explainer,*|*,plannotator-visual-explainer,*|*,all,*)
+                    sed '/^disable-model-invocation: true$/d' "$stage_dir/SKILL.md" > "$stage_dir/SKILL.md.tmp"
+                    ;;
+                *)
+                    awk 'NR == 2 && /^name:/ { print; print "disable-model-invocation: true"; next }
+                         !/^disable-model-invocation: true$/' "$stage_dir/SKILL.md" > "$stage_dir/SKILL.md.tmp"
+                    ;;
+            esac
+            mv "$stage_dir/SKILL.md.tmp" "$stage_dir/SKILL.md"
+        fi
 
         # Legacy sources may advertise the upstream MCP route. Qualify those
         # instructions without changing the shared tool protocol.
@@ -3811,7 +3825,6 @@ checkout_failed=0
     if "$asis_bin_target" generate-asis-skills --help </dev/null 2>/dev/null | grep -qF -- '--source <checkout>'; then
         scopes=""
         for scope in core claude extra; do
-            [ "$scope" != "extra" ] || [ "$extras_choice" = "yes" ] || continue
             [ -d "apps/skills/$scope" ] && [ -n "$(ls -A "apps/skills/$scope" 2>/dev/null)" ] || continue
             scopes="${scopes:+$scopes,}$scope"
         done
@@ -3843,8 +3856,8 @@ checkout_failed=0
         if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
             install_asis_skill apps/skills/extra/plannotator-compound "$CLAUDE_SKILLS_DIR" asis-compound || exit 2
             install_asis_skill apps/skills/extra/plannotator-setup-goal "$CLAUDE_SKILLS_DIR" asis-setup-goal || exit 2
-            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$CLAUDE_SKILLS_DIR" asis-visual-explainer || exit 2
         fi
+        install_asis_skill apps/skills/extra/plannotator-visual-explainer "$CLAUDE_SKILLS_DIR" asis-visual-explainer || exit 2
         echo "Installed Claude Code skills to ${CLAUDE_SKILLS_DIR}/${skill_provenance_note}"
     else
         echo "Tag ${latest_tag} predates the per-agent skill layout — skipping Claude Code skill install"
@@ -3859,8 +3872,8 @@ checkout_failed=0
         if [ "$extras_choice" = "yes" ] && [ -d "apps/skills/extra" ] && [ -n "$(ls -A apps/skills/extra 2>/dev/null)" ]; then
             install_asis_skill apps/skills/extra/plannotator-compound "$AGENTS_SKILLS_DIR" asis-compound || exit 2
             install_asis_skill apps/skills/extra/plannotator-setup-goal "$AGENTS_SKILLS_DIR" asis-setup-goal || exit 2
-            install_asis_skill apps/skills/extra/plannotator-visual-explainer "$AGENTS_SKILLS_DIR" asis-visual-explainer || exit 2
         fi
+        install_asis_skill apps/skills/extra/plannotator-visual-explainer "$AGENTS_SKILLS_DIR" asis-visual-explainer || exit 2
         echo "Installed shared agent skills to ${AGENTS_SKILLS_DIR}/${skill_provenance_note}"
     else
         echo "Tag ${latest_tag} predates the core/extra skill layout — skipping shared agent skill install"
@@ -4367,8 +4380,8 @@ fi
 
 if [ "$skip_skills" -eq 0 ] && [ "$extras_choice" != "yes" ]; then
     echo ""
-    echo "Optional skills (compound planning, setup-goal, visual explainer):"
-    echo "  Re-run the installer with --extras to install asis-compound, asis-setup-goal, and asis-visual-explainer."
+    echo "Optional skills (compound planning, setup-goal):"
+    echo "  Re-run the installer with --extras to install asis-compound and asis-setup-goal."
 fi
 
 # The full install completed: remember its command-line flags for auto-update.
