@@ -1,5 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve, sep } from "node:path";
+import { buildEmbedDocument, EMBED_ANNOTATABLE_MAX_BYTES, EMBED_MAX_BYTES } from "@plannotator/core/html-embed";
+import { embedIdOf, inboxEmbedPageHeaders } from "../inbox-embeds";
+import { createInboxPages } from "../inbox-pages";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
@@ -220,6 +223,26 @@ export function createPlannerRouter({
     return pending;
   }
 
+  const embedKinds = {
+    embeds: createEmbedStore("embeds", EMBED_MAX_BYTES, buildEmbedDocument),
+    "embed-pages": createEmbedStore("embed-pages", EMBED_ANNOTATABLE_MAX_BYTES),
+  };
+  function createEmbedStore(kind: "embeds" | "embed-pages", maxPageBytes: number, buildDocument?: (html: string) => string) {
+    const path = `${PREFIX}/${kind}`;
+    return createInboxPages({
+      readBody,
+      json: (body, status) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } }),
+      kind: {
+        path,
+        pattern: new RegExp(`^${path}/([^/]+)${buildDocument ? "/([a-f0-9]{32})" : ""}$`),
+        headers: inboxEmbedPageHeaders,
+        maxPageBytes,
+        buildDocument,
+        sourceId: buildDocument ? embedIdOf : undefined,
+      },
+    });
+  }
+
   const t3Claims = createPlannerT3Claims(dataDir);
   const reachability = createT3ReachabilityCache(t3Local, probeTimeoutMs, now);
   const authoritativeTarget = (plan: PlanRecord) =>
@@ -252,6 +275,26 @@ export function createPlannerRouter({
         return fail("bad_request", 400);
       }
       if (!isPlannerPath(url.pathname)) return fail("not_found", 404);
+      const embedRoute = /^\/api\/planner\/(embeds|embed-pages)\/([^/]+)\/(\d+)(?:\/[^/]+){0,2}$/.exec(url.pathname);
+      if (embedRoute) {
+        // A Planner browser write must come from this origin. Native callers
+        // can register an embed with the existing Planner bearer token.
+        if (req.method === "POST" && req.headers.get("sec-fetch-site") !== "same-origin" &&
+            !hasToken(req, getToken())) return fail("unauthorized", 401);
+        if (req.method === "POST" && req.headers.has("content-encoding")) return fail("unsupported_encoding", 415);
+        let planId: string;
+        try {
+          planId = decodeURIComponent(embedRoute[2]!);
+        } catch {
+          return fail("invalid_path", 400);
+        }
+        const version = normalizePositiveInt(embedRoute[3]);
+        if (version === undefined) return fail("invalid_embed_scope", 400);
+        if (!await store.getRound(planId, version)) return fail("round_not_found", 404);
+        const scope = `/${encodeURIComponent(planId)}/${version}`;
+        const embeds = embedRoute[1] === "embeds" ? embedKinds.embeds : embedKinds["embed-pages"];
+        return await embeds.route(req, url, undefined, scope) ?? fail("not_found", 404);
+      }
       let segments: string[];
       try {
         segments = url.pathname.slice(PREFIX.length + 1).split("/").map(decodeURIComponent);

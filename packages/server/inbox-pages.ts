@@ -84,7 +84,7 @@ export function inboxPageHeaders(framers: readonly string[] = NO_FRAME_ANCESTORS
   };
 }
 
-async function pageBody(req: Request, readBody: (req: Request) => Promise<Record<string, unknown>>, maxPageBytes: number): Promise<Record<string, unknown> | null> {
+async function pageBody(req: Request, readBody: (req: Request) => Promise<Record<string, unknown> | Response>, maxPageBytes: number): Promise<Record<string, unknown> | Response | null> {
   if ((req.headers.get("content-encoding") ?? "").toLowerCase() !== "gzip") return readBody(req);
   let text: string;
   try {
@@ -96,7 +96,7 @@ async function pageBody(req: Request, readBody: (req: Request) => Promise<Record
 }
 
 export function createInboxPages(options: {
-  readBody: (req: Request) => Promise<Record<string, unknown>>;
+  readBody: (req: Request) => Promise<Record<string, unknown> | Response>;
   json: (body: unknown, status?: number) => Response;
   maxEntries?: number;
   maxBytes?: number;
@@ -108,12 +108,15 @@ export function createInboxPages(options: {
   kind?: {
     /** The route: `POST <path>` keeps a document, `GET <path>/:id` serves it. */
     path: string;
-    /** `<path>/:id`, the id its one group. */
+    /** Match the unscoped path. Capture the storage id and, if used, source id. */
     pattern: RegExp;
     /** The served document's headers (its own Content-Security-Policy). */
     headers: (framers: readonly string[]) => Record<string, string>;
     /** The most one document may weigh. */
     maxPageBytes: number;
+    buildDocument?: (html: string) => string;
+    /** A stable source identifier after the ephemeral storage id. */
+    sourceId?: (html: string) => string;
   };
 }) {
   const { json } = options;
@@ -124,34 +127,38 @@ export function createInboxPages(options: {
   const maxPageBytes = options.kind?.maxPageBytes ?? INBOX_PAGE_MAX_BYTES;
   const pagePath = options.kind?.pattern ?? PAGE_PATH;
   const key = randomBytes(32);
-  const idOf = (html: string) => createHmac("sha256", key).update(html).digest("hex").slice(0, 32);
+  const idOf = (html: string, scope: string) => createHmac("sha256", key).update(scope).update("\0").update(html).digest("hex").slice(0, 32);
   /** id → document, oldest first (a hit moves to the end). */
-  const pages = new Map<string, string>();
+  const pages = new Map<string, { document: string; sourceId?: string }>();
   let bytes = 0;
 
-  const keep = (html: string): string => {
-    const id = idOf(html);
-    const had = pages.get(id);
+  const keep = (html: string, scope: string): string => {
+    const id = idOf(html, scope);
+    const storageKey = scope + id;
+    const had = pages.get(storageKey);
     if (had !== undefined) {
-      pages.delete(id);
-      pages.set(id, had);
+      pages.delete(storageKey);
+      pages.set(storageKey, had);
       return id;
     }
-    pages.set(id, html);
-    bytes += Buffer.byteLength(html);
+    const document = options.kind?.buildDocument?.(html) ?? html;
+    pages.set(storageKey, { document, sourceId: options.kind?.sourceId?.(html) });
+    bytes += Buffer.byteLength(document);
     for (const [oldId, old] of pages) {
       if (pages.size <= maxEntries && bytes <= maxBytes) break;
-      if (oldId === id) break;
+      if (oldId === storageKey) break;
       pages.delete(oldId);
-      bytes -= Buffer.byteLength(old);
+      bytes -= Buffer.byteLength(old.document);
     }
     return id;
   };
 
-  const route = async (req: Request, url: URL, framers: readonly string[] = NO_FRAME_ANCESTORS): Promise<Response | null> => {
-    if (options.kind ? url.pathname === options.kind.path : url.pathname === INBOX_PAGES_PATH) {
+  const route = async (req: Request, url: URL, framers: readonly string[] = NO_FRAME_ANCESTORS, scope = ""): Promise<Response | null> => {
+    const scopedPath = pagesPath + scope;
+    if (url.pathname === scopedPath) {
       if (req.method !== "POST") return json({ error: "Use POST.", code: "method_not_allowed" }, 405);
       const body = await pageBody(req, options.readBody, maxPageBytes);
+      if (body instanceof Response) return body;
       if (body === null) {
         return json({ error: `html: at most ${maxPageBytes} bytes.`, code: "page_too_large" }, 413);
       }
@@ -161,21 +168,23 @@ export function createInboxPages(options: {
       if (Buffer.byteLength(body.html) > maxPageBytes) {
         return json({ error: `html: at most ${maxPageBytes} bytes.`, code: "page_too_large" }, 413);
       }
-      const id = keep(body.html);
-      return json({ id, url: `${pagesPath}/${id}` });
+      const id = keep(body.html, scope);
+      const sourceId = pages.get(scope + id)?.sourceId;
+      return json({ id, url: `${scopedPath}/${id}${sourceId ? `/${sourceId}` : ""}` });
     }
-    const match = pagePath.exec(url.pathname);
+    if (!url.pathname.startsWith(scopedPath + "/")) return null;
+    const match = pagePath.exec(pagesPath + url.pathname.slice(scopedPath.length));
     if (!match) return null;
     if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "Use GET.", code: "method_not_allowed" }, 405);
     const id = match[1]!;
-    const page = PAGE_ID.test(id) ? pages.get(id) : undefined;
-    if (page === undefined) {
+    const page = PAGE_ID.test(id) ? pages.get(scope + id) : undefined;
+    if (page === undefined || page.sourceId !== match[2]) {
       return new Response(req.method === "HEAD" ? null : GONE_PAGE, {
         status: 404,
         headers: { ...pageHeaders(framers), "Content-Security-Policy": withFrameAncestors(GONE_CSP, framers) },
       });
     }
-    return new Response(req.method === "HEAD" ? null : page, { headers: pageHeaders(framers) });
+    return new Response(req.method === "HEAD" ? null : page.document, { headers: pageHeaders(framers) });
   };
 
   return { route, size: () => pages.size, bytes: () => bytes };

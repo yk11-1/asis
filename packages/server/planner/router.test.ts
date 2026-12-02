@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { EMBED_MAX_BYTES, EMBED_RESPONSE_CSP, EMBED_SANDBOX, embedIdFromUrl } from "@plannotator/core/html-embed";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -55,6 +56,50 @@ async function fixture(root = makeRoot(), plannerStore?: PlannerStoreLike, plann
   const health = async () => await (await request("/health")).json() as { openGates: number; sseClients: number };
   return { inbox, root, origin, request, post, open, wait, decide, token, health };
 }
+
+test("Planner embeds require a local writer and stay scoped to the round and server instance", async () => {
+  const { inbox, root, request, post, open, token } = await fixture();
+  const html = "<p>Planner chart</p><script>const chart = true</script>";
+  const first = await open("embed-plan");
+  const second = await open("other-embed-plan");
+  const scope = (id: string, version = 1) => `/${encodeURIComponent(id)}/${version}`;
+  const registration = "/embeds" + scope(first.planId);
+  const browser = { "Sec-Fetch-Site": "same-origin" };
+  expect((await post(registration, { html })).status).toBe(401);
+  expect((await post(registration, { html }, { ...token, Origin: "null" })).status).toBe(403);
+  expect((await post(registration, { html }, { ...token, "X-Forwarded-For": "192.0.2.5" })).status).toBe(403);
+  expect((await post("/embeds" + scope(first.planId, 2), { html }, browser)).status).toBe(404);
+  expect((await post(registration, { html: "x".repeat(EMBED_MAX_BYTES + 1) }, browser)).status).toBe(413);
+  const registered = await post(registration, { html }, browser);
+  expect(registered.status).toBe(200);
+  const { url } = await registered.json() as { url: string };
+  const framePath = url.slice("/api/planner".length);
+  const frame = await request(framePath);
+  expect(frame.status).toBe(200);
+  expect(frame.headers.get("Content-Security-Policy")).toBe(EMBED_RESPONSE_CSP);
+  expect(EMBED_RESPONSE_CSP).toContain(`sandbox ${EMBED_SANDBOX}`);
+  expect(frame.headers.get("Cache-Control")).toBe("no-store");
+  expect(await frame.text()).toContain(html);
+  expect((await request(framePath, { headers: { "Sec-Fetch-Site": "cross-site" } })).status).toBe(403);
+  expect((await request(framePath + "?slide=2")).status).toBe(200);
+  expect((await request(framePath.replace(scope(first.planId), scope(second.planId)))).status).toBe(404);
+
+  const annotationRegistration = await post("/embed-pages" + scope(first.planId), { html }, token);
+  expect(annotationRegistration.status).toBe(200);
+  const annotationUrl = (await annotationRegistration.json() as { url: string }).url;
+  const annotationFrame = await request(annotationUrl.slice("/api/planner".length));
+  expect(annotationFrame.headers.get("Content-Security-Policy")).toBe(EMBED_RESPONSE_CSP);
+  expect(await annotationFrame.text()).toBe(html);
+
+  inbox.stop();
+  const restarted = await fixture(root);
+  expect((await restarted.request(framePath)).status).toBe(404);
+  const registeredAgain = await restarted.post(registration, { html }, browser);
+  const nextUrl = (await registeredAgain.json() as { url: string }).url;
+  expect(nextUrl).not.toBe(url);
+  expect(embedIdFromUrl(nextUrl)).not.toBeNull();
+  expect(embedIdFromUrl(nextUrl)).toBe(embedIdFromUrl(url));
+});
 
 async function connectSse(request: Awaited<ReturnType<typeof fixture>>["request"]) {
   const response = await request("/events", { signal: AbortSignal.timeout(2000) });
