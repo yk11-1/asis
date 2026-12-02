@@ -725,7 +725,7 @@ describe("operational verification of the 3 extra skills in sandbox", () => {
     expect(existsSync(join(goalDir, "facts.meta.json"))).toBe(true);
   }, 30_000);
 
-  test("asis-visual-explainer produces host-themed, contract-valid HTML revisable via `asis annotate --gate --json`", async () => {
+  test("asis-visual-explainer produces host-themed, contract-valid HTML revisable via `asis annotate --render-html --gate --json`", async () => {
     const sandbox = makeTempDir("asis-extra-visual-");
     const skillsOut = join(sandbox, "skills");
     generateAsisSkills({ repoRoot: REPO_ROOT, outDir: skillsOut, scopes: ["extra"] });
@@ -735,7 +735,7 @@ describe("operational verification of the 3 extra skills in sandbox", () => {
     const themeRef = readFileSync(join(veDir, "references", "theme-override.md"), "utf8");
     const shellRef = readFileSync(join(veDir, "references", "diagram-shell.md"), "utf8");
 
-    expect(skillMd).toContain("asis annotate <file> --gate");
+    expect(skillMd).toContain("asis annotate <file> --render-html --gate");
     expect(skillMd).not.toContain("plannotator annotate");
     expect(themeRef).toContain('<meta name="plannotator-theme" content="host">');
 
@@ -790,13 +790,13 @@ body { background: var(--background); color: var(--foreground); font-family: sys
     writeFileSync(htmlPath, explainerHtml, "utf8");
     expect(hasHostThemeOptIn(explainerHtml)).toBe(true);
 
-    // Serve the generated HTML via real `asis annotate <file> --gate --json` and approve it via HTTP
+    // Serve the generated HTML via real `asis annotate <file> --render-html --gate --json` and approve it via HTTP
     const { binEnv } = setupRealAsisShimOnPath(sandbox);
     const readyFile = join(sandbox, "annotate-ready.json");
     const resultFile = join(sandbox, "explainer-decision.json");
 
     const proc = Bun.spawn(
-      ["asis", "annotate", htmlPath, "--gate", "--json", "--result-file", resultFile],
+      ["asis", "annotate", htmlPath, "--render-html", "--gate", "--json", "--result-file", resultFile],
       {
         cwd: sandbox,
         env: { ...binEnv, ASIS_READY_FILE: readyFile },

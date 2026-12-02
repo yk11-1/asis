@@ -33,12 +33,12 @@ For zoomable diagram shells, additionally zoom to the maximum and pan to all ext
 
 **Plans/proposals** (user should approve/deny):
 ```bash
-plannotator annotate <file> --gate
+plannotator annotate <file> --render-html --gate
 ```
 
 **Everything else** (informational):
 ```bash
-plannotator annotate <file>
+plannotator annotate <file> --render-html
 ```
 
 ---
