@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { EMBED_THEME_TOKENS } from "../../../../packages/core/html-embed";
 
 const themeOverride = readFileSync(
   join(import.meta.dir, "references/theme-override.md"),
@@ -229,5 +230,78 @@ describe("plannotator-visual-explainer diagram shell", () => {
     // of panning inside the viewport.
     const rule = diagramShell.match(/\.mermaid-canvas\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(rule).toMatch(/position:\s*absolute/);
+  });
+});
+
+describe("plannotator-visual-explainer inline plan widget path", () => {
+  const inlineHeading = "## Inline Plan Widget path (default for Planner Markdown plans)";
+  const inlineStart = skill.indexOf(inlineHeading);
+  const planStart = skill.indexOf("\n## Plan path\n");
+  const inlineSection =
+    inlineStart >= 0 && planStart > inlineStart
+      ? skill.slice(inlineStart, planStart)
+      : "";
+
+  test("places the inline plan widget path ahead of standalone HTML plans and preserves Planner features", () => {
+    expect(inlineStart).toBeGreaterThan(-1);
+    expect(planStart).toBeGreaterThan(inlineStart);
+    expect(inlineSection).toContain("ChapterScrubber");
+    expect(inlineSection).toContain(":::question");
+    expect(inlineSection).toContain("background: transparent");
+    expect(inlineSection).toContain("Papel Puro");
+    expect(inlineSection).toContain("clipPx: 960");
+    expect(inlineSection).toContain("260–520px");
+    expect(inlineSection).toMatch(/```html[\s\S]*<svg>[\s\S]*```svg/);
+    expect(skill).toContain("plannotator annotate <plan.md> --gate --json");
+    expect(skill).toContain("plannotator annotate <file> --render-html --gate");
+  });
+
+  test("keeps documented inline widget theme tokens synced with EMBED_THEME_TOKENS", () => {
+    // Failure caught: the skill advertising a CSS variable that HtmlEmbedBlock
+    // does not forward, or dropping required Papel Puro / Planner semantic tokens.
+    const tokenLine =
+      inlineSection.split("\n").find((line) => line.includes("EMBED_THEME_TOKENS")) ?? "";
+    expect(tokenLine).not.toBe("");
+
+    const documentedTokens = [
+      ...tokenLine.matchAll(/`(--[a-z0-9-]+)`/g),
+    ].map((match) => match[1]!);
+    const forwarded = new Set<string>(EMBED_THEME_TOKENS);
+
+    expect(documentedTokens.length).toBeGreaterThanOrEqual(17);
+    for (const token of documentedTokens) {
+      expect(forwarded.has(token), `Token ${token} is not in EMBED_THEME_TOKENS`).toBe(true);
+    }
+
+    const requiredCoreTokens = [
+      "--background",
+      "--foreground",
+      "--card",
+      "--popover",
+      "--muted",
+      "--muted-foreground",
+      "--primary",
+      "--primary-foreground",
+      "--secondary",
+      "--secondary-foreground",
+      "--accent",
+      "--border",
+      "--ring",
+      "--code-bg",
+      "--font-sans",
+      "--font-mono",
+      "--radius",
+    ];
+    for (const token of requiredCoreTokens) {
+      expect(documentedTokens).toContain(token);
+    }
+  });
+
+  test("documents all four interactive understanding patterns and the client-side vs :::question boundary", () => {
+    expect(inlineSection).toMatch(/Clickable architecture with inspector/i);
+    expect(inlineSection).toMatch(/TODAY vs\. NEW comparator/i);
+    expect(inlineSection).toMatch(/Step-by-step walkthrough \/ state flow/i);
+    expect(inlineSection).toMatch(/Concept cards & quick check/i);
+    expect(inlineSection).toMatch(/client-side[\s\S]*:::question/i);
   });
 });

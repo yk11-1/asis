@@ -228,6 +228,46 @@ describe("asis-skills generation from single upstream source", () => {
       expect(validateAsisSkillDir(skillDir).valid).toBe(true);
     }
   });
+
+  test("preserves inline Planner widget guidance and rewrites references in generated `asis-visual-explainer` and `asis`", () => {
+    const out = makeTempDir("asis-skills-inline-widgets-");
+    const generated = generateAsisSkills({ repoRoot: REPO_ROOT, outDir: out });
+
+    const visual = generated.find(
+      (item) => item.entry.scope === "extra" && item.entry.asisName === "asis-visual-explainer",
+    )!;
+    const visualMd = readFileSync(join(visual.destDir, "SKILL.md"), "utf8");
+
+    expect(validateAsisSkillDir(visual.destDir).valid).toBe(true);
+    expect(findCliLeaksInText(visualMd)).toEqual([]);
+    expect(visualMd.indexOf("## Inline Plan Widget path (default for Planner Markdown plans)")).toBeGreaterThan(-1);
+    expect(visualMd.indexOf("## Inline Plan Widget path (default for Planner Markdown plans)")).toBeLessThan(
+      visualMd.indexOf("\n## Plan path\n"),
+    );
+    expect(visualMd).toContain("asis annotate <plan.md> --gate --json");
+    expect(visualMd).toContain("asis annotate <file> --render-html --gate");
+    expect(visualMd).not.toContain("plannotator annotate");
+    expect(visualMd).toContain("ChapterScrubber");
+    expect(visualMd).toContain(":::question");
+    expect(visualMd).toContain("EMBED_THEME_TOKENS");
+    expect(visualMd).toContain("Papel Puro");
+    expect(visualMd).toContain("clipPx: 960");
+
+    const coreAsis = generated.find(
+      (item) => item.entry.scope === "core" && item.entry.asisName === "asis",
+    )!;
+    const coreAsisMd = readFileSync(join(coreAsis.destDir, "SKILL.md"), "utf8");
+
+    expect(validateAsisSkillDir(coreAsis.destDir).valid).toBe(true);
+    expect(findCliLeaksInText(coreAsisMd)).toEqual([]);
+    expect(coreAsisMd).toContain("## Inline HTML and SVG in Markdown");
+    expect(coreAsisMd).toContain("allow-scripts allow-forms");
+    expect(coreAsisMd).toContain("512 KB");
+    expect(coreAsisMd).toContain("```html");
+    expect(coreAsisMd).toContain("```svg");
+    expect(coreAsisMd).toContain("asis-visual-explainer");
+    expect(coreAsisMd).not.toContain("plannotator-visual-explainer");
+  });
 });
 
 describe("provenance, permissions, and leak-free validation", () => {

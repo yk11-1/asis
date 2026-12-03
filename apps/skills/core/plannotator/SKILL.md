@@ -253,6 +253,10 @@ plannotator improve-context
 
 A running plan-review session exposes a small HTTP API on its base URL for external annotations: `POST /api/external-annotations` adds inline annotations the reviewer sees immediately, with PATCH/DELETE for updates and an SSE stream at `/api/external-annotations/stream`. The UI's "copy agent instructions" action puts the full API contract for the current session, with the correct base URL, on the clipboard for handing to an agent or script. If the user pastes such instructions, follow them; do not invent endpoints beyond that contract.
 
+## Inline HTML and SVG in Markdown
+
+Unified Planner and Inbox render fenced ```` ```html ```` blocks inline inside Markdown documents as sandboxed frames (`allow-scripts allow-forms`, max 512 KB) that inherit the active host theme and can be annotated in place with the pencil tool, and also render ```` ```svg ```` fences inline. For interactive plans in the Unified Planner, embed ```` ```html ```` widgets directly inside the Markdown plan instead of emitting separate standalone HTML files (see `plannotator-visual-explainer`).
+
 ## Asking the reviewer questions
 
 Ask what only the reviewer can decide as a question block. Answers come back at the top of their feedback ("Answers to your questions", then "Unanswered").
