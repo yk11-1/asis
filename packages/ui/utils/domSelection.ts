@@ -27,6 +27,14 @@ const DOCUMENT_KEYBOARD_CONTROL_SELECTOR = [
   '[role="dialog"]',
 ].join(',');
 
+/** A disclosure and the controls it reveals own their pointer gestures. */
+export function isDisclosureControl(target: Element): boolean {
+  return Boolean(target.closest('summary') || (
+    target.closest('details')
+    && target.closest(`${DOCUMENT_KEYBOARD_CONTROL_SELECTOR},a,label,iframe,video[controls],[role="checkbox"]`)
+  ));
+}
+
 /**
  * Return the annotatable text nodes under an element in document order.
  * Existing highlight wrappers remain eligible so Vim selections can overlap

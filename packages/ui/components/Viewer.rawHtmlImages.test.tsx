@@ -73,7 +73,11 @@ interface ViewerHandle {
 
 const roots: Root[] = [];
 
-async function mountViewer(markdown: string, onRestoreReport?: (report: AnnotationRestoreReport) => void) {
+async function mountViewer(
+  markdown: string,
+  onRestoreReport?: (report: AnnotationRestoreReport) => void,
+  inputMethod: 'drag' | 'pinpoint' = 'drag',
+) {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const ref = React.createRef<ViewerHandle>();
@@ -90,7 +94,7 @@ async function mountViewer(markdown: string, onRestoreReport?: (report: Annotati
         onSelectAnnotation={() => {}}
         selectedAnnotationId={null}
         mode="comment"
-        inputMethod="drag"
+        inputMethod={inputMethod}
         taterMode={false}
         stickyActions={false}
         disableCodePathValidation
@@ -383,6 +387,23 @@ describe.if(hasDom)('raw HTML the sanitizer drops draws nothing, never its sourc
     expect(article.querySelector('p code')?.textContent).toBe('<iframe src="x">');
     expect(article.querySelector('pre code')?.textContent).toContain('<iframe src="x"></iframe>');
     expect(article.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
+  test('disclosure summary and its links keep their clicks in Pinpoint', async () => {
+    const { article } = await mountViewer(
+      '<details><summary><strong>More</strong></summary><a href="#next">Next</a></details>\n\n## Next',
+      undefined,
+      'pinpoint',
+    );
+    const summaryText = article.querySelector<HTMLElement>('summary strong')!;
+    const link = article.querySelector<HTMLElement>('details a')!;
+    await act(async () => {
+      expect(summaryText.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(true);
+      link.click();
+    });
+    expect(article.querySelector('details')?.open).toBe(true);
+    expect(article.querySelector('.annotation-highlight')).toBeNull();
+    expect(document.querySelector('[data-comment-popover]')).toBeNull();
   });
 });
 

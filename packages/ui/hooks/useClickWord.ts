@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { isDisclosureControl } from '../utils/domSelection';
 import { wordAround, wordAtPoint, wordRange, type TextPosition, type WordBounds } from '../utils/wordAtPoint';
 
 /**
@@ -139,7 +140,7 @@ export function useClickWord({ containerRef, enabled, clicksEnabled, snapDrags, 
       const liveSelection = !!sel && !sel.isCollapsed && !pendingPreview;
       const uiOpen = annotationUiOpenRef.current || !!document.querySelector(ANNOTATION_UI);
       const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-      const onWordTarget = !target.closest(NOT_A_WORD_CLICK);
+      const onWordTarget = !target.closest(NOT_A_WORD_CLICK) && !isDisclosureControl(target);
       const word = onWordTarget ? wordAtPoint(e.clientX, e.clientY) : null;
       press = {
         x0: e.clientX,
@@ -209,7 +210,7 @@ export function useClickWord({ containerRef, enabled, clicksEnabled, snapDrags, 
       if (!p || p.dismisses || p.moved || e.detail !== 1 || !clicksEnabledRef.current) return;
       if (Math.hypot(e.clientX - p.x0, e.clientY - p.y0) >= CLICK_SLOP_PX) return;
       const target = e.target as Element | null;
-      if (!target || target.closest(NOT_A_WORD_CLICK)) return;
+      if (!target || target.closest(NOT_A_WORD_CLICK) || isDisclosureControl(target)) return;
       const sel = window.getSelection();
       if (!sel || (sel.rangeCount > 0 && !sel.isCollapsed)) return;
       const word = wordAtPoint(e.clientX, e.clientY);

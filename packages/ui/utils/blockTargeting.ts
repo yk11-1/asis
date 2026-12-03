@@ -1,5 +1,5 @@
 import { getScrollViewportRect } from '../hooks/useScrollViewport';
-import { createTextRange } from './domSelection';
+import { createTextRange, isDisclosureControl } from './domSelection';
 
 /**
  * Semantic document targeting shared by pointer Pinpoint and Vim navigation.
@@ -502,7 +502,7 @@ export function resolveSemanticTargetAtPoint(
   pointerTarget: HTMLElement,
   pointer?: SemanticPointerPosition,
 ): SemanticTarget | null {
-  if (pointerTarget.closest(SKIP_SELECTORS)) return null;
+  if (pointerTarget.closest(SKIP_SELECTORS) || isDisclosureControl(pointerTarget)) return null;
   if (!graph.container.contains(pointerTarget)) return null;
 
   const group = pointerTarget.closest<HTMLElement>('[data-pinpoint-group]');
