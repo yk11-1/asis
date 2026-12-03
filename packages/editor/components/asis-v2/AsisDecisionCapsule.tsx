@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Annotation } from '@plannotator/ui/types';
+import type { PlanToolMode } from '@plannotator/ui/components/Viewer';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@plannotator/ui/components/ui/dialog';
 import {
   AsisV2Icon,
@@ -11,6 +12,8 @@ export interface AsisDecisionCapsuleProps {
   boundsRef?: React.RefObject<HTMLElement | null>;
   headerRef?: React.RefObject<HTMLElement | null>;
   planLabel?: string;
+  planToolMode?: PlanToolMode;
+  onPlanToolModeChange?: (mode: PlanToolMode) => void;
   feedbackDestination?: string;
   onCopyCheckpoint?: () => void;
   version: number;
@@ -68,10 +71,18 @@ const DRAG_THRESHOLD_PX = 4;
 const BOUNDS_MARGIN_PX = 6;
 const DRAWER_MAX_WIDTH_PX = 340;
 
+const PLAN_TOOLS = [
+  { mode: 'feedback', label: 'Feedback', icon: 'iconoir-chat-bubble', title: 'Seleccionar texto para dar feedback' },
+  { mode: 'interact', label: 'Cursor', icon: 'iconoir-crosshair', title: 'Abrir desplegables, seguir enlaces y copiar texto' },
+  { mode: 'highlight', label: 'Resaltador', icon: 'iconoir-palette', title: 'Resaltar texto para estudiar' },
+] as const;
+
 export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
   boundsRef,
   headerRef,
   planLabel,
+  planToolMode = 'feedback',
+  onPlanToolModeChange,
   feedbackDestination,
   onCopyCheckpoint,
   version,
@@ -507,6 +518,25 @@ export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({
           <AsisV2Icon id="iconoir-spark" size={12} />
           <span>{activeSkillCount}</span>
         </button>
+
+        {onPlanToolModeChange && (
+          <div className="asis-v2-tool-switcher" data-asis-tool-switcher="true" role="group" aria-label="Modo de interacción del plan">
+            {PLAN_TOOLS.map((tool) => (
+              <button
+                key={tool.mode}
+                type="button"
+                className={`asis-v2-btn${planToolMode === tool.mode ? ' is-active' : ''}`}
+                data-asis-tool-mode={tool.mode}
+                aria-pressed={planToolMode === tool.mode}
+                title={tool.title}
+                onClick={() => onPlanToolModeChange(tool.mode)}
+              >
+                <AsisV2Icon id={tool.icon} size={12} />
+                <span>{tool.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* General Comment Drawer toggle */}
         <button

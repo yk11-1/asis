@@ -32,6 +32,7 @@ import {
   type AsisV2ViewId,
 } from './index';
 import type { GateRecord, PlanRecord, PlanRoundRecord, PlanStatus, PlannerProject } from '../../../server/planner/types';
+import { bridgeSanitizerDom } from '../../../../tests/helpers/chat-sanitizer-dom';
 
 const hasDom = typeof document !== 'undefined';
 const App = hasDom ? (await import('../../App')).default : null;
@@ -3958,6 +3959,7 @@ describe('Unified planner App regressions', () => {
     deferFeedback?: () => Promise<void>;
     t3Threads?: Record<string, { provider: string; threadId: string }>;
     roundFeedback?: boolean;
+    readingTools?: boolean;
   } = {}) {
     if (!App) throw new Error('DOM required');
     const api = createPlannerApiMock(options.roundFeedback);
@@ -4045,12 +4047,15 @@ describe('Unified planner App regressions', () => {
         return Response.json(payload);
       }
       if (url.pathname.startsWith('/api/planner/plans/') && (!init?.method || init.method === 'GET') &&
-          (options.linkedDoc || options.question || options.referencedSkill || options.t3Threads)) {
+          (options.linkedDoc || options.question || options.referencedSkill || options.t3Threads || options.readingTools)) {
         const detail = await res.json();
         if (detail.plan && options.t3Threads) detail.plan = applyT3Override(detail.plan);
         if (url.pathname === `/api/planner/plans/${planA}`) {
           if (options.referencedSkill) detail.currentRound.content += '\n\nUse $audit-fixture for this plan.\n';
           if (options.linkedDoc) detail.currentRound.content += '\n[Read design](./design.md)\n';
+          if (options.readingTools) {
+            detail.currentRound.content += '\n\nRead **these** words first.\n\n<details><summary>Open notes</summary>More context.</details>\n';
+          }
           if (options.question) {
             detail.currentRound.content += '\n\n:::question\nWhich rollout?\n\n- [ ] Start with a pilot\n- [ ] Roll out to everyone\n:::\n';
           }
@@ -4265,6 +4270,126 @@ describe('Unified planner App regressions', () => {
     await click(approveButton);
     expect(approvalGuard()).toBeNull();
     expect(approvals().map(({ body }) => body)).toEqual([{ approved: true, expectedVersion: 1 }]);
+  });
+
+  const modeKey = 'asis-planner-tool-mode';
+  const marksKey = `asis-plan-study-marks:${planA}`;
+  const tool = (mode: string) => `[data-asis-tool-switcher] [data-asis-tool-mode="${mode}"]`;
+  const feedbackUi = '.annotation-toolbar, [data-comment-popover]';
+  const studyParagraph = () => [...host.querySelectorAll('article p')].find((p) => p.textContent === 'Read these words first.')!;
+
+  async function selectStudyText() {
+    const paragraph = studyParagraph();
+    await act(async () => {
+      window.getSelection()!.setBaseAndExtent(paragraph.firstChild!, 0, paragraph.querySelector('strong')!.firstChild!, 5);
+      paragraph.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
+    });
+  }
+
+  test.skipIf(!hasDom)('Planner reading tools switch modes while native disclosures and question answers stay active', async () => {
+    const previousMode = localStorage.getItem(modeKey);
+    const unbridge = bridgeSanitizerDom();
+    localStorage.removeItem(modeKey);
+    try {
+      await mountApp({ question: true, readingTools: true });
+      expect(host.querySelector(tool('feedback'))?.getAttribute('aria-pressed')).toBe('true');
+      await selectStudyText();
+      expect(document.querySelector('.annotation-toolbar')).not.toBeNull();
+
+      await click(tool('interact'));
+      expect(host.querySelector(tool('interact'))?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem(modeKey)).toBe('interact');
+      const paragraph = studyParagraph();
+      const caret = spyOn(document, 'caretPositionFromPoint').mockReturnValue({ offsetNode: paragraph.firstChild!, offset: 1 } as CaretPosition);
+      try {
+        await act(async () => {
+          paragraph.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerType: 'mouse', bubbles: true }));
+          paragraph.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true }));
+        });
+        expect(caret).not.toHaveBeenCalled();
+      } finally {
+        caret.mockRestore();
+      }
+      expect(document.querySelector(feedbackUi)).toBeNull();
+      await selectStudyText();
+      expect(window.getSelection()?.toString()).toBe('Read these');
+      expect(document.querySelector(feedbackUi)).toBeNull();
+      const details = host.querySelector<HTMLDetailsElement>('article details')!;
+      await click('article details summary');
+      expect(details.open).toBe(true);
+      await click('article details summary');
+      expect(details.open).toBe(false);
+      expect(document.querySelector(feedbackUi)).toBeNull();
+      await click(questionChoice);
+      expect(host.querySelector(feedbackButton)?.textContent?.trim()).toBe('Enviar respuestas');
+
+      await click(tool('highlight'));
+      expect(host.querySelector(tool('highlight'))?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem(modeKey)).toBe('highlight');
+      await act(async () => root!.render(<App key="reloaded" />));
+      await waitForCondition(() => !!host.querySelector(`${tool('highlight')}[aria-pressed="true"]`), 'persisted planner tool');
+      await click(tool('feedback'));
+      await selectStudyText();
+      expect(document.querySelector('.annotation-toolbar')).not.toBeNull();
+    } finally {
+      unbridge();
+      window.getSelection()?.removeAllRanges();
+      if (previousMode === null) localStorage.removeItem(modeKey);
+      else localStorage.setItem(modeKey, previousMode);
+    }
+  });
+
+  test.skipIf(!hasDom)('Planner reading tools paint, copy, restore and erase study marks without feedback', async () => {
+    const previousMode = localStorage.getItem(modeKey);
+    const previousMarks = localStorage.getItem(marksKey);
+    const originalCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS')!;
+    const originalHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+    const highlights = new Map<string, Set<Range>>();
+    // happy-dom provides real selections and ranges but no CSS Highlights renderer.
+    const css = Object.create(CSS, { highlights: { value: highlights } });
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: css });
+    Object.defineProperty(globalThis, 'Highlight', { configurable: true, value: Set });
+    const copy = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+    localStorage.removeItem(marksKey);
+    try {
+      const { feedback } = await mountApp({ readingTools: true });
+      await click(tool('highlight'));
+      await selectStudyText();
+      expect(host.querySelectorAll('[data-asis-study-color]')).toHaveLength(4);
+      await click('[data-asis-study-tools] [aria-label="Copiar selección"]');
+      expect(copy).toHaveBeenCalledWith('Read these');
+      await click('[data-asis-study-color="blue"]');
+      expect(JSON.parse(localStorage.getItem(marksKey)!)).toEqual([
+        expect.objectContaining({ color: 'blue', text: 'Read these' }),
+      ]);
+      const paintedWords = () => [...(highlights.get('asis-study-blue') ?? [])].map((range) => range.toString());
+      expect(paintedWords()).toEqual(['Read these']);
+      expect(studyParagraph().querySelector('mark')).toBeNull();
+
+      await switchPlan(planB, 'feedcolors');
+      expect(paintedWords()).toEqual([]);
+      await switchPlan(planA, 'Bloque 1');
+      expect(paintedWords()).toEqual(['Read these']);
+      await act(async () => root!.render(<App key="reloaded" />));
+      await waitForCondition(() => paintedWords()[0] === 'Read these', 'restored local study mark');
+      await selectStudyText();
+      await click('[data-asis-study-tools] [aria-label="Quitar marca"]');
+      expect(paintedWords()).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(marksKey)!)).toEqual([]);
+      expect(document.querySelector(feedbackUi)).toBeNull();
+      expect(host.querySelector('[data-asis-capsule-comment]')?.textContent).toBe('0');
+      expect(feedback).toEqual([]);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      copy.mockRestore();
+      Object.defineProperty(globalThis, 'CSS', originalCss);
+      if (originalHighlight) Object.defineProperty(globalThis, 'Highlight', originalHighlight);
+      else Reflect.deleteProperty(globalThis, 'Highlight');
+      if (previousMode === null) localStorage.removeItem(modeKey);
+      else localStorage.setItem(modeKey, previousMode);
+      if (previousMarks === null) localStorage.removeItem(marksKey);
+      else localStorage.setItem(marksKey, previousMarks);
+    }
   });
 
   test.skipIf(!hasDom)('the approve shortcut submits a clean plan directly', async () => {

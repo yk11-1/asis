@@ -901,6 +901,8 @@ export interface UseAnnotationHighlighterOptions {
   selectedAnnotationId: string | null;
   mode: EditorMode;
   enabled?: boolean;
+  /** Preserve saved highlights while leaving native text selection alone. */
+  selectionEnabled?: boolean;
   /** Opt-in: after a meta-based restore (`fromStore`), verify the painted text
    *  matches the annotation's `originalText` (whitespace-normalized). On
    *  mismatch the wrong highlight is removed and the text-search fallback
@@ -1045,6 +1047,7 @@ export function useAnnotationHighlighter({
   selectedAnnotationId,
   mode,
   enabled = true,
+  selectionEnabled = true,
   verifyRestoredContent = false,
   onRestoreMismatch,
   onRestoreReport,
@@ -1052,6 +1055,9 @@ export function useAnnotationHighlighter({
   commentDraftShelf,
 }: UseAnnotationHighlighterOptions): UseAnnotationHighlighterReturn {
   const highlighterRef = useRef<Highlighter | null>(null);
+  const selectionEnabledRef = useRef(selectionEnabled);
+  selectionEnabledRef.current = selectionEnabled;
+  const syncSelectionListenerRef = useRef<(() => void) | null>(null);
   const modeRef = useRef<EditorMode>(mode);
   const onAddAnnotationRef = useRef(onAddAnnotation);
   const onSelectAnnotationRef = useRef(onSelectAnnotation);
@@ -1092,8 +1098,10 @@ export function useAnnotationHighlighter({
   // description and PR artifacts). A host that composes elsewhere
   // (`onHostDraft`) owns its composer, so only the toolbar stage copies there.
   useHighlightCopy(
-    toolbarState?.selectionText
-      || (commentPopover && onHostDraft === undefined ? commentPopover.selectedText : null),
+    selectionEnabled
+      ? toolbarState?.selectionText
+        || (commentPopover && onHostDraft === undefined ? commentPopover.selectedText : null)
+      : null,
   );
 
   // Keep refs in sync
@@ -2018,7 +2026,7 @@ export function useAnnotationHighlighter({
     highlighter.on(Highlighter.event.CLICK, ({ id }: { id: string }) => {
       // A draft mark (visible drafts) opens its composer again; it is no annotation yet.
       if (commentDraftsRef.current.some((d) => d.source?.id === id)) {
-        reopenCommentDraftRef.current(id);
+        if (selectionEnabledRef.current) reopenCommentDraftRef.current(id);
         return;
       }
       onSelectAnnotationRef.current?.(id);
@@ -2035,12 +2043,11 @@ export function useAnnotationHighlighter({
       highlighter.stop();
       listening = false;
       window.setTimeout(() => {
-        if (disposed) return;
-        highlighter.run();
-        listening = true;
+        if (!disposed) syncSelectionListenerRef.current?.();
       }, 0);
     };
     const handlePointerEndCapture = (event: Event) => {
+      if (!selectionEnabledRef.current) return;
       const container = containerRef.current;
       const selection = window.getSelection();
       if (!container || !selection || selection.isCollapsed || selection.rangeCount === 0) {
@@ -2269,6 +2276,10 @@ export function useAnnotationHighlighter({
     };
     const handlePressRelease = (event: MouseEvent) => {
       if (event.button !== 0) return;
+      if (!selectionEnabledRef.current) {
+        endPress();
+        return;
+      }
       // Once more, where the pointer was let go, before anything reads the selection.
       if (caretDrag?.driving && listening) driveCaretDrag(event.clientX, event.clientY);
       noteSelectionInside();
@@ -2321,6 +2332,7 @@ export function useAnnotationHighlighter({
       commitReleasedOutside(seen, underPointer, at);
     };
     const handlePressStart = (event: MouseEvent) => {
+      if (!selectionEnabledRef.current) return;
       // The main button only; Ctrl+click is the context menu on a Mac.
       if (event.button !== 0 || event.ctrlKey) return;
       endPress();
@@ -2343,12 +2355,20 @@ export function useAnnotationHighlighter({
     // person chooses its Comment (takeSelection); the library painting it at
     // touchend would end the system selection and its edit menu first.
     const isTouchPrimary = window.matchMedia(TOUCH_PRIMARY_QUERY).matches;
-    if (!(isTouchPrimary && hostComposesRef.current)) {
-      highlighter.run();
-      listening = true;
-    }
+    syncSelectionListenerRef.current = () => {
+      const shouldListen = selectionEnabledRef.current && !(isTouchPrimary && hostComposesRef.current);
+      if (shouldListen === listening) return;
+      if (shouldListen) highlighter.run();
+      else {
+        highlighter.stop();
+        endPress();
+      }
+      listening = shouldListen;
+    };
+    syncSelectionListenerRef.current();
 
     const handleMathMouseDown = (event: MouseEvent) => {
+      if (!selectionEnabledRef.current) return;
       mouseDownMathRef.current = closestMathElement(event.target as Node, containerRef.current);
       if (mouseDownMathRef.current) {
         event.stopPropagation();
@@ -2356,7 +2376,7 @@ export function useAnnotationHighlighter({
     };
 
     const handleMathMouseUp = (event: MouseEvent) => {
-      if (!containerRef.current) return;
+      if (!selectionEnabledRef.current || !containerRef.current) return;
 
       const selection = window.getSelection();
       const mathElement =
@@ -2443,6 +2463,7 @@ export function useAnnotationHighlighter({
     // Mobile bridge
     // The page's selection, painted as a pending highlight; false when there is none to take.
     const takeTouchSelection = (): boolean => {
+      if (!selectionEnabledRef.current) return false;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
       if (!containerRef.current?.contains(sel.anchorNode)) return false;
@@ -2540,7 +2561,7 @@ export function useAnnotationHighlighter({
     };
     const armTouchHighlight = () => {
       clearTimeout(restTimer);
-      if (disposed || hostComposesRef.current) return;
+      if (disposed || !selectionEnabledRef.current || hostComposesRef.current) return;
       restTimer = setTimeout(onTouchRest, Math.max(0, dueAt() - clock()));
     };
     const onTouchRest = () => {
@@ -2632,14 +2653,19 @@ export function useAnnotationHighlighter({
       container.removeEventListener('mousedown', handlePressStart, true);
       endPress();
       disposed = true;
+      syncSelectionListenerRef.current = null;
       highlighter.dispose();
     };
   }, [clearPendingSelection, enabled]);
 
+  useEffect(() => {
+    syncSelectionListenerRef.current?.();
+  }, [selectionEnabled]);
+
   const highlightRange = useCallback((range: Range, modeOverride?: EditorMode) => {
     const highlighter = highlighterRef.current;
     const container = containerRef.current;
-    if (!highlighter || !container || range.collapsed) return;
+    if (!selectionEnabledRef.current || !highlighter || !container || range.collapsed) return;
     if (!container.contains(range.commonAncestorContainer)) return;
     // A caller-built range (vim, pinpoint) can name a boundary the library
     // cannot serialize just as a pointer selection can (#881); refuse it
@@ -2846,14 +2872,14 @@ export function useAnnotationHighlighter({
     window.getSelection()?.removeAllRanges();
   };
 
-  const handleToolbarClose = () => {
+  const handleToolbarClose = useCallback(() => {
     if (toolbarState && highlighterRef.current && !isMathAnnotationSource(toolbarState.source)) {
       highlighterRef.current.remove(toolbarState.source.id);
     }
     clearPendingSelection();
     setToolbarState(null);
     window.getSelection()?.removeAllRanges();
-  };
+  }, [clearPendingSelection, toolbarState]);
 
   const handleRequestComment = (initialChar?: string) => {
     if (!toolbarState) return;
@@ -3053,6 +3079,13 @@ export function useAnnotationHighlighter({
     window.getSelection()?.removeAllRanges();
   }, [clearPendingSelection, quickLabelPicker]);
 
+  useEffect(() => {
+    if (selectionEnabled) return;
+    if (toolbarState) handleToolbarClose();
+    if (commentPopover) handleCommentClose();
+    if (quickLabelPicker) handleQuickLabelPickerDismiss();
+  }, [selectionEnabled, toolbarState, commentPopover, quickLabelPicker, handleToolbarClose, handleCommentClose, handleQuickLabelPickerDismiss]);
+
   // --- A comment reopened by its host (ViewerHandle.reopenComment) ---
   // Its pending highlight is painted from the stored positions when they
   // still lead to its quote, else from a search for the quote (the creation
@@ -3125,7 +3158,7 @@ export function useAnnotationHighlighter({
     reopenOpenedRef.current = false;
   };
   const reopenComment = useCallback((annotation: Annotation, onMissing?: () => void): boolean => {
-    if (!enabled) return false;
+    if (!enabled || !selectionEnabledRef.current) return false;
     if (!highlighterRef.current || !containerRef.current) {
       reopenQueueRef.current.push({ annotation, onMissing });
       return true;

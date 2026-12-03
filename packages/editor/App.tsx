@@ -46,6 +46,7 @@ import { parseMarkdownToBlocks, exportAnnotations, exportLinkedDocAnnotations, e
 import { fetchSkillCatalog, onSkillCatalogReload, primeSkillCatalog, primeSkillContentsForExport, setSkillCatalogTransport, setSkillContentTransport, resetSkillCatalogTransport, resetSkillContentTransport } from '@plannotator/ui/utils/skillCatalog';
 import type { SkillCatalogEntry } from '@plannotator/ui/utils/skillReferences';
 import { Viewer, ViewerHandle } from '@plannotator/ui/components/Viewer';
+import { AsisStudyMarks, useAsisPlanToolMode } from './components/asis-v2/AsisStudyMarks';
 import type { HtmlEmbedHost } from '@plannotator/ui/components/html-embed/HtmlEmbedBlock';
 import { isHtmlEmbedLanguage } from '@plannotator/ui/components/html-embed/languages';
 import { parseHtmlBlockAnchor } from '@plannotator/core/html-block-anchor';
@@ -721,6 +722,7 @@ const App: React.FC = () => {
   const handleEditToggleRef = useRef<() => void>(() => {});
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const [asisView, setAsisView] = useState<AsisV2ViewId>('plan');
+  const [planToolMode, setPlanToolMode] = useAsisPlanToolMode();
   const [asisV2Settings, setAsisV2Settings] = useState<AsisV2SettingsState>(() => loadAsisV2Settings());
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsModalInitialTab, setSettingsModalInitialTab] = useState<AsisV2SettingsTabId>('general');
@@ -7887,6 +7889,8 @@ const App: React.FC = () => {
       null,
     [planner.plans, planner.selectedPlanDetail?.plan, planner.selectedPlanId, selectedDetailMatches],
   );
+  const studyPlanId = planner.isUnifiedMode && selectedDetailMatches && !linkedDocHook.isActive
+    && !archive.archiveMode && !goalSetupMode && !isHtmlSurface ? activeUnifiedPlan?.id : undefined;
 
   const activePlanTitle = planner.isUnifiedMode
     ? (activeUnifiedPlan?.title ?? 'Asis Planner')
@@ -9327,6 +9331,8 @@ const App: React.FC = () => {
                   boundsRef={asisMainBoundsRef}
                   headerRef={asisHeaderBarRef}
                   planLabel={activePlanTitle}
+                  planToolMode={studyPlanId ? planToolMode : undefined}
+                  onPlanToolModeChange={studyPlanId && asisView === 'plan' ? setPlanToolMode : undefined}
                   feedbackDestination={(() => { const target = planner.selectedPlanDetail?.feedbackTarget; return target?.kind === 'gate' ? 'Compuerta activa' : target?.kind === 't3_thread' ? `Hilo T3: ${target.label}${target.reachable ? '' : ' (no alcanzable)'}` : target?.kind === 'inbox' ? `Inbox: ${target.label}` : 'Guardado local'; })()}
                   onCopyCheckpoint={planner.isUnifiedMode && (planner.selectedPlanDetail?.feedbackTarget?.kind !== 'gate' || Boolean(feedbackDeliveryNotes[planner.selectedPlanId ?? ''])) ? () => { const detail = planner.selectedPlanDetail; if (!detail) return; const text = [`Plan: ${detail.plan.id}`, `asis plan bind ${detail.plan.id}`, `Ruta: ${detail.plan.relativePath ?? ''} · v${detail.currentRound.version}`, activeCommentDraft, exportAnnotations(blocks, allAnnotations, globalAttachments)].filter(Boolean).join('\n\n'); void copyTextToClipboard(text).then((ok) => showAsisToast(ok ? 'ok' : 'err', ok ? 'Checkpoint copiado' : 'No se pudo copiar el checkpoint')); } : undefined}
                   version={activeViewingVersion}
@@ -9740,6 +9746,10 @@ const App: React.FC = () => {
                             <Viewer
                               key={effectiveViewerContentKey}
                               ref={viewerRef}
+                              planToolMode={studyPlanId ? planToolMode : undefined}
+                              renderStudyMarks={studyPlanId ? (documentRef) => (
+                                <AsisStudyMarks key={studyPlanId} planId={studyPlanId} documentRef={documentRef} active={planToolMode === 'highlight'} />
+                              ) : undefined}
                               imageLightboxStepping
                               imageRegionComments
                               htmlEmbeds={plannerHtmlEmbeds}

@@ -137,8 +137,13 @@ export interface ViewerAnnotationHeaderConfig {
   readonly hideQuickLabel?: boolean;
 }
 
+export type PlanToolMode = 'feedback' | 'interact' | 'highlight';
+
 /** Public properties for the Markdown document Viewer. */
 export interface ViewerProps {
+  /** Reading tools leave questions and embedded document controls interactive. */
+  planToolMode?: PlanToolMode;
+  renderStudyMarks?: (documentRef: React.RefObject<HTMLElement | null>) => React.ReactNode;
   /**
    * Opt-in host capability, passed straight through to the selection
    * toolbars: the host's own commands for the current selection, rendered as
@@ -996,6 +1001,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
   onAskAI,
   allowImages = true,
   readOnly = false,
+  planToolMode = 'feedback',
+  renderStudyMarks,
   answerOnly = false,
   htmlEmbeds,
   textComments = false,
@@ -1019,11 +1026,14 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
   // Annotation authoring is off when read-only, and when the host only wants
   // answers (`answerOnly`); question cards and checkboxes follow `readOnly`.
   const authoringOff = readOnly || answerOnly;
+  const feedbackToolActive = planToolMode === 'feedback';
+  const selectionAuthoringOff = authoringOff || !feedbackToolActive;
   // `textComments`: an answer-only document whose words still take comments
   // (the selection toolbar, comment-only, and its composer); everything else
   // of authoring stays off. Without it this is exactly `!authoringOff`.
   const textCommentsOnly = answerOnly && textComments && !readOnly;
-  const selectionCommentsOn = !authoringOff || textCommentsOnly;
+  const annotationHighlighterOn = !authoringOff || textCommentsOnly;
+  const selectionCommentsOn = feedbackToolActive && annotationHighlighterOn;
   const hostComposes = onHostDraft !== undefined && !authoringOff;
   const viewerAnnotationHeader = authoringOff || hideDocumentActions ? undefined : annotationHeader;
   const hasViewerAnnotationHeader = viewerAnnotationHeader !== undefined;
@@ -1243,7 +1253,8 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     onSelectAnnotation,
     selectedAnnotationId,
     mode,
-    enabled: selectionCommentsOn,
+    enabled: annotationHighlighterOn,
+    selectionEnabled: feedbackToolActive,
     // Markdown documents drift between the moment a draft/share is written and
     // the moment it is restored (a plan revision, a re-rendered block, a
     // renderer change that adds or drops elements — #1509 hoisted an alert's
@@ -1428,7 +1439,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     });
   }, [applyCodeBlockAnnotation, blocks]);
 
-  const vimModeActive = vimModeEnabled && !authoringOff;
+  const vimModeActive = vimModeEnabled && !selectionAuthoringOff;
   const keyboardCodeBlockToolbarOpen = codeBlockToolbar?.activation === 'keyboard';
   const vimBlocked = !!toolbarState
     || !!hookCommentPopover
@@ -1464,7 +1475,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     containerRef,
     inputMethod,
     // A host composer's draft stays open while the host composes; the next tap replaces it.
-    enabled: !authoringOff && (hostComposes || (!toolbarState && !hookCommentPopover)) && !viewerCommentPopover && !hookQuickLabelPicker && !codeBlockQuickLabelPicker && !(isPlanDiffActive ?? false) && !vim.helpOpen,
+    enabled: !selectionAuthoringOff && (hostComposes || (!toolbarState && !hookCommentPopover)) && !viewerCommentPopover && !hookQuickLabelPicker && !codeBlockQuickLabelPicker && !(isPlanDiffActive ?? false) && !vim.helpOpen,
     onSelectRange: hostComposes ? hostPinpointRange : highlightRange,
     onCodeBlockClick: hostComposes ? noHostCodeBlockClick : handlePinpointCodeBlockClick,
   });
@@ -1498,16 +1509,16 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     : (inputMethod === 'pinpoint' ? hoverTarget : null) ?? legacyVimTarget;
 
   useEffect(() => {
-    if (!authoringOff) return;
+    if (!selectionAuthoringOff) return;
     if (hoverTimeoutRef.current) {
       clearTimeout(hoverTimeoutRef.current);
       hoverTimeoutRef.current = null;
     }
     setCodeBlockToolbar(null);
     setIsCodeBlockToolbarExiting(false);
-    setViewerCommentPopover(null);
+    setViewerCommentPopover((open) => !authoringOff && open?.isGlobal ? open : null);
     setCodeBlockQuickLabelPicker(null);
-  }, [authoringOff]);
+  }, [authoringOff, selectionAuthoringOff]);
 
   useEffect(() => {
     if (!vimOwnsDocumentNavigation) return;
@@ -1644,7 +1655,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
       return true;
     }
     if (!annotation.startMeta && annotation.blockId && annotation.id.startsWith('codeblock-')) {
-      if (readOnlyRef.current) return false;
+      if (readOnlyRef.current || !feedbackToolActive) return false;
       const block = blocks.find((candidate) => candidate.id === annotation.blockId);
       const element = containerRef.current?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(annotation.blockId)}"]`);
       const codeText = element?.querySelector('code')?.textContent ?? null;
@@ -1664,7 +1675,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
     }
     if (!annotation.originalText) return false;
     return hookReopenComment(annotation, missing);
-  }, [blocks, hookReopenComment, selectionCommentsOn]);
+  }, [blocks, feedbackToolActive, hookReopenComment, selectionCommentsOn]);
 
   // `ViewerHandle.peekComment`: the comment being written, as its submit would add it, with empty words. Reads only.
   const peekComment = useCallback((): Annotation | null => {
@@ -2131,9 +2142,9 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
         onFocus={vim.onFocus}
         onBlur={vim.onBlur}
         onMouseDown={vim.onMouseDown}
-        className={`w-full bg-card rounded-xl py-5 md:py-8 lg:py-10 xl:py-12 relative ${fillHeight ? 'flex-1 ' : ''}${gridEnabled ? 'px-5 md:px-8 lg:px-10 xl:px-12 shadow-xl border border-border/50' : ''} ${inputMethod === 'pinpoint' ? 'cursor-pointer' : ''}`}
+        className={`w-full bg-card rounded-xl py-5 md:py-8 lg:py-10 xl:py-12 relative ${fillHeight ? 'flex-1 ' : ''}${gridEnabled ? 'px-5 md:px-8 lg:px-10 xl:px-12 shadow-xl border border-border/50' : ''} ${feedbackToolActive && inputMethod === 'pinpoint' ? 'cursor-pointer' : ''}`}
         style={{
-          WebkitTouchCallout: 'none',
+          WebkitTouchCallout: feedbackToolActive ? 'none' : undefined,
           ...(vimModeActive ? { outline: 'none' } : {}),
         } as React.CSSProperties}
       >
@@ -2375,7 +2386,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
               <CodeBlock
                 key={group.block.id}
                 block={group.block}
-                onHover={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : (element) => {
+                onHover={selectionAuthoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : (element) => {
                   // Clear any pending leave timeout
                   if (hoverTimeoutRef.current) {
                     clearTimeout(hoverTimeoutRef.current);
@@ -2396,7 +2407,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                     });
                   }
                 }}
-                onLeave={authoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : () => {
+                onLeave={selectionAuthoringOff || hostComposes || inputMethod === 'pinpoint' ? undefined : () => {
                   if (keyboardCodeBlockToolbarOpen) return;
                   // Delay then start exit animation
                   hoverTimeoutRef.current = setTimeout(() => {
@@ -2409,7 +2420,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
                   }, 100);
                 }}
                 isHovered={
-                  !authoringOff
+                  !selectionAuthoringOff
                   && inputMethod !== 'pinpoint'
                   && !vimOwnsDocumentNavigation
                   && codeBlockToolbar?.block.id === group.block.id
@@ -2565,7 +2576,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
         )}
 
         {/* Code block hover toolbar */}
-        {!authoringOff
+        {!selectionAuthoringOff
           && codeBlockToolbar
           && !toolbarState
           && !(vimOwnsDocumentNavigation && codeBlockToolbar.activation === 'pointer')
@@ -2622,7 +2633,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
         )}
 
         {/* Pinpoint hover overlay */}
-        {(inputMethod === 'pinpoint' || vim.activeTarget) && (
+        {feedbackToolActive && (inputMethod === 'pinpoint' || vim.activeTarget) && (
           <PinpointOverlay
             target={pinpointOverlayTarget}
             containerRef={containerRef}
@@ -2677,7 +2688,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
               }}
             />
           )}
-        {!authoringOff && viewerCommentPopover && (
+        {!authoringOff && viewerCommentPopover && (feedbackToolActive || viewerCommentPopover.isGlobal) && (
           <CommentPopover
             anchorEl={viewerCommentPopover.anchorEl}
             contextText={viewerCommentPopover.contextText}
@@ -2715,7 +2726,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
             onDismiss={hookQuickLabelPickerDismiss}
           />
         )}
-        {!authoringOff && codeBlockQuickLabelPicker && (
+        {!selectionAuthoringOff && codeBlockQuickLabelPicker && (
           <FloatingQuickLabelPicker
             anchorEl={codeBlockQuickLabelPicker.anchorEl}
             onSelect={(label: QuickLabel) => {
@@ -2736,10 +2747,11 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(({
           />
         )}
         {/* Mounted while drafts are on, so a badge that opened its comment gets focus back as it closes. */}
-        {visibleDrafts && (
+        {visibleDrafts && feedbackToolActive && (
           <CommentDraftBadges drafts={commentDrafts} highlighterRef={highlighterRef} containerRef={containerRef} onOpen={reopenCommentDraft} />
         )}
       </article>
+      {renderStudyMarks?.(containerRef)}
 
       {/* Image lightbox */}
       {lightbox && createPortal(
