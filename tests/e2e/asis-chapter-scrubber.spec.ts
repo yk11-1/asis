@@ -176,12 +176,8 @@ test('chapter scrubber stays fixed in viewport across long scroll with sidebar e
       await expect(preview).toHaveCount(0);
     };
 
-    await expect(sidebar).toHaveAttribute('data-collapsed', 'false');
-    await assertFixedAcrossScroll('expanded');
-
-    await sidebarToggle.click();
+    await expect(sidebarToggle).toHaveCount(0);
     await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
-    // Wait for sidebar width transition (150ms) to finish before measuring x.
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(48);
     await assertFixedAcrossScroll('collapsed');
 

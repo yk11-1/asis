@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AsisActivePlansCard, AsisDeletePlanButton, RepoWaitingPill, RepoWorkspaceLabel } from './AsisActivePlansCard';
 import { groupRepoWorkspaces, type RepoWorkspace } from './repoWorkspaces';
 import {
@@ -10,6 +10,8 @@ import {
   type AsisV2SidebarLegacyItem,
   type AsisV2ViewId,
 } from './types';
+
+type RailHoverTargetId = AsisV2ViewId | 'plans' | 'settings';
 
 export interface AsisFloatingSidebarProps {
   activeView: AsisV2ViewId;
@@ -26,6 +28,12 @@ export interface AsisFloatingSidebarProps {
   collapsed?: boolean;
   initialCollapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  minimizedOnly?: boolean;
+  activePlanTitle?: string | null;
+  activePlanVersion?: number | null;
+  activeSkillNames?: readonly string[];
+  branchNames?: readonly string[];
+  treeNodeCount?: number;
   activePlansIcon?: AsisV2IconId;
   onDeletePlan?: (planId: string) => void;
   onTogglePin?: (planId: string, nextPinned: boolean) => void;
@@ -84,6 +92,12 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   collapsed: controlledCollapsed,
   initialCollapsed = false,
   onCollapsedChange,
+  minimizedOnly = false,
+  activePlanTitle,
+  activePlanVersion,
+  activeSkillNames,
+  branchNames,
+  treeNodeCount = 0,
   activePlansIcon = 'iconoir-menu',
   onDeletePlan,
   onTogglePin,
@@ -98,25 +112,42 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   const [settledOpen, setSettledOpen] = useState(false);
   const [plansCardOpen, setPlansCardOpen] = useState(false);
   const [preferLastPlan, setPreferLastPlan] = useState(false);
+  const [hoveredRailId, setHoveredRailId] = useState<RailHoverTargetId | null>(null);
   const plansTriggerRef = useRef<HTMLButtonElement>(null);
+  const hoverCardRef = useRef<HTMLDivElement>(null);
+  const railButtonAnchorsRef = useRef<Partial<Record<RailHoverTargetId, HTMLButtonElement | null>>>({});
   const plansCardId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingSearchFocusRef = useRef(false);
 
-  const isCollapsed = controlledCollapsed ?? internalCollapsed;
+  const isCollapsed = minimizedOnly ? true : (controlledCollapsed ?? internalCollapsed);
 
   useEffect(() => {
     if (!isCollapsed) setPlansCardOpen(false);
   }, [isCollapsed]);
 
+  useEffect(() => {
+    if (!isCollapsed || plansCardOpen) setHoveredRailId(null);
+  }, [isCollapsed, plansCardOpen]);
+
+  useEffect(() => {
+    if (!hoveredRailId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHoveredRailId(null);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [hoveredRailId]);
+
   const setCollapsed = useCallback(
     (next: boolean) => {
+      if (minimizedOnly) return;
       if (controlledCollapsed === undefined) {
         setInternalCollapsed(next);
       }
       onCollapsedChange?.(next);
     },
-    [controlledCollapsed, onCollapsedChange],
+    [controlledCollapsed, minimizedOnly, onCollapsedChange],
   );
 
   // Focus search input once expanded via '/' shortcut
@@ -127,14 +158,18 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
     }
   }, [isCollapsed]);
 
-  // Global '/' shortcut to focus sidebar search
+  // Global '/' shortcut to focus sidebar search (or open Active Plans in minimized-only rail)
   useEffect(() => {
     if (disableShortcuts) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
       event.preventDefault();
-      if (isCollapsed) {
+      if (minimizedOnly) {
+        setPreferLastPlan(false);
+        setHoveredRailId(null);
+        setPlansCardOpen(true);
+      } else if (isCollapsed) {
         pendingSearchFocusRef.current = true;
         setCollapsed(false);
       } else {
@@ -143,13 +178,149 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [disableShortcuts, isCollapsed, setCollapsed]);
+  }, [disableShortcuts, isCollapsed, minimizedOnly, setCollapsed]);
 
   const trimmedQuery = searchQuery.trim();
 
   const workspaces = useMemo(() => groupRepoWorkspaces(plans), [plans]);
   const waitingCount = workspaces.reduce((count, repo) => count + repo.waitingCount, 0);
+  const totalActivePlans = workspaces.reduce((count, repo) => count + repo.activeCount, 0);
   const hasPlanConflict = workspaces.some((repo) => repo.hasConflict);
+
+  const hoverCardContent = useMemo(() => {
+    if (!isCollapsed || plansCardOpen || !hoveredRailId) return null;
+    switch (hoveredRailId) {
+      case 'plan': {
+        const trimmedTitle = activePlanTitle?.trim();
+        return {
+          title: 'Plan',
+          pill: activePlanVersion != null ? `v${activePlanVersion}` : undefined,
+          waiting: 0,
+          detail: trimmedTitle || 'Documento del plan activo',
+          detailIsUserTitle: Boolean(trimmedTitle),
+        };
+      }
+      case 'tree':
+        return {
+          title: 'Árbol de Contexto',
+          pill: treeNodeCount > 0 ? `${treeNodeCount} ${treeNodeCount === 1 ? 'nodo' : 'nodos'}` : undefined,
+          waiting: 0,
+          detail: 'Mapa de secciones y dependencias',
+          detailIsUserTitle: false,
+        };
+      case 'skills': {
+        const names = (activeSkillNames ?? []).filter(Boolean);
+        const detail =
+          names.length > 0
+            ? `${names.slice(0, 3).join(' · ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`
+            : 'Sin skills referenciadas';
+        return {
+          title: 'Skills del Plan',
+          pill: `${activeSkillCount} activas`,
+          waiting: 0,
+          detail,
+          detailIsUserTitle: false,
+        };
+      }
+      case 'git': {
+        const names = (branchNames ?? []).filter(Boolean);
+        const detail =
+          names.length > 0
+            ? `${names.slice(0, 2).join(' · ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`
+            : 'Sin ramas vinculadas';
+        return {
+          title: 'Git · Push & Merge',
+          pill: `${branchCount} ${branchCount === 1 ? 'rama' : 'ramas'}`,
+          waiting: 0,
+          detail,
+          detailIsUserTitle: false,
+        };
+      }
+      case 'plans': {
+        const activeRepo =
+          workspaces.find(
+            (repo) =>
+              repo.activePlans.some((p) => p.id === activePlanId) ||
+              repo.chronology.some((p) => p.id === activePlanId),
+          ) ?? (workspaces.length === 1 ? workspaces[0] : undefined);
+        const detail = activeRepo
+          ? activeRepo.displayLabel
+          : workspaces.length > 0
+            ? `${workspaces.length} ${workspaces.length === 1 ? 'repo' : 'repos'}`
+            : 'Sin planes activos';
+        return {
+          title: 'Planes activos',
+          pill: `${totalActivePlans} ${totalActivePlans === 1 ? 'activo' : 'activos'}`,
+          waiting: waitingCount,
+          detail,
+          detailIsUserTitle: false,
+        };
+      }
+      case 'settings':
+        return {
+          title: 'Configuración',
+          pill: isUnifiedMode ? (isConnectedSse ? 'SSE' : 'Reconectando') : 'Local',
+          waiting: 0,
+          detail: 'Tema Papel Puro y preferencias',
+          detailIsUserTitle: false,
+        };
+    }
+  }, [
+    activePlanId,
+    activePlanTitle,
+    activePlanVersion,
+    activeSkillCount,
+    activeSkillNames,
+    branchCount,
+    branchNames,
+    hoveredRailId,
+    isCollapsed,
+    isConnectedSse,
+    isUnifiedMode,
+    plansCardOpen,
+    totalActivePlans,
+    treeNodeCount,
+    waitingCount,
+    workspaces,
+  ]);
+
+  useLayoutEffect(() => {
+    const card = hoverCardRef.current;
+    const anchor = hoveredRailId ? railButtonAnchorsRef.current[hoveredRailId] : null;
+    if (!hoverCardContent || !card || !anchor) return;
+    const position = () => {
+      const rect = anchor.getBoundingClientRect();
+      const cardWidth = card.offsetWidth || 220;
+      const cardHeight = card.offsetHeight || 52;
+      const left = Math.min(rect.right + 10, Math.max(8, window.innerWidth - cardWidth - 8));
+      const centeredTop = rect.top + rect.height / 2 - cardHeight / 2;
+      const top = Math.max(8, Math.min(centeredTop, window.innerHeight - cardHeight - 8));
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+    };
+    position();
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [hoverCardContent, hoveredRailId]);
+
+  const railHoverProps = (id: RailHoverTargetId) => ({
+    onPointerEnter: () => {
+      if (isCollapsed && !plansCardOpen) setHoveredRailId(id);
+    },
+    onPointerLeave: () => {
+      setHoveredRailId((prev) => (prev === id ? null : prev));
+    },
+    onFocus: () => {
+      if (isCollapsed && !plansCardOpen) setHoveredRailId(id);
+    },
+    onBlur: () => {
+      setHoveredRailId((prev) => (prev === id ? null : prev));
+    },
+  });
 
   const filteredWorkspaces = useMemo(() => {
     if (!trimmedQuery) return workspaces;
@@ -254,26 +425,28 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
       data-collapsed={String(isCollapsed)}
     >
       {/* Top Brand & Collapse Toggle */}
-      <div className="asis-v2-sb-top">
-        <span className="asis-v2-brand asis-v2-hide-collapsed">
-          <AsisV2Icon id="iconoir-spark" size={15} />
-          <span>Asis</span>
-        </span>
-        <button
-          type="button"
-          className="asis-v2-icon-btn"
-          aria-label={isCollapsed ? 'Expandir barra lateral' : 'Colapsar barra lateral'}
-          aria-expanded={!isCollapsed}
-          title={isCollapsed ? 'Expandir barra lateral' : 'Colapsar barra lateral'}
-          data-asis-sidebar-toggle="true"
-          onClick={() => setCollapsed(!isCollapsed)}
-        >
-          <AsisV2Icon
-            id={isCollapsed ? 'iconoir-sidebar-expand' : 'iconoir-sidebar-collapse'}
-            size={15}
-          />
-        </button>
-      </div>
+      {!minimizedOnly && (
+        <div className="asis-v2-sb-top">
+          <span className="asis-v2-brand asis-v2-hide-collapsed">
+            <AsisV2Icon id="iconoir-spark" size={15} />
+            <span>Asis</span>
+          </span>
+          <button
+            type="button"
+            className="asis-v2-icon-btn"
+            aria-label={isCollapsed ? 'Expandir barra lateral' : 'Colapsar barra lateral'}
+            aria-expanded={!isCollapsed}
+            title={isCollapsed ? 'Expandir barra lateral' : 'Colapsar barra lateral'}
+            data-asis-sidebar-toggle="true"
+            onClick={() => setCollapsed(!isCollapsed)}
+          >
+            <AsisV2Icon
+              id={isCollapsed ? 'iconoir-sidebar-expand' : 'iconoir-sidebar-collapse'}
+              size={15}
+            />
+          </button>
+        </div>
+      )}
 
       {/* Live Search */}
       <div className="asis-v2-search-wrap asis-v2-hide-collapsed">
@@ -333,12 +506,16 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
           return (
             <button
               key={item.id}
+              ref={(node) => {
+                railButtonAnchorsRef.current[item.id] = node;
+              }}
               type="button"
               className={`asis-v2-nav-item${isActive ? ' is-active' : ''}`}
               aria-current={isActive ? 'page' : undefined}
               aria-label={item.label}
-              title={item.label}
+              title={isCollapsed ? undefined : item.label}
               data-asis-view={item.id}
+              {...railHoverProps(item.id)}
               onClick={() => onSelectView(item.id)}
             >
               <span className="asis-v2-nav-left">
@@ -355,7 +532,10 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
           <>
             <div className="asis-v2-sb-sep" role="separator" />
             <button
-              ref={plansTriggerRef}
+              ref={(node) => {
+                plansTriggerRef.current = node;
+                railButtonAnchorsRef.current.plans = node;
+              }}
               type="button"
               className={`asis-v2-nav-item asis-v2-active-plans-trigger${plansCardOpen ? ' is-active' : ''}`}
               data-asis-active-plans-trigger="true"
@@ -363,15 +543,18 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
               aria-expanded={plansCardOpen}
               aria-controls={plansCardId}
               aria-label="Planes activos"
-              title="Planes activos"
+              title={isCollapsed ? undefined : 'Planes activos'}
+              {...railHoverProps('plans')}
               onClick={() => {
                 setPreferLastPlan(false);
+                setHoveredRailId(null);
                 setPlansCardOpen(!plansCardOpen);
               }}
               onKeyDown={(event) => {
                 if (plansCardOpen || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
                 event.preventDefault();
                 setPreferLastPlan(event.key === 'ArrowUp');
+                setHoveredRailId(null);
                 setPlansCardOpen(true);
               }}
             >
@@ -471,11 +654,15 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
       <div className="asis-v2-sb-footer">
         <div className="asis-v2-sb-footer-actions">
           <button
+            ref={(node) => {
+              railButtonAnchorsRef.current.settings = node;
+            }}
             type="button"
             className="asis-v2-icon-btn"
             aria-label="Configuración de Asis"
-            title="Configuración"
+            title={isCollapsed ? undefined : 'Configuración'}
             data-asis-open-settings="true"
+            {...railHoverProps('settings')}
             onClick={onOpenSettings}
           >
             <AsisV2Icon id="iconoir-settings" size={14} />
@@ -538,6 +725,31 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
   return (
     <>
       {sidebar}
+      {hoverCardContent && hoveredRailId && (
+        <div
+          ref={hoverCardRef}
+          role="tooltip"
+          className="asis-v2-rail-hover-card"
+          data-asis-rail-hover-card="true"
+          data-asis-rail-hover-for={hoveredRailId}
+        >
+          <div className="asis-v2-rail-hover-head">
+            <span className="asis-v2-rail-hover-title">{hoverCardContent.title}</span>
+            {(hoverCardContent.pill || hoverCardContent.waiting > 0) && (
+              <span className="asis-v2-rail-hover-pills">
+                {hoverCardContent.pill && <span className="asis-v2-pill">{hoverCardContent.pill}</span>}
+                {hoverCardContent.waiting > 0 && <RepoWaitingPill count={hoverCardContent.waiting} />}
+              </span>
+            )}
+          </div>
+          <div
+            className="asis-v2-rail-hover-meta asis-v2-truncate"
+            data-asis-user-title={hoverCardContent.detailIsUserTitle ? 'true' : undefined}
+          >
+            {hoverCardContent.detail}
+          </div>
+        </div>
+      )}
       <AsisActivePlansCard
         id={plansCardId}
         open={isCollapsed && plansCardOpen}
@@ -548,6 +760,7 @@ export const AsisFloatingSidebar: React.FC<AsisFloatingSidebarProps> = ({
         preferLast={preferLastPlan}
         onSelectPlan={onSelectPlan}
         onDeletePlan={onDeletePlan}
+        onToggleSettle={onToggleSettle}
       />
     </>
   );

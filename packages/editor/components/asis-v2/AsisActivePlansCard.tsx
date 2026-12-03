@@ -12,6 +12,7 @@ export interface AsisActivePlansCardProps {
   preferLast?: boolean;
   onSelectPlan: (planId: string) => void;
   onDeletePlan?: (planId: string) => void;
+  onToggleSettle?: (planId: string, nextSettled: boolean) => void;
 }
 
 export function AsisDeletePlanButton({
@@ -64,6 +65,7 @@ export function AsisActivePlansCard({
   preferLast = false,
   onSelectPlan,
   onDeletePlan,
+  onToggleSettle,
 }: AsisActivePlansCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -214,6 +216,7 @@ export function AsisActivePlansCard({
     const key = `plan:${plan.id}`;
     const selected = plan.id === activePlanId;
     const conflict = isPlanInConflict(plan);
+    const isSettled = step !== undefined;
     const owner = plan.sessionOwnerLabel !== plan.projectName ? plan.sessionOwnerLabel : undefined;
     const remove = onDeletePlan && (() => {
       focusOption(key);
@@ -242,6 +245,22 @@ export function AsisActivePlansCard({
           <span className={`asis-v2-pill${conflict ? ' is-err' : ''}`}>{conflict ? '409' : `v${plan.version}`}</span>
           {selected && <AsisV2Icon id="iconoir-check" size={14} />}
         </button>
+        {onToggleSettle && (
+          <button
+            type="button"
+            className="asis-v2-row-icon-btn"
+            data-asis-settle-plan={plan.id}
+            aria-label={isSettled ? `Reactivar ${plan.title}` : `Archivar ${plan.title}`}
+            title={isSettled ? 'Mover a activos' : 'Marcar como settled'}
+            tabIndex={-1}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleSettle(plan.id, !isSettled);
+            }}
+          >
+            <AsisV2Icon id="iconoir-archive" size={12} />
+          </button>
+        )}
         {remove && <AsisDeletePlanButton plan={plan} onDeletePlan={remove} tabIndex={-1} />}
       </div>
     );

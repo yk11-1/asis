@@ -479,14 +479,18 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
     await settle();
     expect(document.querySelector('[data-asis-settings-modal="true"]')).toBeNull();
 
-    // Sidebar collapses and expands cleanly
-    const toggleBtn = document.querySelector('[data-asis-sidebar-toggle="true"]');
-    await click(toggleBtn);
-    await settle();
+    // Sidebar stays minimized with no expand toggle and displays floating hover cards on rail hover
+    expect(document.querySelector('[data-asis-sidebar-toggle="true"]')).toBeNull();
     expect(document.querySelector('[data-asis-v2-sidebar="true"]')?.getAttribute('data-collapsed')).toBe('true');
-    await click(toggleBtn);
+    const planRailBtn = document.querySelector<HTMLButtonElement>('[data-asis-view="plan"]')!;
+    await act(async () => {
+      planRailBtn.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    });
     await settle();
-    expect(document.querySelector('[data-asis-v2-sidebar="true"]')?.getAttribute('data-collapsed')).toBe('false');
+    const hoverCard = document.querySelector('[data-asis-rail-hover-card="true"]');
+    expect(hoverCard).not.toBeNull();
+    expect(hoverCard?.getAttribute('data-asis-rail-hover-for')).toBe('plan');
+    expect(hoverCard?.textContent).toContain('Plan');
   });
 
   test('R2: loads real GET /api/skills, displays skill chips in Plan, and exposes Skills del Plan native view with badges & filter', async () => {
@@ -1440,8 +1444,15 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       expect(document.querySelector('.asis-v2-branch-status')).toBeNull();
       expect(document.querySelector('[data-asis-capsule-feedback="true"]')?.getAttribute('title')).toBe('Enviar feedback al agente');
 
-      // Switch to approved plan "Arquitectura Beta" (activeGateId: null)
-      await click(document.querySelector('[data-asis-plan-row="plan-beta"] button.asis-v2-plan-row'));
+      // Switch to approved plan "Arquitectura Beta" (activeGateId: null) via AsisActivePlansCard
+      await click(document.querySelector('[data-asis-active-plans-trigger="true"]'));
+      await click(document.querySelector('[data-asis-active-plans-card="true"] .asis-v2-workspace-back'));
+      const betaRepoBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-asis-active-plans-card="true"] button')]
+        .find((el) => el.textContent?.includes('repo-beta')) ?? null;
+      await click(betaRepoBtn);
+      const betaPlanOption = [...document.querySelectorAll<HTMLButtonElement>('[data-asis-active-plans-card="true"] [role="option"]')]
+        .find((el) => el.textContent?.includes('Arquitectura Beta')) ?? null;
+      await click(betaPlanOption);
       await waitFor(() => (document.body.textContent ?? '').includes('Contenido aprobado de Beta.'));
 
       const feedbackBtn = document.querySelector<HTMLButtonElement>('[data-asis-capsule-feedback="true"]')!;

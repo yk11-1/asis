@@ -3197,6 +3197,49 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   transition: transform 180ms var(--card-easing), opacity 180ms var(--card-easing);
 }
 
+.asis-v2-rail-hover-card {
+  position: fixed;
+  z-index: 48;
+  pointer-events: none;
+  min-width: 196px;
+  max-width: 268px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--asis-v2-card);
+  color: var(--asis-v2-fg);
+  box-shadow: 0 0 0 1px var(--asis-v2-border), 0 16px 32px -18px rgba(0, 0, 0, .24);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.asis-v2-rail-hover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.asis-v2-rail-hover-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--asis-v2-fg);
+  white-space: nowrap;
+}
+
+.asis-v2-rail-hover-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.asis-v2-rail-hover-meta {
+  font-size: 11px;
+  color: var(--asis-v2-muted-fg);
+  line-height: 1.35;
+}
+
 .asis-v2-active-plans-card .sec {
   display: flex;
   align-items: center;

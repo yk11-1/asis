@@ -650,6 +650,88 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(selectedViews).toEqual(['git']);
   });
 
+  test('AsisFloatingSidebar minimizedOnly: omits toggle, shows floating hover cards for each rail icon, opens active plans on /, and settles from ActivePlansCard', async () => {
+    const settledCalls: Array<{ id: string; settled: boolean }> = [];
+    const container = await mount(
+      <AsisFloatingSidebar
+        activeView="plan"
+        onSelectView={() => {}}
+        plans={SAMPLE_PLANS}
+        activePlanId="plan-1"
+        onSelectPlan={() => {}}
+        onOpenSettings={() => {}}
+        activeSkillCount={4}
+        activeSkillNames={['asis-visual-explainer', 'asis-review', 'plane-daily', 'cua-driver']}
+        branchCount={3}
+        branchNames={['feat/planner-visual-embeds-rail', 'main', 't3/notes']}
+        treeNodeCount={9}
+        activePlanTitle="🐙 Bloque 1 Backend"
+        activePlanVersion={3}
+        isUnifiedMode
+        isConnectedSse
+        minimizedOnly
+        onToggleSettle={(id, nextSettled) => settledCalls.push({ id, settled: nextSettled })}
+      />,
+    );
+
+    const sidebar = container.querySelector('[data-asis-v2-sidebar="true"]')!;
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+    expect(container.querySelector('[data-asis-sidebar-toggle="true"]')).toBeNull();
+
+    const hoverExpectations = [
+      { selector: '[data-asis-view="plan"]', target: 'plan', heading: 'Plan', pill: 'v3', detail: '🐙 Bloque 1 Backend' },
+      { selector: '[data-asis-view="tree"]', target: 'tree', heading: 'Árbol de Contexto', pill: '9 nodos', detail: 'Mapa de secciones y dependencias' },
+      { selector: '[data-asis-view="skills"]', target: 'skills', heading: 'Skills del Plan', pill: '4 activas', detail: 'asis-visual-explainer · asis-review · plane-daily +1' },
+      { selector: '[data-asis-view="git"]', target: 'git', heading: 'Git · Push & Merge', pill: '3 ramas', detail: 'feat/planner-visual-embeds-rail · main +1' },
+      { selector: '[data-asis-active-plans-trigger="true"]', target: 'plans', heading: 'Planes activos', pill: '2 activos', detail: 'asis' },
+      { selector: '[data-asis-open-settings="true"]', target: 'settings', heading: 'Configuración', pill: 'SSE', detail: 'Tema Papel Puro y preferencias' },
+    ] as const;
+
+    for (const item of hoverExpectations) {
+      const btn = container.querySelector<HTMLButtonElement>(item.selector)!;
+      expect(btn.hasAttribute('title')).toBe(false);
+      await act(async () => {
+        dispatchPointer(btn, 'pointerover', {});
+      });
+      const card = container.querySelector('[data-asis-rail-hover-card="true"]')!;
+      expect(card).not.toBeNull();
+      expect(card.getAttribute('data-asis-rail-hover-for')).toBe(item.target);
+      expect(card.textContent).toContain(item.heading);
+      expect(card.textContent).toContain(item.pill);
+      expect(card.textContent).toContain(item.detail);
+      await act(async () => {
+        dispatchPointer(btn, 'pointerout', { relatedTarget: container });
+      });
+      expect(container.querySelector('[data-asis-rail-hover-card="true"]')).toBeNull();
+    }
+
+    // Pressing '/' in minimizedOnly mode opens AsisActivePlansCard instead of expanding sidebar
+    const plansBtn = container.querySelector<HTMLButtonElement>('[data-asis-active-plans-trigger="true"]')!;
+    await act(async () => {
+      dispatchPointer(plansBtn, 'pointerover', {});
+    });
+    expect(container.querySelector('[data-asis-rail-hover-card="true"]')).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }));
+    });
+    await settle();
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+    const plansCard = container.querySelector<HTMLElement>('[data-asis-active-plans-card="true"]')!;
+    expect(plansCard.dataset.state).toBe('open');
+    // Hover card hides while AsisActivePlansCard is open
+    expect(container.querySelector('[data-asis-rail-hover-card="true"]')).toBeNull();
+
+    // Archive and reactivate directly inside AsisActivePlansCard
+    await act(async () => {
+      plansCard.querySelector<HTMLButtonElement>('[data-asis-settle-plan="plan-1"]')!.click();
+      plansCard.querySelector<HTMLButtonElement>('[data-asis-settle-plan="plan-settled"]')!.click();
+    });
+    expect(settledCalls).toEqual([
+      { id: 'plan-1', settled: true },
+      { id: 'plan-settled', settled: false },
+    ]);
+  });
+
   test('header can hide branch controls and keep its title read-only', async () => {
     const container = await mount(<AsisPlanHeaderBar title="Session title" projectName="Project" version={1} status="active" branches={SAMPLE_BRANCHES} showBranchControl={false} />);
     const header = container.querySelector('[data-asis-v2-header]')!;

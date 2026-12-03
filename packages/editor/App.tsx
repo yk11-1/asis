@@ -724,7 +724,7 @@ const App: React.FC = () => {
   const [asisV2Settings, setAsisV2Settings] = useState<AsisV2SettingsState>(() => loadAsisV2Settings());
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsModalInitialTab, setSettingsModalInitialTab] = useState<AsisV2SettingsTabId>('general');
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
   const [commentDraftsByPlanId, setCommentDraftsByPlanId] = useState<Record<string, string>>({});
   const commentDraftsByPlanIdRef = useRef<Record<string, string>>({});
   commentDraftsByPlanIdRef.current = commentDraftsByPlanId;
@@ -9274,8 +9274,14 @@ const App: React.FC = () => {
               isUnifiedMode={planner.isUnifiedMode}
               isConnectedSse={planner.isConnectedSse}
               portLabel={plannerPortLabel}
-              collapsed={isSidebarCollapsed}
+              collapsed={true}
+              minimizedOnly
               onCollapsedChange={setIsSidebarCollapsed}
+              activePlanTitle={activePlanTitle}
+              activePlanVersion={activePlanVersion}
+              activeSkillNames={referencedSkills.map((s) => s.name)}
+              branchNames={activePlanBranches.map((b) => b.name)}
+              treeNodeCount={activeContextTreeAnchors.length}
               onDeletePlan={planner.isUnifiedMode ? handleDeleteSidebarPlan : undefined}
               onTogglePin={planner.isUnifiedMode ? handleTogglePlanPin : undefined}
               onToggleSettle={planner.isUnifiedMode ? handleTogglePlanSettle : undefined}
