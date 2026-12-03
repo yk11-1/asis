@@ -136,6 +136,23 @@ describe.skipIf(!hasDom)('fences a host draws', () => {
     expect(el.querySelector('[data-html-embed-more]')).toBeNull();
   });
 
+  test('host.clipPx raises the inline clip threshold before Show more appears', async () => {
+    const defaultEl = await mount(servedAt('/api/inbox/embeds/abc'));
+    await say(frameOf(defaultEl)!.contentWindow, { pnEmbed: 1, kind: 'height', height: 700 });
+    expect(defaultEl.querySelector<HTMLElement>('[data-html-embed-clip]')!.style.maxHeight).toBe('480px');
+    expect(defaultEl.querySelector('[data-html-embed-more]')).not.toBeNull();
+
+    const plannerEl = await mount({ ...servedAt('/api/planner/embeds/p/1/abc'), clipPx: 960 });
+    const plannerFrame = frameOf(plannerEl)!;
+    await say(plannerFrame.contentWindow, { pnEmbed: 1, kind: 'height', height: 700 });
+    expect(plannerEl.querySelector<HTMLElement>('[data-html-embed-clip]')!.style.maxHeight).toBe('');
+    expect(plannerEl.querySelector('[data-html-embed-more]')).toBeNull();
+
+    await say(plannerFrame.contentWindow, { pnEmbed: 1, kind: 'height', height: 1200 });
+    expect(plannerEl.querySelector<HTMLElement>('[data-html-embed-clip]')!.style.maxHeight).toBe('960px');
+    expect(plannerEl.querySelector('[data-html-embed-more]')).not.toBeNull();
+  });
+
   test('Code swaps the page for its source and back', async () => {
     const el = await mount(servedAt('/api/inbox/embeds/abc'));
     const code = el.querySelector<HTMLButtonElement>('[data-html-embed-code]')!;

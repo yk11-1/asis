@@ -7,8 +7,26 @@ const App = hasDom ? (await import('./App')).default : null;
 
 test.skipIf(!hasDom)('Planner renders and annotates embeds, including after editing the surrounding text', async () => {
   const html = '<h2>Forecast</h2>';
-  const content = ['# Forecast plan', '', '```html', html, '```', '', '```svg',
-    '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>', '```'].join('\n');
+  const secondHtml = '<div id="compare">Comparison</div>';
+  const content = [
+    '# Forecast plan',
+    '',
+    '## Visual summary',
+    '',
+    '```html',
+    html,
+    '```',
+    '',
+    '## Comparison & architecture',
+    '',
+    '```html',
+    secondHtml,
+    '```',
+    '',
+    '```svg',
+    '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
+    '```',
+  ].join('\n');
   const plan = {
     id: 'visual-plan', projectId: 'project-visual', projectName: 'Asis', title: 'Forecast plan',
     canonicalRoot: '/tmp/asis', allowedRoot: '/tmp/asis', relativePath: 'plan.md',
@@ -20,9 +38,10 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
   const summary = { version, contentSha256, createdAt, appliedFeedbackRef: null };
   const registration = '/api/planner/embeds/visual-plan/1';
   const frameUrl = `${registration}/${'b'.repeat(32)}/${'c'.repeat(32)}`;
+  const secondFrameUrl = `${registration}/${'e'.repeat(32)}/${'f'.repeat(32)}`;
   const annotationRegistration = '/api/planner/embed-pages/visual-plan/1';
   const annotationUrl = `${annotationRegistration}/${'d'.repeat(32)}`;
-  const registrations: unknown[] = [];
+  const registrations: Array<{ html: string }> = [];
   const annotationDocuments: string[] = [];
   const originalFetch = globalThis.fetch;
   const originalObserver = globalThis.IntersectionObserver;
@@ -57,8 +76,9 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
         return Response.json({ plan, currentRound: { ...summary, content }, rounds: [summary] });
       }
       if (pathname === registration && init?.method === 'POST') {
-        registrations.push(JSON.parse(String(init.body)));
-        return Response.json({ url: frameUrl });
+        const body = JSON.parse(String(init.body)) as { html: string };
+        registrations.push(body);
+        return Response.json({ url: body.html === secondHtml ? secondFrameUrl : frameUrl });
       }
       if (pathname === annotationRegistration && init?.method === 'POST') {
         annotationDocuments.push(JSON.parse(String(init.body)).html);
@@ -67,18 +87,34 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
       return new Response(null, { status: 404 });
     }) as typeof fetch;
     await act(async () => root.render(<App />));
-    const frame = () => container.querySelector<HTMLIFrameElement>('[data-html-embed-frame="inline"]');
+    const frames = () => [...container.querySelectorAll<HTMLIFrameElement>('[data-html-embed-frame="inline"]')];
+    const frame = () => frames()[0] ?? null;
+    const timeline = () => container.querySelector('.asis-chapter-scrubber [aria-label="Capítulos del plan"]');
     const waitFor = async (condition: () => unknown) => {
       for (let attempt = 0; attempt < 40 && !condition(); attempt++) {
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
       }
     };
     const drawing = () => container.querySelector('[data-svg-fence] img[src^="data:image/svg+xml"]');
-    await waitFor(() => frame() && drawing());
-    expect(registrations).toEqual([{ html }]);
+    await waitFor(() => frames().length === 2 && drawing() && timeline());
+    expect(registrations).toEqual([{ html }, { html: secondHtml }]);
+    expect(frames()).toHaveLength(2);
     expect(frame()?.getAttribute('src')).toStartWith(frameUrl + '#');
+    expect(frames()[1]?.getAttribute('src')).toStartWith(secondFrameUrl + '#');
     expect(frame()?.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
     expect(drawing()).not.toBeNull();
+    expect(timeline()).not.toBeNull();
+
+    // Planner clipPx (960) does not clip medium interactive widgets (700px) while still clipping tall ones (1200px).
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { pnEmbed: 1, kind: 'height', height: 700 },
+        source: frame()!.contentWindow,
+      }));
+    });
+    const firstClip = container.querySelector<HTMLElement>('[data-html-embed-clip]');
+    expect(firstClip?.style.maxHeight).toBe('');
+    expect(container.querySelector('[data-html-embed-more]')).toBeNull();
 
     const pen = container.querySelector<HTMLButtonElement>('[data-html-embed-annotate]');
     expect(pen?.disabled).toBe(false);
@@ -101,10 +137,12 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
     if (!editor || !view) throw new Error('Markdown editor did not mount');
     await act(async () => view.dispatch({ changes: { from: 0, insert: 'Updated context.\n\n' } }));
     await act(async () => { toggleEdit(editor); });
-    await waitFor(() => frame() && drawing());
+    await waitFor(() => frames().length === 2 && drawing() && timeline());
     expect(container.textContent).toContain('Updated context.');
+    expect(frames()).toHaveLength(2);
     expect(frame()?.getAttribute('src')).toStartWith(frameUrl + '#');
     expect(drawing()).not.toBeNull();
+    expect(timeline()).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

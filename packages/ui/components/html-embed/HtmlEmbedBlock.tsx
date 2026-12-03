@@ -58,6 +58,8 @@ export interface HtmlEmbedHost {
   frameUrl(html: string): Promise<string | null>;
   /** Who wrote the page ("Claude Code"), for the caption's hover text. */
   author?: string;
+  /** Optional inline clip threshold in CSS pixels before showing "Show more". Defaults to EMBED_CLIP_PX (480). */
+  clipPx?: number;
   /**
    * Opt-in: comments on the page's elements, in place (the pen in the
    * caption). Absent: no pen and no second document, the block as before.
@@ -421,7 +423,8 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
     if (frame && document.activeElement === frame) frame.blur();
   }, []);
 
-  const clipped = !expanded && height !== undefined && height > EMBED_CLIP_PX;
+  const clipPx = host.clipPx ?? EMBED_CLIP_PX;
+  const clipped = !expanded && height !== undefined && height > clipPx;
   const title = host.author ? `HTML from ${host.author}` : 'HTML page';
   const caption = host.author ? `From ${host.author}. It runs in a sandbox and can load from the web.` : 'It runs in a sandbox and can load from the web.';
   const live = !showCode && url !== null;
@@ -463,7 +466,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
           type="button"
           data-html-embed-waiting=""
           className="flex w-full items-center justify-center rounded-lg border border-dashed border-border py-6 text-xs text-muted-foreground hover:text-foreground"
-          style={{ minHeight: height ? Math.min(height, EMBED_CLIP_PX) : EMBED_FIRST_HEIGHT }}
+          style={{ minHeight: height ? Math.min(height, clipPx) : EMBED_FIRST_HEIGHT }}
           onClick={() => setForced(true)}
         >
           Show page
@@ -480,7 +483,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
           <div
             data-html-embed-clip=""
             style={{
-              maxHeight: clipped ? EMBED_CLIP_PX : undefined,
+              maxHeight: clipped ? clipPx : undefined,
               overflow: 'hidden',
               // A fade that needs no background color: the message shows through it.
               maskImage: clipped ? 'linear-gradient(to bottom, black calc(100% - 72px), transparent)' : undefined,

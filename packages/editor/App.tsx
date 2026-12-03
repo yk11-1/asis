@@ -9059,6 +9059,7 @@ const App: React.FC = () => {
   }, [plannerEmbedScope, plannerEmbedAnnotations, plannerEmbedBlockIndex, handleRestoreReport]);
   const plannerHtmlEmbeds: HtmlEmbedHost | undefined = plannerEmbedScope ? {
     frameUrl: (html) => registerPlannerEmbed('embeds', plannerEmbedScope, html),
+    clipPx: 960,
     annotate: documentReadOnly ? undefined : {
       frameUrl: (html) => registerPlannerEmbed('embed-pages', plannerEmbedScope, html),
       indexOf: (block) => plannerEmbedBlockIndex.get(block.id) ?? 0,

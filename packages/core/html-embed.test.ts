@@ -11,7 +11,7 @@
  *   Escape, or an unbounded height.
  */
 import { describe, expect, test } from "bun:test";
-import { buildEmbedDocument, EMBED_BOOTSTRAP, EMBED_MAX_HEIGHT, EMBED_REMOTE_SOURCES, EMBED_RESPONSE_CSP, EMBED_SANDBOX, embedFragment, embedIdFromUrl, readEmbedMessage } from "./html-embed";
+import { buildEmbedDocument, EMBED_BOOTSTRAP, EMBED_MAX_HEIGHT, EMBED_REMOTE_SOURCES, EMBED_RESPONSE_CSP, EMBED_SANDBOX, EMBED_THEME_TOKENS, embedFragment, embedIdFromUrl, readEmbedMessage } from "./html-embed";
 
 const directives = new Map(
   EMBED_RESPONSE_CSP.split(";").map((part) => {
@@ -244,5 +244,23 @@ describe("the embed's id, read from its document's URL", () => {
     expect(embedIdFromUrl("/api/inbox/embeds/abc")).toBeNull();
     expect(embedIdFromUrl(`/api/inbox/embeds/${id}/more`)).toBeNull();
     expect(embedIdFromUrl("")).toBeNull();
+  });
+});
+
+describe("EMBED_THEME_TOKENS", () => {
+  test("forwards full semantic foreground and surface tokens used by Papel Puro and visual explainers", () => {
+    for (const token of [
+      "--secondary",
+      "--secondary-foreground",
+      "--popover",
+      "--popover-foreground",
+      "--destructive-foreground",
+      "--success-foreground",
+      "--warning-foreground",
+      "--ring",
+      "--code-bg",
+    ]) {
+      expect(EMBED_THEME_TOKENS).toContain(token);
+    }
   });
 });
