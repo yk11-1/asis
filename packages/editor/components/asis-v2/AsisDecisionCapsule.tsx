@@ -72,9 +72,9 @@ const BOUNDS_MARGIN_PX = 6;
 const DRAWER_MAX_WIDTH_PX = 340;
 
 const PLAN_TOOLS = [
-  { mode: 'feedback', label: 'Feedback', icon: 'iconoir-chat-bubble', title: 'Seleccionar texto para dar feedback' },
-  { mode: 'interact', label: 'Cursor', icon: 'iconoir-crosshair', title: 'Abrir desplegables, seguir enlaces y copiar texto' },
-  { mode: 'highlight', label: 'Resaltador', icon: 'iconoir-palette', title: 'Resaltar texto para estudiar' },
+  { mode: 'feedback', label: 'Anotar', icon: 'iconoir-edit-pencil', title: 'Seleccionar texto o hacer clic para dar feedback' },
+  { mode: 'interact', label: 'Cursor', icon: 'iconoir-cursor-pointer', title: 'Cursor libre: abrir desplegables, seguir enlaces y copiar texto' },
+  { mode: 'highlight', label: 'Resaltar', icon: 'iconoir-palette', title: 'Resaltar texto para estudiar (local)' },
 ] as const;
 
 export const AsisDecisionCapsule: React.FC<AsisDecisionCapsuleProps> = ({

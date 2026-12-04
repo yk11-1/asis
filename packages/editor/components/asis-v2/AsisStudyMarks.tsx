@@ -1,24 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { PlanToolMode } from '@plannotator/ui/components/Viewer';
 import { copyTextToClipboard } from '@plannotator/ui/utils/clipboard';
 import { textOffsetIn, textPointAt } from '@plannotator/ui/utils/selectionTextOffsets';
 import { AsisV2Icon } from './types';
 
-const TOOL_MODE_KEY = 'asis-planner-tool-mode';
+const LEGACY_TOOL_MODE_KEY = 'asis-planner-tool-mode';
 
 export function useAsisPlanToolMode() {
-  const [mode, setMode] = useState<PlanToolMode>(() => {
-    try {
-      const stored = localStorage.getItem(TOOL_MODE_KEY);
-      if (stored === 'interact' || stored === 'highlight') return stored;
-    } catch { /* Storage can be unavailable. */ }
+  const [mode, setModeState] = useState<PlanToolMode>(() => {
+    // Always open plans ready to annotate; remove any persisted non-feedback mode.
+    try { localStorage.removeItem(LEGACY_TOOL_MODE_KEY); } catch { /* Storage can be unavailable. */ }
     return 'feedback';
   });
 
-  return [mode, (next: PlanToolMode) => {
-    setMode(next);
-    try { localStorage.setItem(TOOL_MODE_KEY, next); } catch { /* Keep the current mode in memory. */ }
-  }] as const;
+  const setMode = useCallback((next: PlanToolMode) => {
+    setModeState((prev) => {
+      if (prev !== next) {
+        try { window.getSelection()?.removeAllRanges(); } catch { /* Selection can be unavailable. */ }
+      }
+      return next;
+    });
+  }, []);
+
+  return [mode, setMode] as const;
 }
 
 const COLORS = {

@@ -7892,6 +7892,10 @@ const App: React.FC = () => {
   const studyPlanId = planner.isUnifiedMode && selectedDetailMatches && !linkedDocHook.isActive
     && !archive.archiveMode && !goalSetupMode && !isHtmlSurface ? activeUnifiedPlan?.id : undefined;
 
+  useEffect(() => {
+    setPlanToolMode('feedback');
+  }, [studyPlanId, setPlanToolMode]);
+
   const activePlanTitle = planner.isUnifiedMode
     ? (activeUnifiedPlan?.title ?? 'Asis Planner')
     : (headerDocumentName?.name || compactDocumentTitle || planHeading || 'Plan');

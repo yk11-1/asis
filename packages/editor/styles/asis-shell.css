@@ -5328,9 +5328,21 @@ html[data-mode="dark"] .asis-notes-selection-bar {
 
 .asis-v2-tool-switcher {
   display: inline-flex;
-  padding: 1px;
+  padding: 2px;
+  gap: 1px;
   border: 1px solid var(--asis-v2-border);
   border-radius: 999px;
+}
+
+.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn.is-active {
+  background: var(--asis-v2-fg);
+  color: var(--asis-v2-bg);
+  font-weight: 600;
+}
+
+.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn.is-active:hover:not(:disabled) {
+  background: var(--asis-v2-fg);
+  color: var(--asis-v2-bg);
 }
 
 [data-asis-shell-version="v2"] [data-doc-text-root] details {

@@ -4289,16 +4289,17 @@ describe('Unified planner App regressions', () => {
   test.skipIf(!hasDom)('Planner reading tools switch modes while native disclosures and question answers stay active', async () => {
     const previousMode = localStorage.getItem(modeKey);
     const unbridge = bridgeSanitizerDom();
-    localStorage.removeItem(modeKey);
+    localStorage.setItem(modeKey, 'interact');
     try {
       await mountApp({ question: true, readingTools: true });
+      // Never start stranded outside annotation mode even if an older session persisted Cursor/Resaltador.
       expect(host.querySelector(tool('feedback'))?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem(modeKey)).toBeNull();
       await selectStudyText();
       expect(document.querySelector('.annotation-toolbar')).not.toBeNull();
 
       await click(tool('interact'));
       expect(host.querySelector(tool('interact'))?.getAttribute('aria-pressed')).toBe('true');
-      expect(localStorage.getItem(modeKey)).toBe('interact');
       const paragraph = studyParagraph();
       const caret = spyOn(document, 'caretPositionFromPoint').mockReturnValue({ offsetNode: paragraph.firstChild!, offset: 1 } as CaretPosition);
       try {
@@ -4323,12 +4324,14 @@ describe('Unified planner App regressions', () => {
       await click(questionChoice);
       expect(host.querySelector(feedbackButton)?.textContent?.trim()).toBe('Enviar respuestas');
 
+      // Switching modes clears stale native selection so the next drag/click works immediately.
+      await selectStudyText();
+      expect(window.getSelection()?.toString()).toBe('Read these');
       await click(tool('highlight'));
       expect(host.querySelector(tool('highlight'))?.getAttribute('aria-pressed')).toBe('true');
-      expect(localStorage.getItem(modeKey)).toBe('highlight');
+      expect(window.getSelection()?.toString() ?? '').toBe('');
       await act(async () => root!.render(<App key="reloaded" />));
-      await waitForCondition(() => !!host.querySelector(`${tool('highlight')}[aria-pressed="true"]`), 'persisted planner tool');
-      await click(tool('feedback'));
+      await waitForCondition(() => !!host.querySelector(`${tool('feedback')}[aria-pressed="true"]`), 'default annotation tool on reload');
       await selectStudyText();
       expect(document.querySelector('.annotation-toolbar')).not.toBeNull();
     } finally {
@@ -4372,6 +4375,7 @@ describe('Unified planner App regressions', () => {
       expect(paintedWords()).toEqual(['Read these']);
       await act(async () => root!.render(<App key="reloaded" />));
       await waitForCondition(() => paintedWords()[0] === 'Read these', 'restored local study mark');
+      await click(tool('highlight'));
       await selectStudyText();
       await click('[data-asis-study-tools] [aria-label="Quitar marca"]');
       expect(paintedWords()).toEqual([]);
