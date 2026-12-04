@@ -1535,3 +1535,90 @@ test("concept notes persist per repository, isolate different repos, and reject 
   })).status).toBe(400);
   expect((await request("/plans/pln_000000000000000000000000/concept-notes")).status).toBe(404);
 });
+
+test("POST /plans/:id/approve approves without an active gate, wakes linked T3 thread, enforces 409 version_conflict, and resolves open gates", async () => {
+  const delivered: Array<[string, string]> = [];
+  const t3Local: PlannerT3LocalLike = {
+    running: () => true,
+    has: async (threadId) => threadId === "t3-approve-thread",
+    send: async (threadId, message) => {
+      delivered.push([threadId, message]);
+      return { sent: true };
+    },
+  };
+  const { root, request, post, open, wait, token } = await fixture(makeRoot(), undefined, t3Local);
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
+  // 1. Non-blocking plan (activeGateId === null) with T3 binding.
+  const published = await (await post("/plans", {
+    cwd: root,
+    filePath: ".harness/approve-plan.md",
+    markdown: "# Approve Plan\n\nStep 1.\n",
+    threadId: "t3-approve-thread",
+    threadProvider: "t3",
+    provider: "codex",
+  }, token)).json() as { planId: string; version: number; plan: { activeGateId: string | null } };
+  expect(published.plan.activeGateId).toBeNull();
+  await sse.next("plan.upserted");
+
+  // Stale version returns 409 version_conflict.
+  const staleRes = await post(`/plans/${published.planId}/approve`, { expectedVersion: 99 });
+  expect(staleRes.status).toBe(409);
+  expect(await staleRes.json()).toMatchObject({
+    error: "version_conflict",
+    expectedVersion: 99,
+    currentVersion: 1,
+    plan: { id: published.planId, status: "active", activeGateId: null },
+  });
+
+  // Approve without active gate.
+  const approveRes = await post(`/plans/${published.planId}/approve`, { expectedVersion: 1 });
+  expect(approveRes.status).toBe(200);
+  expect(await approveRes.json()).toMatchObject({
+    ok: true,
+    planId: published.planId,
+    version: 1,
+    approved: true,
+    delivery: "t3_thread",
+    plan: { id: published.planId, status: "approved", activeGateId: null },
+  });
+  expect(await sse.next("plan.updated")).toMatchObject({
+    plan: { id: published.planId, status: "approved", activeGateId: null },
+  });
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]![0]).toBe("t3-approve-thread");
+  expect(delivered[0]![1]).toContain(`Plan approved (v1)`);
+  expect(delivered[0]![1]).toContain(published.planId);
+  expect(delivered[0]![1]).toContain(".harness/approve-plan.md");
+
+  // Idempotent repeat approve does not send a duplicate T3 wake.
+  const repeatRes = await post(`/plans/${published.planId}/approve`, { expectedVersion: 1 });
+  expect(repeatRes.status).toBe(200);
+  expect(await repeatRes.json()).toMatchObject({
+    ok: true,
+    planId: published.planId,
+    version: 1,
+    approved: true,
+    plan: { id: published.planId, status: "approved" },
+  });
+  expect(delivered).toHaveLength(1);
+
+  // 2. Plan with an open active gate resolves the gate through POST /plans/:id/approve.
+  const gated = await open("gated-approve", "# Gated Plan\n\nStep 1.\n");
+  const gateWait = wait(gated.gateId);
+  const gatedApprove = await post(`/plans/${gated.planId}/approve`, { expectedVersion: gated.version });
+  expect(gatedApprove.status).toBe(200);
+  expect(await gatedApprove.json()).toMatchObject({
+    ok: true,
+    planId: gated.planId,
+    version: gated.version,
+    approved: true,
+    delivery: "gate",
+    gateId: gated.gateId,
+    plan: { id: gated.planId, status: "approved", activeGateId: null },
+  });
+  expect(await (await gateWait).json()).toMatchObject({ approved: true, gateId: gated.gateId });
+
+  await sse.reader.cancel();
+});

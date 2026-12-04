@@ -8,6 +8,7 @@ import type {
   PlanFeedbackRecord,
   PlanFeedbackTarget,
   PlanRecord,
+  PlanRoundRecord,
 } from "./types.ts";
 
 export type PlannerT3LocalLike = Pick<T3Local, "running" | "send"> &
@@ -172,6 +173,18 @@ function summarizeAnnotation(annotation: unknown, index: number): string {
 
 function quoteShellArg(arg: string): string {
   return /^[A-Za-z0-9._/:=-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+export function formatPlanApprovalMessage(
+  plan: Pick<PlanRecord, "id" | "title"> & Partial<Pick<PlanRecord, "relativePath">>,
+  round: Pick<PlanRoundRecord, "version">,
+): string {
+  const safeTitle = plan.title.replace(/[\r\n]+/g, " ").trim() || "Untitled plan";
+  const pathInfo = plan.relativePath ? ` (${plan.relativePath})` : "";
+  return [
+    `[Asis Approval · Plan "${safeTitle}" · ${plan.id} · v${round.version}]`,
+    `Plan approved (v${round.version})${pathInfo}. Proceed with the implementation.`,
+  ].join("\n\n");
 }
 
 export function formatPlanFeedbackMessage(input: {

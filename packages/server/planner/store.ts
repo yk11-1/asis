@@ -789,6 +789,12 @@ export function createPlannerStore(options?: { dataDir?: string; resetActiveGate
         if (expectedVersion !== plan.version) {
           return { ok: false, reason: "version_conflict", currentVersion: plan.version, plan, currentRound };
         }
+        if (gateId === null && plan.status === "settled") {
+          return { ok: false, reason: "plan_settled", currentVersion: plan.version, plan, currentRound };
+        }
+        if (gateId === null && approved && plan.status === "approved") {
+          return { ok: true, plan };
+        }
 
         const updated: PlanRecord = {
           ...plan,

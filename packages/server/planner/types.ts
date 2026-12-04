@@ -231,13 +231,13 @@ export interface PlannerStoreLike {
     planId: string;
     expectedVersion: number;
     approved: boolean;
-    gateId: string;
+    gateId: string | null;
   }): Promise<
     | { ok: true; plan: PlanRecord }
     | { ok: false; reason: "not_found" }
     | {
         ok: false;
-        reason: "version_conflict" | "gate_superseded";
+        reason: "version_conflict" | "gate_superseded" | "plan_settled";
         currentVersion: number;
         plan: PlanRecord;
         currentRound: PlanRoundRecord;

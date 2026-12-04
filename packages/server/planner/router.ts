@@ -13,6 +13,7 @@ import {
   createT3ReachabilityCache,
   deliverFeedbackViaT3,
   extractT3ThreadId,
+  formatPlanApprovalMessage,
   formatPlanFeedbackMessage,
   formatT3ThreadLabel,
   makeFeedbackId,
@@ -312,9 +313,10 @@ export function createPlannerRouter({
       const publishing = single && resource === "plans";
       const waiting = subroute && resource === "gates" && action === "wait";
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
+      const approveRoute = subroute && resource === "plans" && action === "approve";
       const conceptNotesRoute = subroute && resource === "plans" && action === "concept-notes";
       let allowed: string[];
-      if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
+      if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || approveRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
       else if (conceptNotesRoute) allowed = ["GET", "PUT"];
       else if (publishing) allowed = ["GET", "POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
@@ -590,6 +592,174 @@ export function createPlannerRouter({
             }
 
             return save({ ...base, delivery: "stored", ...(t3DeliveryNote ? { deliveryNote: t3DeliveryNote } : {}) });
+          });
+        }
+        if (method === "POST" && approveRoute) {
+          const body = await readBody(req);
+          if (body instanceof Response) return body;
+          const { expectedVersion } = body;
+          if (
+            typeof expectedVersion !== "number" ||
+            !Number.isSafeInteger(expectedVersion) ||
+            expectedVersion < 1
+          ) {
+            return fail("invalid_decision", 400);
+          }
+
+          return write(async () => {
+            const current = await store.getPlan(id);
+            if (!current) return fail("plan_not_found", 404);
+            const { plan, currentRound } = current;
+
+            if (plan.activeGateId !== null && gateHub.isOpen(plan.activeGateId)) {
+              const gateId = plan.activeGateId;
+              const answer = await gateHub.resolveGate(
+                gateId,
+                { approved: true, expectedVersion },
+                store,
+                (action) => action(),
+                (gate, updatedPlan) => {
+                  sse.publish({ type: "gate.resolved", gate, plan: updatedPlan, timestamp: timestamp() });
+                },
+              );
+              if (!answer.ok) {
+                if (answer.error === "version_conflict") {
+                  return Response.json({
+                    error: answer.error,
+                    expectedVersion: answer.expectedVersion,
+                    currentVersion: answer.currentVersion,
+                    plan: answer.plan,
+                    currentRound: answer.currentRound,
+                  }, { status: 409 });
+                }
+                if (answer.error === "gate_superseded") {
+                  return Response.json({
+                    error: "gate_superseded",
+                    status: "superseded",
+                    expectedVersion: answer.expectedVersion,
+                    ...(answer.currentVersion !== undefined
+                      ? { currentVersion: answer.currentVersion, plan: answer.plan, currentRound: answer.currentRound }
+                      : {}),
+                  }, { status: 409 });
+                }
+                if ("gateStatus" in answer) return Response.json({ error: answer.error, status: answer.gateStatus }, { status: 409 });
+                return fail(answer.error, answer.status);
+              }
+              return Response.json({
+                ok: true,
+                planId: answer.plan.id,
+                version: expectedVersion,
+                approved: true,
+                delivery: "gate",
+                gateId,
+                plan: answer.plan,
+                feedbackTarget: await authoritativeTarget(answer.plan),
+              });
+            }
+
+            if (expectedVersion !== plan.version) {
+              return Response.json({
+                error: "version_conflict",
+                expectedVersion,
+                currentVersion: plan.version,
+                plan,
+                currentRound,
+              }, { status: 409 });
+            }
+            if (plan.status === "settled") {
+              return Response.json({
+                error: "plan_settled",
+                currentVersion: plan.version,
+                plan,
+                currentRound,
+              }, { status: 409 });
+            }
+
+            const alreadyApproved = plan.status === "approved";
+            const applied = await store.applyDecision({
+              planId: id,
+              expectedVersion,
+              approved: true,
+              gateId: null,
+            });
+            if (!applied.ok) {
+              if (applied.reason === "not_found") return fail("plan_not_found", 404);
+              return Response.json({
+                error: applied.reason,
+                expectedVersion,
+                currentVersion: applied.currentVersion,
+                plan: applied.plan,
+                currentRound: applied.currentRound,
+              }, { status: 409 });
+            }
+
+            const updatedPlan = applied.plan;
+            if (!alreadyApproved) {
+              sse.publish({ type: "plan.updated", plan: updatedPlan, timestamp: timestamp() });
+            }
+
+            let delivery: "t3_thread" | "inbox" | "stored" = "stored";
+            let deliveryNote: PlanFeedbackDeliveryNote | undefined;
+            if (!alreadyApproved) {
+              const approvalBody = formatPlanApprovalMessage(updatedPlan, currentRound);
+              const binding = effectiveLatestThreadBinding(updatedPlan);
+              const t3ThreadId = extractT3ThreadId(binding);
+              const idempotencyKey = `approve:v${updatedPlan.version}`;
+              const marker = makeFeedbackId(updatedPlan.id, idempotencyKey);
+              let mayHaveSent = false;
+
+              if (t3ThreadId) {
+                const outcome = await deliverFeedbackViaT3({
+                  t3Local,
+                  claims: t3Claims,
+                  planId: updatedPlan.id,
+                  idempotencyKey,
+                  threadId: t3ThreadId,
+                  marker,
+                  body: approvalBody,
+                });
+                if (outcome.delivered) {
+                  delivery = "t3_thread";
+                  reachability.remember(t3ThreadId, true);
+                  t3Claims?.drop(marker, updatedPlan.id);
+                } else {
+                  deliveryNote = outcome.deliveryNote;
+                  reachability.remember(t3ThreadId, false);
+                  mayHaveSent = Boolean(outcome.mayHaveSent);
+                }
+              }
+
+              if (delivery === "stored" && !mayHaveSent && binding && inboxBridge) {
+                const match = await inboxBridge.findMatchingOpenThread(binding);
+                if (match) {
+                  try {
+                    inboxBridge.sendReply(match, {
+                      feedback: approvalBody,
+                      idempotencyKey: `planner-approve:${updatedPlan.id}:v${updatedPlan.version}`,
+                    });
+                    delivery = "inbox";
+                    deliveryNote = undefined;
+                  } catch {
+                    // A closed or handed-off Inbox target cannot receive this approval.
+                  }
+                }
+              }
+            }
+
+            const feedbackTarget = deliveryNote
+              ? await resolveFeedbackTarget(updatedPlan, { inboxBridge, isT3Reachable: reachability.read })
+              : await authoritativeTarget(updatedPlan);
+
+            return Response.json({
+              ok: true,
+              planId: updatedPlan.id,
+              version: updatedPlan.version,
+              approved: true,
+              delivery,
+              ...(deliveryNote ? { deliveryNote } : {}),
+              plan: updatedPlan,
+              feedbackTarget,
+            });
           });
         }
       }
