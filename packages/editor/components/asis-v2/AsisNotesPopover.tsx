@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { subscribePlannerEvents } from '../../hooks/plannerSharedEvents';
 import { AsisV2Icon } from './types';
 
 export type ConceptNoteAuthor = 'human' | 'ai' | 'paste';
@@ -121,10 +122,13 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
   const focusTitleRef = useRef(false);
   const focusSearchRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const savingRef = useRef(false);
   const revisionRef = useRef(0);
   const notesRef = useRef(notes);
+  const selectedIdRef = useRef(selectedId);
   notesRef.current = notes;
   revisionRef.current = revision;
+  selectedIdRef.current = selectedId;
 
   const activeIndex = Math.max(0, notes.findIndex((note) => note.id === selectedId));
   const active = notes[activeIndex] ?? notes[0];
@@ -142,6 +146,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         updatedAt,
       }));
 
+    savingRef.current = true;
     try {
       const res = await fetch(`/api/planner/plans/${encodeURIComponent(targetPlanId)}/concept-notes`, {
         method: 'PUT',
@@ -187,6 +192,8 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     } catch {
       setSaveError(true);
       return false;
+    } finally {
+      savingRef.current = false;
     }
   }, [planId]);
 
@@ -250,6 +257,67 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+    };
+  }, [planId, projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let reloadInFlight = false;
+
+    const reloadConceptNotes = () => {
+      if (cancelled || reloadInFlight) return;
+      if (saveTimerRef.current !== null || savingRef.current) return;
+      reloadInFlight = true;
+      void fetch(`/api/planner/plans/${encodeURIComponent(planId)}/concept-notes`)
+        .then(async (res) => {
+          if (!res.ok) return null;
+          return await res.json() as { projectId?: string; revision?: number; notes?: unknown };
+        })
+        .then((data) => {
+          if (cancelled || !data) return;
+          if (saveTimerRef.current !== null || savingRef.current) return;
+          const nextRevision = typeof data.revision === 'number' ? data.revision : 0;
+          if (nextRevision <= revisionRef.current) return;
+          const parsed = sanitizeServerNotes(data.notes);
+          const nextNotes = parsed.length > 0 ? parsed : [createDraftNote()];
+          revisionRef.current = nextRevision;
+          setRevision(nextRevision);
+          setNotes(nextNotes);
+          const currentSelected = selectedIdRef.current;
+          setSelectedId(
+            nextNotes.some((note) => note.id === currentSelected)
+              ? currentSelected
+              : nextNotes[0].id,
+          );
+          setSaveError(false);
+        })
+        .catch(() => {})
+        .finally(() => {
+          reloadInFlight = false;
+        });
+    };
+
+    const unsubscribe = subscribePlannerEvents({
+      onFrame(name, data) {
+        if (name !== 'concept_notes.updated') return;
+        let parsed: { projectId?: unknown; revision?: unknown } | null = null;
+        try {
+          parsed = JSON.parse(data) as { projectId?: unknown; revision?: unknown };
+        } catch {
+          return;
+        }
+        if (parsed?.projectId !== projectId) return;
+        if (typeof parsed.revision !== 'number' || parsed.revision <= revisionRef.current) return;
+        if (saveTimerRef.current !== null || savingRef.current) return;
+        reloadConceptNotes();
+      },
+      onStatus() {},
+      onCatchUp() {},
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
     };
   }, [planId, projectId]);
 

@@ -31,6 +31,7 @@ Use the CLI only when you have no such tool, or for what the tool does not do: `
 | Pick a file to annotate from a folder | `plannotator annotate <folder/>` |
 | Annotate your latest assistant message | `plannotator last` |
 | Browse past plan decisions | `plannotator archive` |
+| Read or write repository notes | `plannotator notes list` / `plannotator notes add --title ... --body ...` |
 | Export or share a Guided Review | `plannotator guide export` / `plannotator guide share` |
 | Reopen or list live sessions | `plannotator sessions` |
 | Make Plannotator use their own colour theme file | `plannotator theme --help` |
@@ -288,6 +289,18 @@ Recommended: Local only, purged after 30 days
 - Leave blank lines between the parts so the block reads well on GitHub.
 - Each answer comes back under its question (`### Q2. <question> (line N)`) as `Answer: <choice>`, marked `(your recommendation)` when the reviewer took yours, or as `Other: …`, free text in a quote, or `Skipped`, plus any `Note:`. A question you marked `- [x]` is settled and only comes back if the reviewer changed it or added a note.
 - In the Inbox, withdraw your own questions that are still open (read_thread state `open` or `picked`) as the thread moves on: when a newer message replaces them, makes them moot or follows up on them, or the person's reply settled them in words, name them in `supersedes` (or a `Replaces:` line) so they stop keeping the thread at the top of the person's list.
+
+## plannotator notes
+
+```bash
+plannotator notes list [--plan <id>] [--cwd <dir>] [--json]
+plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]
+```
+
+Read or write repository-scoped concept notes shown in the Planner's Notes popover. Use this to leave concise architectural decisions, gotchas, or handoff context for the repository. Notes written here are attributed to `ai` and stream live to any open browser tab.
+
+- Omit `--plan` to target the most recent plan matching `--cwd` (defaults to the current directory).
+- Pass `--append` to add a new `ai` run to an existing note with a matching title instead of creating a duplicate card.
 
 ## Do not
 

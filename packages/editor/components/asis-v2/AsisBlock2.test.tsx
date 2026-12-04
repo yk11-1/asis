@@ -15,6 +15,7 @@ import { AsisIcon, AsisIconSprite, type AsisIconId } from '../AsisIconSprite';
 import { ChapterScrubber } from '../ChapterScrubber';
 import { derivePlanChapters } from '../planChapterDivision';
 import { derivePlanBranches, useAsisPlanner } from '../../hooks/useAsisPlanner';
+import { AsisNotesPopover } from './AsisNotesPopover';
 import {
   AsisDecisionCapsule,
   AsisFloatingSidebar,
@@ -4823,6 +4824,114 @@ function clearUnifiedDraftStorage() {
     }
   }
 }
+
+describe('AsisNotesPopover live SSE sync', () => {
+  test.skipIf(!hasDom)('AsisNotesPopover reloads notes live on concept_notes.updated without overwriting dirty local edits', async () => {
+    MockEventSource.reset();
+    definePlannerGlobal('EventSource', MockEventSource);
+    let serverRevision = 1;
+    let serverNotes = [
+      { id: 'n1', title: 'Nota inicial', runs: [{ text: 'Texto base', by: 'human' }], updatedAt: '2026-12-04T00:00:00.000Z' },
+    ];
+    let getCount = 0;
+
+    definePlannerGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/planner/plans/pln_notes_live/concept-notes') && method === 'GET') {
+        getCount++;
+        return new Response(JSON.stringify({
+          projectId: 'prj_notes_live',
+          revision: serverRevision,
+          notes: serverNotes,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/api/planner/plans/pln_notes_live/concept-notes') && method === 'PUT') {
+        serverRevision += 1;
+        return new Response(JSON.stringify({
+          projectId: 'prj_notes_live',
+          revision: serverRevision,
+          notes: serverNotes,
+          updatedAt: '2026-12-04T00:00:01.000Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(<AsisNotesPopover planId="pln_notes_live" projectId="prj_notes_live" />);
+      });
+      await waitForCondition(() => getCount >= 1, 'initial concept-notes GET');
+
+      const trigger = container.querySelector<HTMLButtonElement>('button[data-asis-notes-trigger="true"]');
+      expect(trigger).not.toBeNull();
+      await act(async () => { trigger!.click(); });
+
+      const titleInput = container.querySelector<HTMLInputElement>('input[aria-label="Título de la nota"]');
+      expect(titleInput?.value).toBe('Nota inicial');
+
+      // Server updates notes via CLI (`by: "ai"`) and emits concept_notes.updated SSE.
+      serverRevision = 2;
+      serverNotes = [
+        { id: 'n1', title: 'Nota inicial', runs: [{ text: 'Texto base', by: 'human' }, { text: '\nAporte AI', by: 'ai' }], updatedAt: '2026-12-04T00:01:00.000Z' },
+      ];
+      const es = MockEventSource.instances.find((instance) => instance.readyState !== MockEventSource.CLOSED);
+      expect(es).toBeDefined();
+
+      await act(async () => {
+        es!.emit('concept_notes.updated', {
+          type: 'concept_notes.updated',
+          projectId: 'prj_notes_live',
+          planId: 'pln_notes_live',
+          revision: 2,
+          timestamp: '2026-12-04T00:01:00.000Z',
+        });
+      });
+
+      await waitForCondition(
+        () => container.querySelector<HTMLTextAreaElement>('textarea')?.value.includes('Aporte AI') ?? false,
+        'live SSE reload of concept notes',
+      );
+      expect(getCount).toBe(2);
+
+      // Now simulate a local unsaved edit (dirty debounce timer active).
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(textarea, 'Borrador local sin guardar');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      // Another SSE arrives while local edit is dirty: must NOT overwrite local text.
+      serverRevision = 3;
+      serverNotes = [
+        { id: 'n1', title: 'Nota inicial', runs: [{ text: 'Texto remoto', by: 'ai' }], updatedAt: '2026-12-04T00:02:00.000Z' },
+      ];
+      await act(async () => {
+        es!.emit('concept_notes.updated', {
+          type: 'concept_notes.updated',
+          projectId: 'prj_notes_live',
+          planId: 'pln_notes_live',
+          revision: 3,
+          timestamp: '2026-12-04T00:02:00.000Z',
+        });
+      });
+
+      expect(getCount).toBe(2);
+      expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Borrador local sin guardar');
+    } finally {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      MockEventSource.reset();
+    }
+  });
+});
 
 function restoreDocumentMethod(key: 'execCommand', descriptor: PropertyDescriptor | undefined) {
   if (descriptor) Object.defineProperty(document, key, descriptor);

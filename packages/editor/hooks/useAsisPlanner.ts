@@ -1563,6 +1563,7 @@ const fetchPlanDetailPayload = useCallback(
 
     const handleMutationEvent = (eventType: (typeof PLANNER_MUTATION_EVENTS)[number], rawData: string) => {
       if (disposed || !mountedRef.current) return;
+      if (eventType === 'concept_notes.updated') return;
       let parsed: PlannerSseMutationPayload | null = null;
       try {
         parsed = JSON.parse(rawData) as PlannerSseMutationPayload;

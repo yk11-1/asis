@@ -4,7 +4,7 @@ export const PLANNER_EVENTS_KEY = 'asis-planner-events';
 export const PLANNER_TAB_ID_STORAGE_KEY = 'asis-planner-tab-id';
 export const PLANNER_TAB_GEN_STORAGE_KEY = 'asis-planner-tab-gen';
 export const PLANNER_MUTATION_EVENTS = [
-  'plan.upserted', 'plan.updated', 'plan.deleted', 'gate.opened', 'gate.resolved', 'gate.orphaned',
+  'plan.upserted', 'plan.updated', 'plan.deleted', 'gate.opened', 'gate.resolved', 'gate.orphaned', 'concept_notes.updated',
 ] as const;
 export const PLANNER_EVENT_NAMES = ['ready', 'heartbeat', ...PLANNER_MUTATION_EVENTS] as const;
 type EventName = (typeof PLANNER_EVENT_NAMES)[number];
