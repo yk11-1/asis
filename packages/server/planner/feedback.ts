@@ -178,11 +178,13 @@ function quoteShellArg(arg: string): string {
 export function formatPlanApprovalMessage(
   plan: Pick<PlanRecord, "id" | "title"> & Partial<Pick<PlanRecord, "relativePath">>,
   round: Pick<PlanRoundRecord, "version">,
+  marker?: string,
 ): string {
   const safeTitle = plan.title.replace(/[\r\n]+/g, " ").trim() || "Untitled plan";
   const pathInfo = plan.relativePath ? ` (${plan.relativePath})` : "";
+  const markerSuffix = marker ? ` (${marker})` : "";
   return [
-    `[Asis Approval · Plan "${safeTitle}" · ${plan.id} · v${round.version}]`,
+    `[Asis Approval · Plan "${safeTitle}" · ${plan.id} · v${round.version}]${markerSuffix}`,
     `Plan approved (v${round.version})${pathInfo}. Proceed with the implementation.`,
   ].join("\n\n");
 }

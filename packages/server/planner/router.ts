@@ -669,10 +669,18 @@ export function createPlannerRouter({
             if (plan.status === "settled") {
               return Response.json({
                 error: "plan_settled",
+                expectedVersion,
                 currentVersion: plan.version,
                 plan,
                 currentRound,
               }, { status: 409 });
+            }
+
+            if (plan.activeGateId !== null) {
+              // The gate was already closed or orphaned in gateHub; clear the stale
+              // reference before applying the gate-less approval so we do not return
+              // a false 409 gate_superseded for the current version.
+              await store.setActiveGate(id, null);
             }
 
             const alreadyApproved = plan.status === "approved";
@@ -701,11 +709,11 @@ export function createPlannerRouter({
             let delivery: "t3_thread" | "inbox" | "stored" = "stored";
             let deliveryNote: PlanFeedbackDeliveryNote | undefined;
             if (!alreadyApproved) {
-              const approvalBody = formatPlanApprovalMessage(updatedPlan, currentRound);
-              const binding = effectiveLatestThreadBinding(updatedPlan);
-              const t3ThreadId = extractT3ThreadId(binding);
               const idempotencyKey = `approve:v${updatedPlan.version}`;
               const marker = makeFeedbackId(updatedPlan.id, idempotencyKey);
+              const approvalBody = formatPlanApprovalMessage(updatedPlan, currentRound, marker);
+              const binding = effectiveLatestThreadBinding(updatedPlan);
+              const t3ThreadId = extractT3ThreadId(binding);
               let mayHaveSent = false;
 
               if (t3ThreadId) {

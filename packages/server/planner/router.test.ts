@@ -1588,6 +1588,7 @@ test("POST /plans/:id/approve approves without an active gate, wakes linked T3 t
   });
   expect(delivered).toHaveLength(1);
   expect(delivered[0]![0]).toBe("t3-approve-thread");
+  expect(delivered[0]![1].split("\n", 1)[0]).toMatch(/\(pfb_[0-9a-f]+\)$/);
   expect(delivered[0]![1]).toContain(`Plan approved (v1)`);
   expect(delivered[0]![1]).toContain(published.planId);
   expect(delivered[0]![1]).toContain(".harness/approve-plan.md");
@@ -1621,4 +1622,62 @@ test("POST /plans/:id/approve approves without an active gate, wakes linked T3 t
   expect(await (await gateWait).json()).toMatchObject({ approved: true, gateId: gated.gateId });
 
   await sse.reader.cancel();
+});
+
+test("POST /plans/:id/approve handles settled plans, orphaned activeGateId, and T3 unreachable fallback", async () => {
+  const root = makeRoot();
+  const store = createPlannerStore(root);
+  const t3Local: PlannerT3LocalLike = {
+    running: () => false,
+    has: async () => false,
+    send: async () => ({ sent: false, unreachable: true }),
+  };
+  const { request, post, token } = await fixture(root, store, t3Local);
+
+  // 1. Orphaned activeGateId on disk (not open in gateHub) still approves cleanly
+  //    and surfaces deliveryNote: "t3_unreachable" when T3 cannot be reached.
+  const orphanedPlan = await (await post("/plans", {
+    cwd: root,
+    filePath: ".harness/orphaned-approve.md",
+    markdown: "# Orphaned Gate Plan\n",
+    threadId: "t3-unreachable-thread",
+    threadProvider: "t3",
+    provider: "codex",
+  }, token)).json() as { planId: string; version: number };
+
+  await store.setActiveGate(orphanedPlan.planId, "gate_orphaned_stale", "waiting");
+
+  const orphanRes = await post(`/plans/${orphanedPlan.planId}/approve`, { expectedVersion: 1 });
+  expect(orphanRes.status).toBe(200);
+  expect(await orphanRes.json()).toMatchObject({
+    ok: true,
+    planId: orphanedPlan.planId,
+    version: 1,
+    approved: true,
+    delivery: "stored",
+    deliveryNote: "t3_unreachable",
+    plan: { id: orphanedPlan.planId, status: "approved", activeGateId: null },
+  });
+
+  // 2. Settled plan rejects with 409 plan_settled including expectedVersion and plan.
+  const settledPlan = await (await post("/plans", {
+    cwd: root,
+    filePath: ".harness/settled-approve.md",
+    markdown: "# Settled Plan\n",
+    provider: "codex",
+  }, token)).json() as { planId: string; version: number };
+  expect((await request(`/plans/${settledPlan.planId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "settled" }),
+  })).status).toBe(200);
+
+  const settledRes = await post(`/plans/${settledPlan.planId}/approve`, { expectedVersion: 1 });
+  expect(settledRes.status).toBe(409);
+  expect(await settledRes.json()).toMatchObject({
+    error: "plan_settled",
+    expectedVersion: 1,
+    currentVersion: 1,
+    plan: { id: settledPlan.planId, status: "settled" },
+  });
 });
