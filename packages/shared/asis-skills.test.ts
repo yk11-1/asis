@@ -267,6 +267,10 @@ describe("asis-skills generation from single upstream source", () => {
     expect(coreAsisMd).toContain("```svg");
     expect(coreAsisMd).toContain("asis-visual-explainer");
     expect(coreAsisMd).not.toContain("plannotator-visual-explainer");
+    expect(coreAsisMd).toContain("## asis notes");
+    expect(coreAsisMd).toContain("asis notes list");
+    expect(coreAsisMd).toContain("asis notes add");
+    expect(coreAsisMd).not.toContain("plannotator notes");
   });
 });
 

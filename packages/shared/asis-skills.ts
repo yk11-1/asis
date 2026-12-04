@@ -173,6 +173,7 @@ const CLI_SUBCOMMANDS = [
   "sessions",
   "theme",
   "inbox",
+  "notes",
   "routine",
   "t3",
   "card",
