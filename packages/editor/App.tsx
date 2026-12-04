@@ -2811,6 +2811,16 @@ const App: React.FC = () => {
   useEffect(() => {
     if (planner.orphanedNotice) showAsisToast('warn', 'El agente se desconectó; tu borrador sigue guardado');
   }, [planner.orphanedNotice, showAsisToast]);
+  const lastPlannerErrorToastRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!planner.error) {
+      lastPlannerErrorToastRef.current = null;
+      return;
+    }
+    if (lastPlannerErrorToastRef.current === planner.error) return;
+    lastPlannerErrorToastRef.current = planner.error;
+    showAsisToast('err', planner.error);
+  }, [planner.error, showAsisToast]);
   unifiedDocContextRef.current = planner.isUnifiedMode && planner.selectedPlanDetail ? { id: planner.selectedPlanDetail.plan.id, relativePath: planner.selectedPlanDetail.plan.relativePath } : null;
   const selectedDetailMatches = Boolean(
     planner.selectedPlanDetail && planner.selectedPlanDetail.plan.id === planner.selectedPlanId,
@@ -9066,11 +9076,13 @@ const App: React.FC = () => {
   const hasActiveUnifiedGate = Boolean(planner.selectedPlanDetail?.plan.activeGateId);
 
   const capsuleFeedbackTitle = planner.isUnifiedMode
-    ? activeUnifiedConflict
-      ? `Conflicto 409: carga v${activeUnifiedConflict.currentVersion} antes de enviar feedback`
-      : hasActiveUnifiedGate
-        ? 'Enviar feedback al agente'
-        : 'Enviar feedback al destino del plan'
+    ? !selectedDetailMatches
+      ? 'Cargando el plan seleccionado…'
+      : activeUnifiedConflict
+        ? `Conflicto 409: carga v${activeUnifiedConflict.currentVersion} antes de enviar feedback`
+        : hasActiveUnifiedGate
+          ? 'Enviar feedback al agente'
+          : 'Enviar feedback al destino del plan'
     : 'Enviar feedback';
 
   const capsuleFeedbackDisabled = planner.isUnifiedMode

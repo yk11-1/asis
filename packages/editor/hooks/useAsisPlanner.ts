@@ -637,6 +637,7 @@ const fetchPlanDetailPayload = useCallback(
       options: { syncUrl?: boolean; clearBanners?: boolean; useCache?: boolean } = {},
     ): Promise<void> => {
       if (!enabledRef.current || !mountedRef.current) return;
+      const visibleDetailId = selectedPlanDetailRef.current?.plan.id ?? null;
       const seq = ++detailSeqRef.current;
       if (detailAbortRef.current) {
         detailAbortRef.current.abort();
@@ -770,6 +771,14 @@ const fetchPlanDetailPayload = useCallback(
       } catch (err) {
         if (isAbortError(err, controller.signal)) return;
         if (!mountedRef.current || !enabledRef.current || detailSeqRef.current !== seq) return;
+        if (
+          visibleDetailId !== null &&
+          visibleDetailId !== planId &&
+          selectedPlanDetailRef.current?.plan.id === visibleDetailId
+        ) {
+          setSelectedPlanIdSync(visibleDetailId);
+          if (options.syncUrl !== false) syncPlanIdToLocation(visibleDetailId);
+        }
         setError(err instanceof Error ? err.message : 'Failed to load plan detail');
       } finally {
         if (detailAbortRef.current === controller) {

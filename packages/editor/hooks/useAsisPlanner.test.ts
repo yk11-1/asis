@@ -2555,4 +2555,47 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.plan.status).toBe('settled');
     expect(mounted.state.plans.find((p) => p.id === 'plan-edge')?.status).toBe('settled');
   });
+
+  test('rolls back selectedPlanId and URL to the visible plan when switching to another plan fails', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-a');
+    const planA = makePlan({ id: 'plan-a', version: 1, title: 'Plan A' });
+    const planB = makePlan({ id: 'plan-b', version: 1, title: 'Plan B' });
+    const roundA = makeRound(1, '# Plan A');
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planA, planB] });
+      if (url === '/api/planner/plans/plan-a') {
+        return jsonResponse({
+          plan: planA,
+          currentRound: roundA,
+          rounds: [makeRoundSummary(roundA)],
+          roundSnapshots: [{ version: 1, plan: '# Plan A', round: null }],
+          feedbackHistory: [],
+        });
+      }
+      if (url === '/api/planner/plans/plan-b') {
+        return jsonResponse({ error: 'daemon_unavailable' }, 500);
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+
+    expect(mounted.state.selectedPlanId).toBe('plan-a');
+    expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-a');
+    expect(window.location.search).toBe('?plan=plan-a');
+
+    await act(async () => {
+      await mounted.state.selectPlan('plan-b');
+    });
+    await flushMicrotasks(4);
+
+    expect(mounted.state.selectedPlanId).toBe('plan-a');
+    expect(mounted.state.selectedPlanDetail?.plan.id).toBe('plan-a');
+    expect(window.location.search).toBe('?plan=plan-a');
+    expect(mounted.state.error).toBeTruthy();
+  });
 });
