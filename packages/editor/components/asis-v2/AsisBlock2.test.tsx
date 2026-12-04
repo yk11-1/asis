@@ -4931,6 +4931,127 @@ describe('AsisNotesPopover live SSE sync', () => {
       MockEventSource.reset();
     }
   });
+
+  test.skipIf(!hasDom)('AsisNotesPopover merges AI notes on 409 conflict without losing either side and reloads on SSE catch-up', async () => {
+    MockEventSource.reset();
+    definePlannerGlobal('EventSource', MockEventSource);
+    let serverRevision = 1;
+    let serverNotes: Array<{ id: string; title: string; runs: Array<{ text: string; by: string }>; updatedAt: string }> = [
+      { id: 'n1', title: 'Nota humana', runs: [{ text: 'Inicial', by: 'human' }], updatedAt: '2026-12-04T00:00:00.000Z' },
+    ];
+    let getCount = 0;
+    let putCount = 0;
+
+    definePlannerGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/planner/plans/pln_notes_merge/concept-notes') && method === 'GET') {
+        getCount++;
+        return new Response(JSON.stringify({
+          projectId: 'prj_notes_merge',
+          revision: serverRevision,
+          notes: serverNotes,
+          updatedAt: '2026-12-04T00:00:00.000Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/api/planner/plans/pln_notes_merge/concept-notes') && method === 'PUT') {
+        putCount++;
+        const payload = JSON.parse(String(init?.body ?? '{}')) as {
+          expectedRevision: number;
+          notes: typeof serverNotes;
+        };
+        if (payload.expectedRevision !== serverRevision) {
+          return new Response(JSON.stringify({
+            error: 'revision_conflict',
+            current: {
+              projectId: 'prj_notes_merge',
+              revision: serverRevision,
+              notes: serverNotes,
+              updatedAt: '2026-12-04T00:01:00.000Z',
+            },
+          }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+        }
+        serverRevision += 1;
+        serverNotes = payload.notes;
+        return new Response(JSON.stringify({
+          projectId: 'prj_notes_merge',
+          revision: serverRevision,
+          notes: serverNotes,
+          updatedAt: '2026-12-04T00:02:00.000Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(<AsisNotesPopover planId="pln_notes_merge" projectId="prj_notes_merge" />);
+      });
+      await waitForCondition(() => getCount >= 1, 'initial concept-notes GET');
+      const trigger = container.querySelector<HTMLButtonElement>('button[data-asis-notes-trigger="true"]');
+      expect(trigger).not.toBeNull();
+      await act(async () => { trigger!.click(); });
+      await waitForCondition(
+        () => container.querySelector<HTMLInputElement>('input[aria-label="Título de la nota"]')?.value === 'Nota humana',
+        'initial note loaded',
+      );
+
+      // User starts typing locally (debounce pending at revision 1).
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(textarea, 'Edición humana concurrente');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      // Meanwhile, an AI agent writes a brand-new note on the server (revision -> 2) and emits SSE.
+      serverRevision = 2;
+      serverNotes = [
+        { id: 'n1', title: 'Nota humana', runs: [{ text: 'Inicial', by: 'human' }], updatedAt: '2026-12-04T00:00:00.000Z' },
+        { id: 'n-ai', title: 'Hallazgo IA', runs: [{ text: 'Descubrimiento del agente', by: 'ai' }], updatedAt: '2026-12-04T00:01:00.000Z' },
+      ];
+      const es = MockEventSource.instances.find((instance) => instance.readyState !== MockEventSource.CLOSED)!;
+      await act(async () => {
+        es.emit('concept_notes.updated', {
+          type: 'concept_notes.updated',
+          projectId: 'prj_notes_merge',
+          planId: 'pln_notes_merge',
+          revision: 2,
+          timestamp: '2026-12-04T00:01:00.000Z',
+        });
+      });
+
+      // Wait for debounced save to hit 409, merge, and retry successfully (putCount === 2, serverRevision === 3).
+      await waitForCondition(() => putCount >= 2 && serverRevision === 3, '409 merge retry completed');
+      expect(serverNotes.map((n) => n.id)).toEqual(['n1', 'n-ai']);
+      expect(serverNotes.find((n) => n.id === 'n1')?.runs.map((r) => r.text).join('')).toBe('Edición humana concurrente');
+      expect(serverNotes.find((n) => n.id === 'n-ai')?.runs[0]?.text).toBe('Descubrimiento del agente');
+
+      // Simulate an SSE drop + reconnect (onCatchUp) after server advances to revision 4.
+      serverRevision = 4;
+      serverNotes = [
+        ...serverNotes,
+        { id: 'n-ai-2', title: 'Tras reconexión', runs: [{ text: 'Nota tras catch-up', by: 'ai' }], updatedAt: '2026-12-04T00:03:00.000Z' },
+      ];
+      await act(async () => {
+        es.onerror?.(new Event('error'));
+        es.emit('ready', {});
+      });
+      await waitForCondition(() => getCount >= 2, 'catch-up GET triggered');
+      await waitForCondition(
+        () => container.querySelector('.asis-notes-counter')?.textContent?.trim() === '1/3',
+        'catch-up reload picked up third note',
+      );
+    } finally {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      MockEventSource.reset();
+    }
+  });
 });
 
 function restoreDocumentMethod(key: 'execCommand', descriptor: PropertyDescriptor | undefined) {

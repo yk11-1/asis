@@ -199,9 +199,62 @@ interface SharedPlannerEventsEnv {
   timing?: { staleMs?: number; followerExtraMs?: number; pingMs?: number; hiddenPingMs?: number; pongMs?: number };
 }
 
+interface DocumentSharedBus {
+  subscribers: Set<PlannerEventHandlers>;
+  connected: boolean;
+  stop: () => void;
+}
+
+let documentBus: DocumentSharedBus | null = null;
+
 export function subscribePlannerEvents(
   handlers: PlannerEventHandlers,
-  env = browserEnv(),
+  env?: SharedPlannerEventsEnv,
+): () => void {
+  if (env !== undefined) {
+    return subscribePlannerEventsWithEnv(handlers, env);
+  }
+  if (!documentBus) {
+    const subscribers = new Set<PlannerEventHandlers>();
+    const bus: DocumentSharedBus = {
+      subscribers,
+      connected: false,
+      stop: () => {},
+    };
+    documentBus = bus;
+    bus.stop = subscribePlannerEventsWithEnv({
+      onFrame(name, data) {
+        for (const sub of [...bus.subscribers]) sub.onFrame(name, data);
+      },
+      onStatus(next) {
+        bus.connected = next;
+        for (const sub of [...bus.subscribers]) sub.onStatus(next);
+      },
+      onCatchUp() {
+        for (const sub of [...bus.subscribers]) sub.onCatchUp();
+      },
+    }, browserEnv());
+  }
+  const activeBus = documentBus;
+  activeBus.subscribers.add(handlers);
+  if (activeBus.connected) {
+    handlers.onStatus(true);
+  }
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    activeBus.subscribers.delete(handlers);
+    if (activeBus.subscribers.size === 0) {
+      if (documentBus === activeBus) documentBus = null;
+      activeBus.stop();
+    }
+  };
+}
+
+function subscribePlannerEventsWithEnv(
+  handlers: PlannerEventHandlers,
+  env: SharedPlannerEventsEnv | undefined,
 ): () => void {
   let connected = false;
   let catchUp = false;

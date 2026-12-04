@@ -334,3 +334,93 @@ test('duplicated tab rotates colliding tabId via BroadcastChannel and increments
   expect(s2.gen).toBe(2);
   expect(resolvePlannerTabId(storage)).toBe(s1.tabId);
 });
+
+test('multiple intra-document subscribers multiplex onto one EventSource without tabId collisions', () => {
+  const originalEventSource = globalThis.EventSource;
+  const instances: FakeEventSource[] = [];
+
+  class FakeEventSource {
+    static readonly CLOSED = 2;
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    closed = false;
+    listeners = new Map<string, Array<(event: MessageEvent) => void>>();
+    constructor(public readonly url: string) {
+      instances.push(this);
+    }
+    addEventListener(name: string, fn: (event: MessageEvent) => void) {
+      const list = this.listeners.get(name) ?? [];
+      list.push(fn);
+      this.listeners.set(name, list);
+    }
+    emit(name: string, data: string) {
+      for (const fn of this.listeners.get(name) ?? []) {
+        fn({ data } as MessageEvent);
+      }
+    }
+    close() {
+      this.closed = true;
+      this.readyState = FakeEventSource.CLOSED;
+    }
+  }
+
+  Object.defineProperty(globalThis, 'EventSource', {
+    configurable: true,
+    writable: true,
+    value: FakeEventSource,
+  });
+
+  try {
+    const framesA: Array<[string, string]> = [];
+    const framesB: Array<[string, string]> = [];
+    const statusesA: boolean[] = [];
+    const statusesB: boolean[] = [];
+    let catchUpsA = 0;
+    let catchUpsB = 0;
+
+    const stopA = subscribePlannerEvents({
+      onFrame: (name, data) => framesA.push([name, data]),
+      onStatus: (connected) => statusesA.push(connected),
+      onCatchUp: () => { catchUpsA++; },
+    });
+    const stopB = subscribePlannerEvents({
+      onFrame: (name, data) => framesB.push([name, data]),
+      onStatus: (connected) => statusesB.push(connected),
+      onCatchUp: () => { catchUpsB++; },
+    });
+
+    expect(instances).toHaveLength(1);
+    const stream = instances[0]!;
+    stream.emit('ready', '{}');
+    stream.emit('concept_notes.updated', '{"projectId":"prj_1","revision":2}');
+
+    expect(statusesA).toEqual([true]);
+    expect(statusesB).toEqual([true]);
+    expect(framesA).toContainEqual(['concept_notes.updated', '{"projectId":"prj_1","revision":2}']);
+    expect(framesB).toContainEqual(['concept_notes.updated', '{"projectId":"prj_1","revision":2}']);
+
+    // Disconnect and reconnect triggers catchUp for both subscribers.
+    stream.onerror?.();
+    stream.emit('ready', '{}');
+    expect(catchUpsA).toBe(1);
+    expect(catchUpsB).toBe(1);
+
+    // Unsubscribing one subscriber keeps the shared stream alive for the other.
+    stopB();
+    expect(stream.closed).toBe(false);
+    stream.emit('concept_notes.updated', '{"projectId":"prj_1","revision":3}');
+    expect(framesA).toContainEqual(['concept_notes.updated', '{"projectId":"prj_1","revision":3}']);
+    expect(framesB).not.toContainEqual(['concept_notes.updated', '{"projectId":"prj_1","revision":3}']);
+
+    // Unsubscribing the last subscriber tears down the shared stream.
+    stopA();
+    expect(stream.closed).toBe(true);
+  } finally {
+    Object.defineProperty(globalThis, 'EventSource', {
+      configurable: true,
+      writable: true,
+      value: originalEventSource,
+    });
+  }
+});

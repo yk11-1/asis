@@ -96,6 +96,109 @@ function sanitizeServerNotes(raw: unknown): ConceptNoteItem[] {
   return out;
 }
 
+function noteContentKey(note: Pick<ConceptNoteItem, 'title' | 'runs'>): string {
+  return JSON.stringify([
+    note.title,
+    note.runs.map(({ text, by, mark }) => (mark ? [text, by, mark] : [text, by])),
+  ]);
+}
+
+function toPayloadNotes(notes: readonly ConceptNoteItem[]) {
+  return notes
+    .filter((note) => !isNoteEmpty(note))
+    .map(({ id, title, runs, updatedAt }) => ({
+      id,
+      title,
+      runs: runs.map(({ text, by, mark }) => (mark ? { text, by, mark } : { text, by })),
+      updatedAt,
+    }));
+}
+
+function mergeNoteRunsOnConflict(
+  local: ConceptNoteItem,
+  server: ConceptNoteItem,
+  base: ConceptNoteItem | undefined,
+): ConceptNoteRun[] {
+  const baseRuns = base?.runs ?? [];
+  const serverExtendsBase =
+    baseRuns.length <= server.runs.length &&
+    baseRuns.every(
+      (run, idx) =>
+        server.runs[idx]?.text === run.text &&
+        server.runs[idx]?.by === run.by &&
+        server.runs[idx]?.mark === run.mark,
+    );
+  const appendedRemoteRuns = serverExtendsBase
+    ? server.runs.slice(baseRuns.length)
+    : server.runs.filter(
+        (run) =>
+          run.by === 'ai' &&
+          !local.runs.some((localRun) => localRun.by === 'ai' && localRun.text === run.text),
+      );
+  if (appendedRemoteRuns.length === 0) return local.runs;
+  const lastLocalText = local.runs[local.runs.length - 1]?.text ?? '';
+  const firstRemote = appendedRemoteRuns[0]!;
+  const needsNewline =
+    lastLocalText.length > 0 &&
+    !lastLocalText.endsWith('\n') &&
+    !firstRemote.text.startsWith('\n');
+  const adjustedRemote = needsNewline
+    ? [{ ...firstRemote, text: `\n${firstRemote.text}` }, ...appendedRemoteRuns.slice(1)]
+    : appendedRemoteRuns;
+  return [...local.runs, ...adjustedRemote];
+}
+
+export function mergeConceptNotesOnConflict(
+  localNotes: readonly ConceptNoteItem[],
+  serverNotes: readonly ConceptNoteItem[],
+  baseById: ReadonlyMap<string, ConceptNoteItem>,
+): ConceptNoteItem[] {
+  const localById = new Map(localNotes.map((note) => [note.id, note]));
+  const serverById = new Map(serverNotes.map((note) => [note.id, note]));
+  const deletedLocally = new Set<string>();
+  for (const id of baseById.keys()) {
+    if (!localById.has(id)) deletedLocally.add(id);
+  }
+
+  const merged: ConceptNoteItem[] = [];
+  for (const local of localNotes) {
+    const server = serverById.get(local.id);
+    if (!server) {
+      merged.push(local);
+      continue;
+    }
+    const base = baseById.get(local.id);
+    const baseKey = base ? noteContentKey(base) : null;
+    const localChanged = baseKey === null || noteContentKey(local) !== baseKey;
+    const serverChanged = baseKey === null || noteContentKey(server) !== baseKey;
+    if (!localChanged && serverChanged) {
+      merged.push(server);
+    } else if (!serverChanged) {
+      merged.push(local);
+    } else {
+      const mergedRuns = mergeNoteRunsOnConflict(local, server, base);
+      merged.push({
+        ...local,
+        title: local.title.trim() ? local.title : server.title,
+        runs: mergedRuns,
+        updatedAt: local.updatedAt >= server.updatedAt ? local.updatedAt : server.updatedAt,
+        history: [mergedRuns],
+        historyIndex: 0,
+      });
+    }
+  }
+
+  for (const server of serverNotes) {
+    if (localById.has(server.id)) continue;
+    const base = baseById.get(server.id);
+    const serverChanged = !base || noteContentKey(server) !== noteContentKey(base);
+    if (deletedLocally.has(server.id) && !serverChanged) continue;
+    merged.push(server);
+  }
+
+  return merged;
+}
+
 export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, projectId }) => {
   const popoverId = useId();
   const dropdownId = useId();
@@ -123,12 +226,23 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
   const focusSearchRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const savingRef = useRef(false);
+  const pendingReloadRevisionRef = useRef<number | null>(null);
+  const reloadConceptNotesRef = useRef<(() => void) | null>(null);
+  const lastSyncedNotesRef = useRef<Map<string, ConceptNoteItem>>(new Map());
   const revisionRef = useRef(0);
   const notesRef = useRef(notes);
   const selectedIdRef = useRef(selectedId);
   notesRef.current = notes;
   revisionRef.current = revision;
   selectedIdRef.current = selectedId;
+
+  const rememberSyncedNotes = useCallback((list: readonly ConceptNoteItem[]) => {
+    const next = new Map<string, ConceptNoteItem>();
+    for (const note of list) {
+      if (!isNoteEmpty(note)) next.set(note.id, note);
+    }
+    lastSyncedNotesRef.current = next;
+  }, []);
 
   const activeIndex = Math.max(0, notes.findIndex((note) => note.id === selectedId));
   const active = notes[activeIndex] ?? notes[0];
@@ -137,14 +251,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
     : notes;
 
   const persistNotes = useCallback(async (nextNotes: ConceptNoteItem[], targetPlanId = planId) => {
-    const payloadNotes = nextNotes
-      .filter((note) => !isNoteEmpty(note))
-      .map(({ id, title, runs, updatedAt }) => ({
-        id,
-        title,
-        runs: runs.map(({ text, by, mark }) => (mark ? { text, by, mark } : { text, by })),
-        updatedAt,
-      }));
+    const payloadNotes = toPayloadNotes(nextNotes);
 
     savingRef.current = true;
     try {
@@ -157,8 +264,17 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         }),
       });
       if (res.status === 409) {
-        const data = await res.json().catch(() => null) as { current?: { revision?: number } } | null;
+        const data = await res.json().catch(() => null) as {
+          current?: { revision?: number; notes?: unknown };
+        } | null;
         if (typeof data?.current?.revision === 'number') {
+          const serverNotes = sanitizeServerNotes(data.current.notes);
+          const mergedNotes = mergeConceptNotesOnConflict(
+            nextNotes,
+            serverNotes,
+            lastSyncedNotesRef.current,
+          );
+          const mergedPayload = toPayloadNotes(mergedNotes);
           revisionRef.current = data.current.revision;
           setRevision(data.current.revision);
           const retry = await fetch(`/api/planner/plans/${encodeURIComponent(targetPlanId)}/concept-notes`, {
@@ -166,13 +282,28 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               expectedRevision: revisionRef.current,
-              notes: payloadNotes,
+              notes: mergedPayload,
             }),
           });
           if (retry.ok) {
-            const saved = await retry.json() as { revision: number };
+            const saved = await retry.json() as { revision: number; notes?: unknown };
+            const savedNotes = Array.isArray(saved.notes)
+              ? sanitizeServerNotes(saved.notes)
+              : mergedNotes;
             revisionRef.current = saved.revision;
             setRevision(saved.revision);
+            rememberSyncedNotes(savedNotes);
+            const nextStateNotes =
+              notesRef.current === nextNotes
+                ? (savedNotes.length > 0 ? savedNotes : [createDraftNote()])
+                : mergeConceptNotesOnConflict(notesRef.current, savedNotes, lastSyncedNotesRef.current);
+            setNotes(nextStateNotes);
+            const currentSelected = selectedIdRef.current;
+            setSelectedId(
+              nextStateNotes.some((note) => note.id === currentSelected)
+                ? currentSelected
+                : nextStateNotes[0].id,
+            );
             setSaveError(false);
             return true;
           }
@@ -187,6 +318,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
       const saved = await res.json() as { revision: number };
       revisionRef.current = saved.revision;
       setRevision(saved.revision);
+      rememberSyncedNotes(nextNotes);
       setSaveError(false);
       return true;
     } catch {
@@ -194,8 +326,15 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
       return false;
     } finally {
       savingRef.current = false;
+      if (pendingReloadRevisionRef.current !== null && saveTimerRef.current === null) {
+        const neededRevision = pendingReloadRevisionRef.current;
+        pendingReloadRevisionRef.current = null;
+        if (neededRevision > revisionRef.current) {
+          reloadConceptNotesRef.current?.();
+        }
+      }
     }
-  }, [planId]);
+  }, [planId, rememberSyncedNotes]);
 
   const scheduleSave = useCallback((nextNotes: ConceptNoteItem[]) => {
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
@@ -237,6 +376,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         const nextNotes = parsed.length > 0 ? parsed : [createDraftNote()];
         revisionRef.current = data.revision ?? 0;
         setRevision(revisionRef.current);
+        rememberSyncedNotes(parsed);
         setNotes(nextNotes);
         setSelectedId(nextNotes[0].id);
         setLoadedProject(projectId);
@@ -246,6 +386,7 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         const fallback = [createDraftNote()];
         revisionRef.current = 0;
         setRevision(0);
+        rememberSyncedNotes([]);
         setNotes(fallback);
         setSelectedId(fallback[0].id);
         setLoadedProject(projectId);
@@ -253,20 +394,28 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
 
     return () => {
       cancelled = true;
+      pendingReloadRevisionRef.current = null;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
     };
-  }, [planId, projectId]);
+  }, [planId, projectId, rememberSyncedNotes]);
 
   useEffect(() => {
     let cancelled = false;
     let reloadInFlight = false;
 
-    const reloadConceptNotes = () => {
+    const markPendingReload = (minRevision: number) => {
+      pendingReloadRevisionRef.current = Math.max(pendingReloadRevisionRef.current ?? 0, minRevision);
+    };
+
+    const reloadConceptNotes = (minRevision = revisionRef.current + 1) => {
       if (cancelled || reloadInFlight) return;
-      if (saveTimerRef.current !== null || savingRef.current) return;
+      if (saveTimerRef.current !== null || savingRef.current) {
+        markPendingReload(minRevision);
+        return;
+      }
       reloadInFlight = true;
       void fetch(`/api/planner/plans/${encodeURIComponent(planId)}/concept-notes`)
         .then(async (res) => {
@@ -275,13 +424,17 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         })
         .then((data) => {
           if (cancelled || !data) return;
-          if (saveTimerRef.current !== null || savingRef.current) return;
           const nextRevision = typeof data.revision === 'number' ? data.revision : 0;
+          if (saveTimerRef.current !== null || savingRef.current) {
+            if (nextRevision > revisionRef.current) markPendingReload(nextRevision);
+            return;
+          }
           if (nextRevision <= revisionRef.current) return;
           const parsed = sanitizeServerNotes(data.notes);
           const nextNotes = parsed.length > 0 ? parsed : [createDraftNote()];
           revisionRef.current = nextRevision;
           setRevision(nextRevision);
+          rememberSyncedNotes(parsed);
           setNotes(nextNotes);
           const currentSelected = selectedIdRef.current;
           setSelectedId(
@@ -297,6 +450,8 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         });
     };
 
+    reloadConceptNotesRef.current = reloadConceptNotes;
+
     const unsubscribe = subscribePlannerEvents({
       onFrame(name, data) {
         if (name !== 'concept_notes.updated') return;
@@ -308,18 +463,37 @@ export const AsisNotesPopover: React.FC<AsisNotesPopoverProps> = ({ planId, proj
         }
         if (parsed?.projectId !== projectId) return;
         if (typeof parsed.revision !== 'number' || parsed.revision <= revisionRef.current) return;
-        if (saveTimerRef.current !== null || savingRef.current) return;
-        reloadConceptNotes();
+        if (saveTimerRef.current !== null || savingRef.current) {
+          markPendingReload(parsed.revision);
+          return;
+        }
+        reloadConceptNotes(parsed.revision);
       },
       onStatus() {},
-      onCatchUp() {},
+      onCatchUp() {
+        reloadConceptNotes(revisionRef.current + 1);
+      },
     });
 
     return () => {
       cancelled = true;
+      if (reloadConceptNotesRef.current === reloadConceptNotes) {
+        reloadConceptNotesRef.current = null;
+      }
       unsubscribe();
     };
-  }, [planId, projectId]);
+  }, [planId, projectId, rememberSyncedNotes]);
+
+  useEffect(() => {
+    if (!open || loadedProject !== projectId) return;
+    if (pendingReloadRevisionRef.current === null) return;
+    if (saveTimerRef.current !== null || savingRef.current) return;
+    const neededRevision = pendingReloadRevisionRef.current;
+    pendingReloadRevisionRef.current = null;
+    if (neededRevision > revisionRef.current) {
+      reloadConceptNotesRef.current?.();
+    }
+  }, [open, loadedProject, projectId]);
 
   const closeDropdown = useCallback((restoreFocus = false) => {
     const returnToSearch = focusSearchRef.current;
