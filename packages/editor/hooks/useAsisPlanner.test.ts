@@ -2396,4 +2396,86 @@ describe('useAsisPlanner', () => {
     ]);
     expect(mounted.state.selectedPlanDetail?.feedbackHistory[0]?.id).toBe('pfb_00112233445566778899');
   });
+
+  test('submitDecision approves via POST /api/planner/plans/:id/approve when activeGateId is null and handles 409 conflict', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-no-gate');
+    const planV1 = makePlan({ id: 'plan-no-gate', version: 1, status: 'active', activeGateId: null });
+    const planV2 = makePlan({ id: 'plan-no-gate', version: 2, status: 'active', activeGateId: null });
+    const planV2Approved = makePlan({ id: 'plan-no-gate', version: 2, status: 'approved', activeGateId: null });
+    const round1 = makeRound(1, '# v1');
+    const round2 = makeRound(2, '# v2');
+    let latestPlan = planV1;
+    let latestRound = round1;
+    let approveCalls = 0;
+
+    g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [latestPlan] });
+      if (url === '/api/planner/plans/plan-no-gate') {
+        return jsonResponse({
+          plan: latestPlan,
+          currentRound: latestRound,
+          rounds: latestRound.version === 2 ? [makeRoundSummary(round1), makeRoundSummary(round2)] : [makeRoundSummary(round1)],
+          feedbackTarget: { kind: 't3_thread', threadId: 'thread-1', label: 'T3 · thread-1', reachable: true },
+        });
+      }
+      if (url === '/api/planner/plans/plan-no-gate/rounds/1') return jsonResponse({ round: round1 });
+      if (url === '/api/planner/plans/plan-no-gate/approve') {
+        approveCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { expectedVersion?: number };
+        if (body.expectedVersion !== latestPlan.version) {
+          return jsonResponse({
+            error: 'version_conflict',
+            expectedVersion: body.expectedVersion,
+            currentVersion: latestPlan.version,
+            plan: latestPlan,
+            currentRound: latestRound,
+          }, 409);
+        }
+        latestPlan = planV2Approved;
+        return jsonResponse({
+          ok: true,
+          planId: planV2Approved.id,
+          version: 2,
+          approved: true,
+          delivery: 't3_thread',
+          plan: planV2Approved,
+          feedbackTarget: { kind: 't3_thread', threadId: 'thread-1', label: 'T3 · thread-1', reachable: true },
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+    expect(mounted.state.selectedPlanDetail?.plan.activeGateId).toBeNull();
+
+    // Server advances to v2 before user clicks Approve -> 409 conflict.
+    latestPlan = planV2;
+    latestRound = round2;
+    let conflictRes: Awaited<ReturnType<typeof mounted.state.submitDecision>> | undefined;
+    await act(async () => {
+      conflictRes = await mounted.state.submitDecision({ approved: true });
+    });
+    expect(conflictRes).toMatchObject({ ok: false, conflict409: true, error: 'version_conflict' });
+    expect(mounted.state.conflict409?.currentVersion).toBe(2);
+
+    // Adopt v2, then approve without an active gate.
+    await act(async () => {
+      await mounted.state.adoptLatestAfterConflict();
+    });
+    let approveRes: Awaited<ReturnType<typeof mounted.state.submitDecision>> | undefined;
+    await act(async () => {
+      approveRes = await mounted.state.submitDecision({ approved: true });
+    });
+    expect(approveRes).toMatchObject({
+      ok: true,
+      delivery: 't3_thread',
+      plan: { id: 'plan-no-gate', version: 2, status: 'approved', activeGateId: null },
+    });
+    expect(approveCalls).toBe(2);
+    expect(mounted.state.selectedPlanDetail?.plan.status).toBe('approved');
+    expect(mounted.state.conflict409).toBeNull();
+  });
 });

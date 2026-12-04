@@ -8299,11 +8299,16 @@ const App: React.FC = () => {
   }, [planner.isUnifiedMode, planner.adoptLatestAfterConflict, planner.conflict409, planner.isConnectedSse, selectedDetailMatches,
     incomingForAutoAdopt, hasUnsentUnifiedFeedback, isEditingMarkdown, isUnifiedSubmitting]);
   const unifiedApprovalKey =
-    planner.isUnifiedMode && selectedDetailMatches && !activeUnifiedConflict && planner.selectedPlanDetail?.plan.activeGateId
+    planner.isUnifiedMode &&
+    selectedDetailMatches &&
+    !activeUnifiedConflict &&
+    planner.selectedPlanDetail &&
+    planner.selectedPlanDetail.plan.status !== 'approved' &&
+    planner.selectedPlanDetail.plan.status !== 'settled'
       ? JSON.stringify([
           planner.selectedPlanId,
           planner.selectedPlanDetail.currentRound.version,
-          planner.selectedPlanDetail.plan.activeGateId,
+          planner.selectedPlanDetail.plan.activeGateId ?? null,
         ])
       : null;
   const [pendingUnifiedApproval, setPendingUnifiedApproval] = useState<string | null>(null);
@@ -8391,10 +8396,8 @@ const App: React.FC = () => {
 
   const handleUnifiedApprove = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
     if (activeUnifiedConflict || !selectedDetailMatches || !planner.isUnifiedMode || isUnifiedSubmitting) return;
-    if (!planner.selectedPlanDetail?.plan.activeGateId) {
-      showAsisToast('warn', 'No hay una compuerta activa para aprobar este plan.');
-      return;
-    }
+    const status = planner.selectedPlanDetail?.plan.status;
+    if (!planner.selectedPlanDetail || status === 'approved' || status === 'settled') return;
     if (!force && hasUnsentUnifiedFeedback) {
       setPendingUnifiedApproval(unifiedApprovalKey);
       return;
@@ -8404,7 +8407,15 @@ const App: React.FC = () => {
     try {
       const result = await planner.submitDecision({ approved: true });
       if (result.ok) {
-        showAsisToast('ok', `Plan aprobado (v${result.plan.version})`);
+        if (result.delivery === 't3_thread') {
+          showAsisToast('ok', `Plan aprobado (v${result.plan.version}) · Notificado al hilo T3`);
+        } else if (result.delivery === 'inbox') {
+          showAsisToast('ok', `Plan aprobado (v${result.plan.version}) · Notificado en Inbox`);
+        } else if (result.delivery === 'stored') {
+          showAsisToast('ok', `Plan aprobado localmente (v${result.plan.version})`);
+        } else {
+          showAsisToast('ok', `Plan aprobado (v${result.plan.version})`);
+        }
       } else if (result.conflict409) {
         showAsisToast('warn', 'Conflicto 409: llegó una versión más nueva mientras revisabas.');
       } else {
@@ -8915,9 +8926,11 @@ const App: React.FC = () => {
           : activeLegacyDecision?.spec.primary.label || 'Aprobar';
 
   const capsuleApproveTitle = planner.isUnifiedMode
-    ? planner.selectedPlanDetail?.plan.activeGateId
-      ? 'Aprobar esta versión del plan'
-      : 'Sin compuerta activa'
+    ? activePlanStatus === 'approved'
+      ? 'Plan aprobado'
+      : activePlanStatus === 'settled'
+        ? 'Plan cerrado'
+        : 'Aprobar esta versión del plan'
     : goalSetupMode
       ? 'Enviar respuestas'
       : archive.archiveMode
@@ -8927,8 +8940,11 @@ const App: React.FC = () => {
           : activeLegacyDecision?.spec.primary.title || 'Aprobar';
 
   const capsuleApproveDisabled = planner.isUnifiedMode
-    ? !selectedDetailMatches || !planner.selectedPlanDetail?.plan.activeGateId || isUnifiedSubmitting ||
-      Boolean(activeUnifiedConflict)
+    ? !selectedDetailMatches ||
+      isUnifiedSubmitting ||
+      Boolean(activeUnifiedConflict) ||
+      activePlanStatus === 'approved' ||
+      activePlanStatus === 'settled'
     : isSubmitting ||
       isExiting ||
       goalSetupAction.isSubmitting ||

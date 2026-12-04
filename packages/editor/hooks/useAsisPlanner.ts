@@ -146,7 +146,12 @@ export interface PlannerDecisionInput {
 }
 
 export type PlannerDecisionResult =
-  | { ok: true; plan: PlannerPlanDto }
+  | {
+      ok: true;
+      plan: PlannerPlanDto;
+      delivery?: 'gate' | 't3_thread' | 'inbox' | 'stored';
+      deliveryNote?: string;
+    }
   | { ok: false; conflict409?: boolean; error: string };
 
 export type PlannerFeedbackResult =
@@ -1124,23 +1129,32 @@ const fetchPlanDetailPayload = useCallback(
         return { ok: false, error: 'planner_disabled' };
       }
       const detail = selectedPlanDetailRef.current;
-      const gateId = detail?.plan.activeGateId;
-      if (!detail || !gateId) {
+      const gateId = detail?.plan.activeGateId ?? null;
+      if (!detail) {
+        return { ok: false, error: 'no_selected_plan' };
+      }
+      if (!gateId && !input.approved) {
         return { ok: false, error: 'no_active_gate' };
       }
 
       const expectedVersion = detail.currentRound.version;
       const controller = trackController(detail.plan.id);
       try {
-        const res = await fetch(`/api/planner/gates/${encodeURIComponent(gateId)}/decision`, {
+        const endpoint = gateId
+          ? `/api/planner/gates/${encodeURIComponent(gateId)}/decision`
+          : `/api/planner/plans/${encodeURIComponent(detail.plan.id)}/approve`;
+        const requestBody = gateId
+          ? {
+              approved: input.approved,
+              expectedVersion,
+              ...(input.feedback !== undefined ? { feedback: input.feedback } : {}),
+              ...(input.annotations !== undefined ? { annotations: input.annotations } : {}),
+            }
+          : { expectedVersion };
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            approved: input.approved,
-            expectedVersion,
-            ...(input.feedback !== undefined ? { feedback: input.feedback } : {}),
-            ...(input.annotations !== undefined ? { annotations: input.annotations } : {}),
-          }),
+          body: JSON.stringify(requestBody),
           signal: controller.signal,
         });
         const payload = await readJsonSafe<{
@@ -1151,6 +1165,8 @@ const fetchPlanDetailPayload = useCallback(
           plan?: PlannerPlanDto;
           currentRound?: PlannerRoundDto;
           feedbackTarget?: PlanFeedbackTarget;
+          delivery?: 'gate' | 't3_thread' | 'inbox' | 'stored';
+          deliveryNote?: string;
         }>(res);
 
         if (controller.signal.aborted) return { ok: false, error: 'decision_aborted' };
@@ -1208,7 +1224,12 @@ const fetchPlanDetailPayload = useCallback(
           setError(null);
           void fetchProjectsNow();
         }
-        return { ok: true, plan: updatedPlan };
+        return {
+          ok: true,
+          plan: updatedPlan,
+          ...(payload.delivery ? { delivery: payload.delivery } : {}),
+          ...(payload.deliveryNote ? { deliveryNote: payload.deliveryNote } : {}),
+        };
       } catch (err) {
         const errMessage = err instanceof Error ? err.message : 'Failed to submit decision';
         if (!isAbortError(err, controller.signal) && mountedRef.current) {
