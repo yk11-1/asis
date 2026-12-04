@@ -70,15 +70,18 @@ type ParsedAddArgs =
     }
   | { ok: false; error: string };
 
+class UsageError extends Error {}
+
 function readOptionValue(
   args: readonly string[],
   index: number,
   name: string,
+  options?: { allowDashValue?: boolean },
 ): { ok: true; value: string; nextIndex: number } | { ok: false; error: string } {
   const arg = args[index]!;
   if (arg === name) {
     const value = args[index + 1];
-    if (value === undefined || !value.trim() || value.startsWith("--")) {
+    if (value === undefined || !value.trim() || (!options?.allowDashValue && value.startsWith("--"))) {
       return { ok: false, error: `Missing value for ${name}` };
     }
     return { ok: true, value, nextIndex: index + 1 };
@@ -148,7 +151,7 @@ export function parseNotesAddArgs(args: readonly string[]): ParsedAddArgs {
     }
     if (arg === "--title" || arg.startsWith("--title=")) {
       if (title !== undefined) return { ok: false, error: "--title may only be specified once" };
-      const parsed = readOptionValue(args, index, "--title");
+      const parsed = readOptionValue(args, index, "--title", { allowDashValue: true });
       if (!parsed.ok) return parsed;
       title = parsed.value;
       index = parsed.nextIndex;
@@ -156,7 +159,7 @@ export function parseNotesAddArgs(args: readonly string[]): ParsedAddArgs {
     }
     if (arg === "--body" || arg.startsWith("--body=")) {
       if (body !== undefined) return { ok: false, error: "--body may only be specified once" };
-      const parsed = readOptionValue(args, index, "--body");
+      const parsed = readOptionValue(args, index, "--body", { allowDashValue: true });
       if (!parsed.ok) return parsed;
       body = parsed.value;
       index = parsed.nextIndex;
@@ -225,7 +228,11 @@ async function resolveTargetPlanId(
     const rawPlanId = planIdOption.trim();
     const lowerPlanId = rawPlanId.toLowerCase();
     if (isValidCanonicalPlanId(lowerPlanId)) return lowerPlanId;
-    normalizePlanId("prj_0000000000000000", rawPlanId);
+    try {
+      normalizePlanId("prj_0000000000000000", rawPlanId);
+    } catch (error) {
+      throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
     const project = await resolveProjectIdentity(targetCwd);
     return normalizePlanId(project.projectId, rawPlanId).id;
   }
@@ -247,10 +254,23 @@ async function resolveTargetPlanId(
   const exactCanonical = ordered.find((p) => safeRealpath(p.canonicalRoot) === targetReal);
   if (exactCanonical) return exactCanonical.id;
 
-  const subAllowed = ordered.find((p) => isSameOrSubpath(p.allowedRoot, targetReal));
+  const pickDeepestMatch = (pickRoot: (p: PlanRecord) => string): PlanRecord | undefined => {
+    let best: { plan: PlanRecord; depth: number } | undefined;
+    for (const plan of ordered) {
+      const rootPath = pickRoot(plan);
+      if (!isSameOrSubpath(rootPath, targetReal)) continue;
+      const depth = safeRealpath(rootPath).length;
+      if (!best || depth > best.depth) {
+        best = { plan, depth };
+      }
+    }
+    return best?.plan;
+  };
+
+  const subAllowed = pickDeepestMatch((p) => p.allowedRoot);
   if (subAllowed) return subAllowed.id;
 
-  const subCanonical = ordered.find((p) => isSameOrSubpath(p.canonicalRoot, targetReal));
+  const subCanonical = pickDeepestMatch((p) => p.canonicalRoot);
   if (subCanonical) return subCanonical.id;
 
   if (resolvedProjectId) {
@@ -346,6 +366,10 @@ export async function runNotesCommand(argv: readonly string[], deps: NotesComman
       else out(formatNotesList(planId, record));
       return 0;
     } catch (error) {
+      if (error instanceof UsageError) {
+        err(`${error.message}\n\n${NOTES_COMMAND_USAGE}`);
+        return 2;
+      }
       err(error instanceof Error ? error.message : String(error));
       return 1;
     }
@@ -393,6 +417,10 @@ export async function runNotesCommand(argv: readonly string[], deps: NotesComman
       else out(`Saved note "${parsed.title.trim()}" to ${planId} (revision ${saved.revision})`);
       return 0;
     } catch (error) {
+      if (error instanceof UsageError) {
+        err(`${error.message}\n\n${NOTES_COMMAND_USAGE}`);
+        return 2;
+      }
       err(error instanceof Error ? error.message : String(error));
       return 1;
     }
