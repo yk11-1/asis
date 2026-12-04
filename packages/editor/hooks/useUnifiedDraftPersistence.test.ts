@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { act } from 'react';
 import { AnnotationType, type Annotation } from '@plannotator/ui/types';
 import {
   clearUnifiedDraft,
@@ -6,6 +9,7 @@ import {
   getUnifiedDraftStorageKey,
   readUnifiedDraft,
   saveUnifiedDraft,
+  useUnifiedDraftPersistence,
   type StorageLike,
 } from './useUnifiedDraftPersistence';
 
@@ -151,4 +155,60 @@ describe('useUnifiedDraftPersistence', () => {
     expect(readUnifiedDraft('plan-1', roundKey, throwingStorage)).toBeNull();
     expect(() => clearUnifiedDraft('plan-1', throwingStorage)).not.toThrow();
   });
+
+  test.skipIf(typeof document === 'undefined')(
+    'hook clearDraft for another plan does not cancel a pending debounced save for the active plan',
+    async () => {
+      const keyA = getUnifiedDraftStorageKey('plan-a');
+      const keyB = getUnifiedDraftStorageKey('plan-b');
+      const roundA = formatUnifiedRoundKey(1, 'sha-a');
+      const roundB = formatUnifiedRoundKey(1, 'sha-b');
+      localStorage.removeItem(keyA);
+      localStorage.removeItem(keyB);
+
+      saveUnifiedDraft('plan-a', roundA, { annotations: [], commentDraft: 'Draft A' });
+      let latestClearDraft: ((targetPlanId?: string | null) => void) | null = null;
+
+      function Harness(props: { planId: string; roundKey: string; commentDraft: string }) {
+        const { clearDraft } = useUnifiedDraftPersistence({
+          enabled: true,
+          planId: props.planId,
+          roundKey: props.roundKey,
+          annotations: [],
+          commentDraft: props.commentDraft,
+          debounceMs: 40,
+        });
+        latestClearDraft = clearDraft;
+        return null;
+      }
+
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      try {
+        await act(async () => {
+          root.render(React.createElement(Harness, { planId: 'plan-b', roundKey: roundB, commentDraft: 'Draft B' }));
+        });
+
+        // Clearing plan-a while plan-b has a pending debounced save must only clear plan-a.
+        await act(async () => {
+          latestClearDraft?.('plan-a');
+        });
+        expect(localStorage.getItem(keyA)).toBeNull();
+
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 70));
+        });
+        expect(readUnifiedDraft('plan-b', roundB)).toEqual({
+          annotations: [],
+          commentDraft: 'Draft B',
+        });
+      } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        localStorage.removeItem(keyA);
+        localStorage.removeItem(keyB);
+      }
+    },
+  );
 });

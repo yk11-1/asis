@@ -197,11 +197,15 @@ export function useUnifiedDraftPersistence({
 
   const clearDraft = useCallback((targetPlanId?: string | null) => {
     const resolvedPlanId = targetPlanId ?? planId;
-    cancelPending();
-    if (resolvedPlanId) {
-      suppressedPlanIdRef.current = resolvedPlanId;
-      clearUnifiedDraft(resolvedPlanId);
+    if (!resolvedPlanId) {
+      cancelPending();
+      return;
     }
+    if (!pendingRef.current || pendingRef.current.planId === resolvedPlanId) {
+      cancelPending();
+    }
+    suppressedPlanIdRef.current = resolvedPlanId;
+    clearUnifiedDraft(resolvedPlanId);
   }, [cancelPending, planId]);
 
   useEffect(() => {

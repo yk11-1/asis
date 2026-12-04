@@ -2867,12 +2867,14 @@ const App: React.FC = () => {
 
   // Synchronize markdown/blocks/frontmatter with the active Unified Planner round.
   const [lastUnifiedPlanSyncKey, setLastUnifiedPlanSyncKey] = useState<string | null>(null);
+  const [pendingUnifiedRestoreSyncKey, setPendingUnifiedRestoreSyncKey] = useState<string | null>(null);
   const unifiedRoundSyncKey = unifiedRoundKey && planner.selectedPlanDetail
     ? `${unifiedRoundKey}:${planner.selectedPlanDetail.currentRound.contentSha256}`
     : null;
   useEffect(() => {
     if (!planner.isUnifiedMode) {
       setLastUnifiedPlanSyncKey(null);
+      setPendingUnifiedRestoreSyncKey(null);
       return;
     }
     const detail = planner.selectedPlanDetail;
@@ -2895,9 +2897,32 @@ const App: React.FC = () => {
     const roundKey = formatUnifiedRoundKey(detail.currentRound.version, detail.currentRound.contentSha256);
     const restoredDraft = readUnifiedDraft(detail.plan.id, roundKey);
     if (restoredDraft) {
-      if (restoredDraft.annotations.length > 0 && annotationsRef.current.length === 0) {
-        annotationsRef.current = restoredDraft.annotations;
-        setAnnotations(restoredDraft.annotations);
+      if (restoredDraft.annotations.length > 0) {
+        const existing = annotationsRef.current;
+        const existingById = new Map(existing.map((item) => [item.id, item]));
+        const merged: Annotation[] = [];
+        const seen = new Set<string>();
+        for (const item of restoredDraft.annotations) {
+          merged.push(existingById.get(item.id) ?? item);
+          seen.add(item.id);
+        }
+        for (const item of existing) {
+          if (!seen.has(item.id)) merged.push(item);
+        }
+        const changed =
+          merged.length !== existing.length ||
+          merged.some((item, idx) => item !== existing[idx]);
+        if (changed) {
+          annotationsRef.current = merged;
+          setAnnotations(merged);
+        }
+        if (merged.some(annotationOwnsHighlight)) {
+          setPendingUnifiedRestoreSyncKey(syncKey);
+        } else {
+          setPendingUnifiedRestoreSyncKey(null);
+        }
+      } else {
+        setPendingUnifiedRestoreSyncKey(null);
       }
       if (restoredDraft.commentDraft !== '' && (commentDraftsByPlanIdRef.current[detail.plan.id] ?? '') === '') {
         setCommentDraftsByPlanId((prev) =>
@@ -2906,8 +2931,38 @@ const App: React.FC = () => {
             : prev,
         );
       }
+    } else {
+      setPendingUnifiedRestoreSyncKey(null);
     }
   }, [planner.isUnifiedMode, planner.selectedPlanDetail, unifiedRoundSyncKey, lastUnifiedPlanSyncKey]);
+
+  // Repaint highlight DOM marks after restoring a unified draft onto a freshly
+  // rendered plan (F5 reload or switching back to a previously annotated plan).
+  useEffect(() => {
+    if (!pendingUnifiedRestoreSyncKey) return;
+    if (!planner.isUnifiedMode || linkedDocHook.isActive || isEditingMarkdown) return;
+    if (lastUnifiedPlanSyncKey !== pendingUnifiedRestoreSyncKey) {
+      setPendingUnifiedRestoreSyncKey(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const highlightable = annotationsRef.current.filter(annotationOwnsHighlight);
+      if (highlightable.length > 0) {
+        viewerRef.current?.clearAllHighlights();
+        viewerRef.current?.applySharedAnnotations(highlightable);
+        resetExternalHighlights();
+      }
+      setPendingUnifiedRestoreSyncKey(null);
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [
+    pendingUnifiedRestoreSyncKey,
+    planner.isUnifiedMode,
+    linkedDocHook.isActive,
+    isEditingMarkdown,
+    lastUnifiedPlanSyncKey,
+    resetExternalHighlights,
+  ]);
 
   const activeDiffPreviousPlan = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffPreviousPlan : previousPlan;
   const activeDiffVersionInfo = planner.isUnifiedMode ? null : linkedDocHook.isActive ? linkedDocHook.diffVersionInfo : versionInfo;
@@ -8255,6 +8310,7 @@ const App: React.FC = () => {
   const { clearDraft: clearUnifiedDraft } = useUnifiedDraftPersistence({
     enabled:
       planner.isUnifiedMode &&
+      !linkedDocHook.isActive &&
       selectedDetailMatches &&
       Boolean(unifiedRoundSyncKey && lastUnifiedPlanSyncKey === unifiedRoundSyncKey),
     planId: selectedDetailMatches ? (planner.selectedPlanDetail?.plan.id ?? null) : null,

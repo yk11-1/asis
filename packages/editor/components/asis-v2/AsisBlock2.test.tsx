@@ -4735,6 +4735,83 @@ describe('Unified planner App regressions', () => {
       else localStorage.setItem(draftKey, previousDraft);
     }
   });
+
+  test.skipIf(!hasDom)('Unified planner draft repaints text highlights after reload and survives plan switch with answers and linked docs', async () => {
+    const draftKey = `asis-unified-draft:${planA}`;
+    const previousDraft = localStorage.getItem(draftKey);
+    localStorage.removeItem(draftKey);
+    try {
+      await mountApp({ readingTools: true, question: true, linkedDoc: true });
+      await attachAnnotation('Keep this rollout note.');
+      await click(questionChoice);
+      await setInputText(await openDrawer(), 'Draft with highlight');
+      await click('[aria-label="Cerrar comentario"]');
+
+      // Wait for debounced draft persistence and inject a text-range highlight annotation
+      // on the exact current roundKey to verify DOM highlight repaint on reload.
+      await waitForCondition(() => localStorage.getItem(draftKey) !== null, 'saved unified draft');
+      const stored = JSON.parse(localStorage.getItem(draftKey)!) as {
+        version: number;
+        roundKey: string;
+        annotations: Array<Record<string, unknown>>;
+        commentDraft: string;
+        updatedAt: number;
+      };
+      const textHighlightId = 'ann-text-reload-1';
+      stored.annotations.push({
+        id: textHighlightId,
+        blockId: 'block-study',
+        startOffset: 0,
+        endOffset: 10,
+        type: 'COMMENT',
+        text: 'Inline note on study text',
+        originalText: 'Read these words first.',
+        createdA: Date.now(),
+      });
+      localStorage.setItem(draftKey, JSON.stringify(stored));
+
+      // 1. Reload (F5): text-range highlight must be repainted in the DOM.
+      await act(async () => root!.render(<App key="reloaded-with-mark" />));
+      await waitForCondition(
+        () => Boolean(host.querySelector(`[data-highlight-id="${textHighlightId}"], [data-bind-id="${textHighlightId}"]`)),
+        'repainted text highlight mark after reload',
+      );
+
+      // 2. Switch planA -> planB -> planA while a question answer is present:
+      //    must merge and preserve all annotations (not drop them because answer count > 0).
+      await switchPlan(planB, 'feedcolors');
+      await switchPlan(planA, 'Bloque 1');
+      await waitForCondition(
+        () => host.querySelector('[data-asis-capsule-comment]')?.textContent === '3',
+        'merged annotations preserved after plan switch with question answer',
+      );
+      await waitForCondition(
+        () => Boolean(host.querySelector(`[data-highlight-id="${textHighlightId}"], [data-bind-id="${textHighlightId}"]`)),
+        'repainted text highlight mark after switching back to planA',
+      );
+
+      // 3. Opening a linked doc must not overwrite or wipe planA's saved draft.
+      const linkedAnchor = [...host.querySelectorAll<HTMLAnchorElement>('a')].find((a) =>
+        a.textContent?.includes('Read design'),
+      );
+      expect(linkedAnchor).toBeDefined();
+      await act(async () => linkedAnchor!.click());
+      await waitForCondition(() => host.textContent?.includes('Design doc') === true || host.querySelector('[data-asis-linked-doc-back]') !== null || host.textContent?.includes('design.md') === true, 'linked doc opened');
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 220));
+      });
+      const draftAfterLinkedDoc = JSON.parse(localStorage.getItem(draftKey) ?? 'null') as {
+        annotations: Array<{ id: string }>;
+        commentDraft: string;
+      } | null;
+      expect(draftAfterLinkedDoc).not.toBeNull();
+      expect(draftAfterLinkedDoc?.annotations.some((item) => item.id === textHighlightId)).toBe(true);
+      expect(draftAfterLinkedDoc?.commentDraft).toBe('Draft with highlight');
+    } finally {
+      if (previousDraft === null) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, previousDraft);
+    }
+  });
 });
 
 function clearUnifiedDraftStorage() {
