@@ -2629,10 +2629,12 @@ describe('Asis Block 2 DOM & Planner Contract Harness (DOM_TESTS=1)', () => {
     host = null;
     MockEventSource.reset();
     restorePlannerGlobals();
+    clearUnifiedDraftStorage();
   });
 
   afterAll(() => {
     restorePlannerGlobals();
+    clearUnifiedDraftStorage();
   });
 
   test.skipIf(!hasDom)('round feedback opens only from the explicit pill via click or keyboard and leaves highlighted text purely visual', async () => {
@@ -3330,11 +3332,13 @@ describe('Asis Block 2 Real F1+F2 E2E DOM Integration (DOM_TESTS=1)', () => {
     if (hasDom) {
       document.title = initialTitle;
       window.history.replaceState(null, '', '/');
+      clearUnifiedDraftStorage();
     }
   });
 
   afterAll(() => {
     restorePlannerGlobals();
+    clearUnifiedDraftStorage();
   });
 
   test.skipIf(!hasDom)(
@@ -4142,6 +4146,7 @@ describe('Unified planner App regressions', () => {
       savedSendBeaconDesc = undefined;
     }
     restorePlannerGlobals();
+    clearUnifiedDraftStorage();
   });
 
   test.skipIf(!hasDom)('unified rounds arrive through SSE and preserve unsent feedback', async () => {
@@ -4694,7 +4699,53 @@ describe('Unified planner App regressions', () => {
       configStore.setLocal('displayName', oldName);
     }
   });
+
+  test.skipIf(!hasDom)('Unified planner draft persistence restores annotations and comment draft across reload and clears on feedback', async () => {
+    const draftKey = `asis-unified-draft:${planA}`;
+    const previousDraft = localStorage.getItem(draftKey);
+    localStorage.removeItem(draftKey);
+    try {
+      const { feedback } = await mountApp({ delivery: 't3_thread' });
+      await attachAnnotation('Keep this rollout note.');
+      await setInputText(await openDrawer(), 'General reload draft');
+      await click('[aria-label="Cerrar comentario"]');
+
+      await act(async () => root!.render(<App key="reloaded" />));
+      await waitForCondition(
+        () => host.querySelector('[data-asis-capsule-comment]')?.textContent === '1',
+        'restored annotation count after reload',
+      );
+      expect((await openDrawer()).value).toBe('General reload draft');
+      await click('[aria-label="Cerrar comentario"]');
+
+      await click(feedbackButton);
+      expect(feedback).toHaveLength(1);
+      expect(feedback[0]?.feedback).toContain('General reload draft');
+      expect(feedback[0]?.feedback).toContain('Keep this rollout note.');
+      expect(localStorage.getItem(draftKey)).toBeNull();
+
+      await act(async () => root!.render(<App key="reloaded-after-send" />));
+      await waitForCondition(
+        () => host.querySelector('[data-asis-capsule-comment]')?.textContent === '0',
+        'clean annotation count after feedback reload',
+      );
+      expect((await openDrawer()).value).toBe('');
+    } finally {
+      if (previousDraft === null) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, previousDraft);
+    }
+  });
 });
+
+function clearUnifiedDraftStorage() {
+  if (typeof localStorage === 'undefined') return;
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith('asis-unified-draft:')) {
+      localStorage.removeItem(key);
+    }
+  }
+}
 
 function restoreDocumentMethod(key: 'execCommand', descriptor: PropertyDescriptor | undefined) {
   if (descriptor) Object.defineProperty(document, key, descriptor);

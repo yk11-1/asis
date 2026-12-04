@@ -197,6 +197,11 @@ import { useLinkedDoc, type LinkedDocSessionState } from '@plannotator/ui/hooks/
 import { useCodeFilePopout } from '@plannotator/ui/hooks/useCodeFilePopout';
 import { useAnnotationDraft, type DraftEditedDocument, type DraftSavedFileChange } from '@plannotator/ui/hooks/useAnnotationDraft';
 import { useDocumentDrafts } from './hooks/useDocumentDrafts';
+import {
+  formatUnifiedRoundKey,
+  readUnifiedDraft,
+  useUnifiedDraftPersistence,
+} from './hooks/useUnifiedDraftPersistence';
 import { composeSessionDraft } from './documentDrafts';
 import { useArchive } from '@plannotator/ui/hooks/useArchive';
 import { useEditorAnnotations } from '@plannotator/ui/hooks/useEditorAnnotations';
@@ -2885,6 +2890,22 @@ const App: React.FC = () => {
       setIsEditingMarkdown(false);
       setIsPlanDiffActive(false);
       setEditGeneration((g) => g + 1);
+    }
+
+    const roundKey = formatUnifiedRoundKey(detail.currentRound.version, detail.currentRound.contentSha256);
+    const restoredDraft = readUnifiedDraft(detail.plan.id, roundKey);
+    if (restoredDraft) {
+      if (restoredDraft.annotations.length > 0 && annotationsRef.current.length === 0) {
+        annotationsRef.current = restoredDraft.annotations;
+        setAnnotations(restoredDraft.annotations);
+      }
+      if (restoredDraft.commentDraft !== '' && (commentDraftsByPlanIdRef.current[detail.plan.id] ?? '') === '') {
+        setCommentDraftsByPlanId((prev) =>
+          (prev[detail.plan.id] ?? '') === ''
+            ? { ...prev, [detail.plan.id]: restoredDraft.commentDraft }
+            : prev,
+        );
+      }
     }
   }, [planner.isUnifiedMode, planner.selectedPlanDetail, unifiedRoundSyncKey, lastUnifiedPlanSyncKey]);
 
@@ -8224,6 +8245,23 @@ const App: React.FC = () => {
     },
     [activeDraftPlanKey],
   );
+  const unifiedDraftRoundKey =
+    planner.isUnifiedMode && selectedDetailMatches && planner.selectedPlanDetail
+      ? formatUnifiedRoundKey(
+          planner.selectedPlanDetail.currentRound.version,
+          planner.selectedPlanDetail.currentRound.contentSha256,
+        )
+      : null;
+  const { clearDraft: clearUnifiedDraft } = useUnifiedDraftPersistence({
+    enabled:
+      planner.isUnifiedMode &&
+      selectedDetailMatches &&
+      Boolean(unifiedRoundSyncKey && lastUnifiedPlanSyncKey === unifiedRoundSyncKey),
+    planId: selectedDetailMatches ? (planner.selectedPlanDetail?.plan.id ?? null) : null,
+    roundKey: unifiedDraftRoundKey,
+    annotations,
+    commentDraft: activeCommentDraft,
+  });
 
   const activeUnifiedConflict = useMemo<AsisV2ConflictState | null>(() => {
     if (!planner.isUnifiedMode || !selectedDetailMatches) return null;
@@ -8403,10 +8441,12 @@ const App: React.FC = () => {
       return;
     }
     closeUnifiedApproval();
+    const approvedPlanId = planner.selectedPlanDetail.plan.id;
     setIsUnifiedSubmitting(true);
     try {
       const result = await planner.submitDecision({ approved: true });
       if (result.ok) {
+        clearUnifiedDraft(approvedPlanId);
         if (result.delivery === 't3_thread') {
           showAsisToast('ok', `Plan aprobado (v${result.plan.version}) · Notificado al hilo T3`);
         } else if (result.delivery === 'inbox') {
@@ -8432,6 +8472,7 @@ const App: React.FC = () => {
     }
   }, [
     activeUnifiedConflict,
+    clearUnifiedDraft,
     closeUnifiedApproval,
     hasUnsentUnifiedFeedback,
     isUnifiedSubmitting,
@@ -8487,6 +8528,7 @@ const App: React.FC = () => {
             return false;
           }
           feedbackIntentRef.current = null;
+          clearUnifiedDraft(submittedPlanId);
           setCommentDraftsByPlanId((prev) => prev[submittedPlanId]?.trim() === trimmedExtra ? { ...prev, [submittedPlanId]: '' } : prev);
           const savedRoundAnswers = questionAnswersByRoundRef.current.get(submittedRoundKey);
           if (savedRoundAnswers) {
@@ -8517,6 +8559,7 @@ const App: React.FC = () => {
       activeUnifiedConflict,
       allAnnotations,
       blocks,
+      clearUnifiedDraft,
       globalAttachments,
       isUnifiedSubmitting,
       planner,
