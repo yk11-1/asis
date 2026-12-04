@@ -409,6 +409,13 @@ export function createPlannerRouter({
               }
               return fail("plan_not_found", 404);
             }
+            sse.publish({
+              type: "concept_notes.updated",
+              projectId: result.record.projectId,
+              planId: id,
+              revision: result.record.revision,
+              timestamp: timestamp(),
+            });
             return Response.json(result.record, { headers: { "Cache-Control": "no-store" } });
           });
         }

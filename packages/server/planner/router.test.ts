@@ -1475,6 +1475,9 @@ test("concept notes persist per repository, isolate different repos, and reject 
   const planA2 = await (await post("/plans", { cwd: repoA, filePath: "plan-a2.md", markdown: "# Repo A2" }, token)).json();
   const planB = await (await post("/plans", { cwd: repoB, filePath: "plan-b.md", markdown: "# Repo B" }, token)).json();
 
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
   const initialA = await request(`/plans/${planA1.planId}/concept-notes`);
   expect(initialA.status).toBe(200);
   expect(await initialA.json()).toMatchObject({ projectId: planA1.plan.projectId, revision: 0, notes: [] });
@@ -1493,6 +1496,12 @@ test("concept notes persist per repository, isolate different repos, and reject 
   expect(saveA.status).toBe(200);
   const savedA = await saveA.json();
   expect(savedA.revision).toBe(1);
+  expect(await sse.next("concept_notes.updated")).toMatchObject({
+    type: "concept_notes.updated",
+    projectId: planA1.plan.projectId,
+    planId: planA1.planId,
+    revision: 1,
+  });
   expect(savedA.notes).toHaveLength(1);
   expect(savedA.notes[0]).toMatchObject({
     id: "n1",

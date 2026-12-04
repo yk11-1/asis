@@ -7,7 +7,14 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { withoutRexPane } from "../inbox-launch-env";
 import { INBOX_REX_SERVER_ENV, inboxRexServerSocket } from "../inbox-rex-where";
-import type { PlanRecord, PlanRoundRecord, PlanStatus, UpsertPlanRoundInput } from "./types.ts";
+import type {
+  ConceptNoteRecord,
+  PlanRecord,
+  PlanRoundRecord,
+  PlanStatus,
+  RepositoryConceptNotes,
+  UpsertPlanRoundInput,
+} from "./types.ts";
 import type { GateDecisionResult } from "./gate-hub";
 
 export class LegacyInboxDaemonError extends Error {
@@ -472,6 +479,39 @@ export function createPlannerClient(options: EnsureOptions = {}) {
       `/plans/${encodeURIComponent(planId)}`,
       { signal },
     );
+  const listPlans = (
+    filter?: { projectId?: string; status?: PlanStatus },
+    { signal }: WaitOptions = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (filter?.projectId) params.set("projectId", filter.projectId);
+    if (filter?.status) params.set("status", filter.status);
+    const query = params.toString();
+    return request<{ plans: PlanRecord[] }>(query ? `/plans?${query}` : "/plans", { signal });
+  };
+  const getConceptNotes = (planId: string, { signal }: WaitOptions = {}) =>
+    request<RepositoryConceptNotes>(
+      `/plans/${encodeURIComponent(planId)}/concept-notes`,
+      { signal },
+    );
+  const saveConceptNotes = (
+    planId: string,
+    notes: ConceptNoteRecord[],
+    expectedRevision?: number,
+    { signal }: WaitOptions = {},
+  ) =>
+    request<RepositoryConceptNotes>(
+      `/plans/${encodeURIComponent(planId)}/concept-notes`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          notes,
+        }),
+        signal,
+      },
+    );
   const getPlanRound = (planId: string, version: number, { signal }: WaitOptions = {}) =>
     request<{ round: PlanRoundRecord }>(
       `/plans/${encodeURIComponent(planId)}/rounds/${version}`,
@@ -506,6 +546,9 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     openGate,
     publishPlan,
     getPlan,
+    listPlans,
+    getConceptNotes,
+    saveConceptNotes,
     getPlanRound,
     waitGate,
     updatePlan,

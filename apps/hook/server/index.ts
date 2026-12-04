@@ -262,6 +262,7 @@ import { completeAnnotateCommand, writeStdout } from "./annotate-command";
 import { resolveSessionThread, resolveVisualProvider } from "@plannotator/server/planner";
 import { createPlannerClient, PlannerRequestError, type OpenedPlannerGate } from "@plannotator/server/planner/client";
 import { matchPlanSubcommand } from "./plan-command";
+import { matchNotesSubcommand } from "./notes-command";
 import { ensureInboxRunning, inboxRemoteOpenHint, runInboxCommand, selfCommand as inboxSelfCommand } from "./inbox-command";
 import { runPlansCommand } from "./plans-command";
 import { runCardCommand } from "./card-command";
@@ -486,6 +487,20 @@ if (isReviewDrawCommand(rawArgs, () => {
     const { runPlanCommand } = await import("./plan-command");
     process.exit(
       await runPlanCommand(planArgs, {
+        cwd: process.env.PLANNOTATOR_CWD || process.cwd(),
+        env: process.env,
+        createClient: () => createPlannerClient(),
+      }),
+    );
+  }
+}
+// `plannotator notes …`: repository concept notes CLI (notes-command.ts).
+{
+  const notesArgs = matchNotesSubcommand(rawArgs);
+  if (notesArgs !== null) {
+    const { runNotesCommand } = await import("./notes-command");
+    process.exit(
+      await runNotesCommand(notesArgs, {
         cwd: process.env.PLANNOTATOR_CWD || process.cwd(),
         env: process.env,
         createClient: () => createPlannerClient(),

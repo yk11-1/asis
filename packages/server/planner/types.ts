@@ -106,6 +106,7 @@ export type PlannerEvent =
   | { type: "gate.opened"; gate: GateRecord; plan: PlanRecord; timestamp: string }
   | { type: "gate.resolved"; gate: GateRecord; plan: PlanRecord; timestamp: string }
   | { type: "gate.orphaned"; gate: GateRecord; plan: PlanRecord; timestamp: string }
+  | { type: "concept_notes.updated"; projectId: string; planId: string; revision: number; timestamp: string }
   | { type: "heartbeat"; timestamp: string };
 
 export interface UpsertPlanRoundInput {

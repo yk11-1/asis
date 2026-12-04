@@ -290,6 +290,8 @@ export function formatTopLevelHelp(options: { board?: boolean; scheduled?: boole
     "  plannotator guide share --id <savedGuideId> | --guide <guide.json> --patch <diff.patch> | --snapshot <snapshot.json> [--public] [--ttl <7d>] [--json]",
     "  plannotator guide unshare <id> --token <deleteToken>",
     "  plannotator guide import --guide <guide.json> --patch <diff.patch> | --snapshot <snapshot.json> [--pr <url>]",
+    "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
+    "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
     "  plannotator sessions",
     "  plannotator data-dir",
     "  plannotator inbox [--background | --no-open | --open [<thread>]] [--tailscale]",
@@ -578,6 +580,13 @@ export const PLAN_COMMAND_USAGE = [
   "  plannotator plan bind <planId> [--thread <id>] [--provider <name>] [--json]",
   "  plannotator plan snapshot <planId> [--version <n>] [--json]",
   "  plannotator plan publish <file.md | -> [--plan <planId>] [--base-version <n>] [--applied-feedback <ref>] [--title <text>] [--thread <id>] [--provider <name>] [--json]",
+].join("\n");
+
+/** `plannotator notes …` (notes-command.ts): repository concept notes CLI. */
+export const NOTES_COMMAND_USAGE = [
+  "Usage:",
+  "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
+  "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
 ].join("\n");
 
 /**
@@ -1310,6 +1319,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   shape: SHAPE_COMMAND_USAGE,
   plans: PLANS_COMMAND_USAGE,
   plan: PLAN_COMMAND_USAGE,
+  notes: NOTES_COMMAND_USAGE,
   feedback: FEEDBACK_COMMAND_USAGE,
   system: SYSTEM_COMMAND_USAGE,
   "t3-hook": [
@@ -1359,6 +1369,8 @@ export function formatInteractiveNoArgClarification(): string {
     "  plannotator setup-goal interview bundle.json --json",
     "  plannotator last",
     "  plannotator archive",
+    "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
+    "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
     "  plannotator sessions",
     "  plannotator inbox",
     "  plannotator update",
