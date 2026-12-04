@@ -3869,7 +3869,7 @@ html[data-mode="dark"] .view-tree .node-card.is-kind-root .nc-status-pill {
   color: var(--asis-v2-fg);
 }
 
-.asis-v2-capsule .asis-v2-btn:not(.asis-v2-btn-primary):not(.asis-v2-btn-approved):not(.asis-v2-btn-warn).is-active {
+.asis-v2-capsule .asis-v2-btn:not(.asis-v2-btn-primary):not(.asis-v2-btn-approved):not(.asis-v2-btn-warn):not([data-asis-tool-mode]).is-active {
   background: var(--asis-v2-accent-surface);
   border-color: transparent;
   color: var(--asis-v2-fg);
@@ -5334,14 +5334,16 @@ html[data-mode="dark"] .asis-notes-selection-bar {
   border-radius: 999px;
 }
 
-.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn.is-active {
+.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn[data-asis-tool-mode].is-active {
   background: var(--asis-v2-fg);
+  border-color: transparent;
   color: var(--asis-v2-bg);
   font-weight: 600;
 }
 
-.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn.is-active:hover:not(:disabled) {
+.asis-v2-capsule .asis-v2-tool-switcher .asis-v2-btn[data-asis-tool-mode].is-active:hover:not(:disabled) {
   background: var(--asis-v2-fg);
+  border-color: transparent;
   color: var(--asis-v2-bg);
 }
 
