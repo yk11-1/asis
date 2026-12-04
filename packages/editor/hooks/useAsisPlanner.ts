@@ -1195,6 +1195,17 @@ const fetchPlanDetailPayload = useCallback(
 
         if (!res.ok || !payload?.plan) {
           const errMessage = payload?.error ?? `Failed to submit decision (${res.status})`;
+          if (res.status === 409 && payload?.error === 'plan_settled' && payload.plan && mountedRef.current && enabledRef.current) {
+            const settledPlan = payload.plan;
+            invalidatePlanDetail(settledPlan.id);
+            knownActiveGateByPlanRef.current.set(settledPlan.id, settledPlan.activeGateId);
+            setPlansSync((prev) => upsertPlanInList(prev, settledPlan));
+            if (selectedPlanIdRef.current === settledPlan.id) {
+              setSelectedPlanDetailSync((prev) =>
+                prev?.plan.id === settledPlan.id ? { ...prev, plan: settledPlan } : prev,
+              );
+            }
+          }
           if (mountedRef.current && !controller.signal.aborted) {
             setError(errMessage);
           }

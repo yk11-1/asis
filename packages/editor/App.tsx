@@ -8412,7 +8412,13 @@ const App: React.FC = () => {
         } else if (result.delivery === 'inbox') {
           showAsisToast('ok', `Plan aprobado (v${result.plan.version}) · Notificado en Inbox`);
         } else if (result.delivery === 'stored') {
-          showAsisToast('ok', `Plan aprobado localmente (v${result.plan.version})`);
+          if (result.deliveryNote === 't3_unreachable') {
+            showAsisToast('warn', `Plan aprobado localmente (v${result.plan.version}) · Hilo T3 no alcanzable`);
+          } else if (result.deliveryNote === 't3_thread_gone') {
+            showAsisToast('warn', `Plan aprobado localmente (v${result.plan.version}) · Hilo T3 no disponible`);
+          } else {
+            showAsisToast('ok', `Plan aprobado localmente (v${result.plan.version})`);
+          }
         } else {
           showAsisToast('ok', `Plan aprobado (v${result.plan.version})`);
         }

@@ -2478,4 +2478,81 @@ describe('useAsisPlanner', () => {
     expect(mounted.state.selectedPlanDetail?.plan.status).toBe('approved');
     expect(mounted.state.conflict409).toBeNull();
   });
+
+  test('submitDecision handles no_active_gate for reject, propagates deliveryNote, and syncs 409 plan_settled', async () => {
+    window.history.replaceState(null, '', '/?plan=plan-edge');
+    const planActive = makePlan({ id: 'plan-edge', version: 1, status: 'active', activeGateId: null });
+    const planApproved = makePlan({ id: 'plan-edge', version: 1, status: 'approved', activeGateId: null });
+    const planSettled = makePlan({ id: 'plan-edge', version: 1, status: 'settled', activeGateId: null });
+    const round1 = makeRound(1, '# v1');
+    let mode: 'unreachable' | 'settled' = 'unreachable';
+
+    g.fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/planner/projects') return jsonResponse({ projects: [makeProject()] });
+      if (url === '/api/planner/plans') return jsonResponse({ plans: [planActive] });
+      if (url === '/api/planner/plans/plan-edge') {
+        return jsonResponse({
+          plan: planActive,
+          currentRound: round1,
+          rounds: [makeRoundSummary(round1)],
+          feedbackTarget: { kind: 't3_thread', threadId: 'thread-1', label: 'T3 · thread-1', reachable: false },
+        });
+      }
+      if (url === '/api/planner/plans/plan-edge/rounds/1') return jsonResponse({ round: round1 });
+      if (url === '/api/planner/plans/plan-edge/approve') {
+        if (mode === 'unreachable') {
+          return jsonResponse({
+            ok: true,
+            planId: planApproved.id,
+            version: 1,
+            approved: true,
+            delivery: 'stored',
+            deliveryNote: 't3_unreachable',
+            plan: planApproved,
+          });
+        }
+        return jsonResponse({
+          error: 'plan_settled',
+          expectedVersion: 1,
+          currentVersion: 1,
+          plan: planSettled,
+          currentRound: round1,
+        }, 409);
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    };
+
+    const mounted = mountPlannerHook(true);
+    await flushMicrotasks(6);
+
+    // Reject without an active gate still returns no_active_gate.
+    let rejectRes: Awaited<ReturnType<typeof mounted.state.submitDecision>> | undefined;
+    await act(async () => {
+      rejectRes = await mounted.state.submitDecision({ approved: false, feedback: 'Needs changes' });
+    });
+    expect(rejectRes).toMatchObject({ ok: false, error: 'no_active_gate' });
+
+    // Approve propagates deliveryNote when T3 is unreachable.
+    let approveRes: Awaited<ReturnType<typeof mounted.state.submitDecision>> | undefined;
+    await act(async () => {
+      approveRes = await mounted.state.submitDecision({ approved: true });
+    });
+    expect(approveRes).toMatchObject({
+      ok: true,
+      delivery: 'stored',
+      deliveryNote: 't3_unreachable',
+      plan: { id: 'plan-edge', status: 'approved' },
+    });
+
+    // 409 plan_settled synchronizes the settled plan locally.
+    mode = 'settled';
+    let settledRes: Awaited<ReturnType<typeof mounted.state.submitDecision>> | undefined;
+    await act(async () => {
+      settledRes = await mounted.state.submitDecision({ approved: true });
+    });
+    expect(settledRes).toMatchObject({ ok: false, error: 'plan_settled' });
+    expect(mounted.state.selectedPlanDetail?.plan.status).toBe('settled');
+    expect(mounted.state.plans.find((p) => p.id === 'plan-edge')?.status).toBe('settled');
+  });
 });
