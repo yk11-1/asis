@@ -30,6 +30,7 @@ dist-ssr
 # Claude Code session-local runtime state (lock files, scheduled-task state).
 # Machine-specific; never belongs in the repo.
 .claude/
+/.harness/
 .playwright-cli/
 .serena/
 *.ntvs*
