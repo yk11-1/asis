@@ -1,20 +1,20 @@
 {
-  "name": "plannotator",
-  "version": "0.29.3",
+  "name": "asis",
+  "version": "0.1.0",
   "private": true,
-  "description": "Interactive Plan Review for Claude Code - annotate plans visually, share with team, automatically send feedback",
-  "author": "backnotprop",
-  "license": "MIT OR Apache-2.0",
+  "description": "Local-first visual plan review, code review, and annotation workspace for agent workflows",
+  "author": "yk11-1",
+  "license": "Apache-2.0",
   "bin": {
     "asis": "bin/asis.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/backnotprop/plannotator.git"
+    "url": "git+https://github.com/yk11-1/asis.git"
   },
-  "homepage": "https://github.com/backnotprop/plannotator",
+  "homepage": "https://github.com/yk11-1/asis",
   "bugs": {
-    "url": "https://github.com/backnotprop/plannotator/issues"
+    "url": "https://github.com/yk11-1/asis/issues"
   },
   "workspaces": [
     "apps/*",

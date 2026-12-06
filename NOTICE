@@ -1,15 +1,19 @@
-asis
-Copyright 2026 asis contributors
+Asis
+Copyright 2026 yk11-1
 
-This product is a modified fork of Plannotator (v0.29.3),
-Copyright 2025-2026 backnotprop, dual-licensed under Apache-2.0 OR MIT.
-See LICENSE-APACHE, LICENSE-MIT, packages/vendor-pierre-layouts/NOTICE,
-packages/ui/components/frame/THIRD_PARTY_NOTICES.md, and
-packages/shared/shape/THIRD_PARTY_NOTICES.md for original attributions.
+This product is derived from Plannotator (v0.29.3),
+Copyright 2025-2026 backnotprop, originally dual-licensed under Apache-2.0 OR MIT,
+and redistributed in Asis under the Apache License, Version 2.0.
 
-Key modifications in asis:
-- Removed upstream GitHub Actions workflows and dependency bots.
+See LICENSE-APACHE, packages/vendor-pierre-layouts/NOTICE,
+packages/ui/components/frame/THIRD_PARTY_NOTICES.md,
+packages/shared/shape/THIRD_PARTY_NOTICES.md, and
+packages/inbox/assets/icon-sets/NOTICE for license and third-party attributions.
+
+Key modifications in Asis:
+- Added Unified Planner multi-repo and worktree daemon with async approvals and 409 guards.
+- Added live concept notes with SSE synchronization and 3-way merge.
+- Added inline sandboxed HTML and SVG embeds in plan reviews.
+- Bundled Papel Puro high-contrast monochrome theme and Iconoir icon integration.
 - Disabled upstream auto-updater, telemetry pings, and external endpoints.
-- Added ASIS_* environment variable compatibility with PLANNOTATOR_* fallback.
-- Bundled Papel Puro high-contrast monochrome theme as built-in default.
-- Rebranded user-facing UI, CLI metadata, and favicons to asis.
+- Isolated Asis installation ownership, CLI metadata, and ASIS_* environment variables.
