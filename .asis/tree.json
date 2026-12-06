@@ -11,25 +11,25 @@
       "id": "motor",
       "label": "Motor de Plan",
       "colorToken": "chart-1",
-      "summary": "Flujo de revisión real, compuerta gate, aprobación y envío de feedback sin auto-cierre."
+      "summary": "Unified Planner loopback, compuerta gate asíncrona, guardas HTTP 409 y cliente CLI."
     },
     {
       "id": "ui",
       "label": "UI & Foco",
       "colorToken": "chart-2",
-      "summary": "Shell Papel Puro con rail de 56 px, Review Card acoplada al Timeline y barra unificada."
+      "summary": "Shell Papel Puro, Chapter Scrubber, herramientas de lectura, borradores por ronda y embeds HTML/SVG."
     },
     {
       "id": "arbol",
       "label": "Árbol de Contexto",
       "colorToken": "chart-3",
-      "summary": "Mapa vivo abajo → arriba sin diagramación manual, escalable a 20+ fases."
+      "summary": "Mapa vivo abajo → arriba por proyecto, consultable en modo foco o historial completo."
     },
     {
       "id": "metodo",
       "label": "Método Evidencia",
       "colorToken": "chart-4",
-      "summary": "Crónica versionada (.asis/tree.json + .asis/TREE.md) y 4 bloques verificables por concepto."
+      "summary": "Crónica versionada (.asis/tree.json + .asis/TREE.md), notas vivas por repositorio y pruebas en sandbox."
     }
   ],
   "phases": [
@@ -40,18 +40,68 @@
       "status": "closed-main",
       "date": "2026-11-24",
       "branch": "main",
-      "commitSha": "361b1417d",
+      "commitSha": "d8b2e410f",
       "summary": "Rail de 56 px, Review Card acoplada sobre Timeline de 204 px, Pinpoint activo por defecto y recarga v2 sin cerrar pestañas."
     },
     {
       "id": "sesion-2",
       "order": 2,
       "label": "Sesión 2 · Árbol v2 & Crónica",
-      "status": "active",
+      "status": "closed-main",
       "date": "2026-11-25",
-      "branch": "feat/asis-ui-fase-1",
-      "summary": "Árbol de Contexto abajo → arriba con cápsula histórica, barra única con Aprobar integrado, Study Drawer y espejo citable .asis/TREE.md.",
-      "whyNotInMain": "En desarrollo y validación canaria headless en worktree aislado (feat/asis-ui-fase-1) antes de revisión y merge."
+      "branch": "main",
+      "commitSha": "161dab659",
+      "summary": "Árbol de Contexto abajo → arriba con cápsula histórica, barra única con Aprobar integrado, Study Drawer y espejo citable .asis/TREE.md."
+    },
+    {
+      "id": "fase-2-piso-1",
+      "order": 3,
+      "label": "Fase 2 · Motor .md + Colores R1–R4",
+      "status": "closed-main",
+      "date": "2026-11-25",
+      "branch": "main",
+      "commitSha": "119c86e43",
+      "summary": "Motor Markdown unificado (.html → .md), puerto local determinista por archivo, espera viva sin cortina y remarcador acumulado R1–R4."
+    },
+    {
+      "id": "fase-3-daemon",
+      "order": 4,
+      "label": "Fase 3 · Unified Planner Daemon",
+      "status": "closed-main",
+      "date": "2026-11-29",
+      "branch": "main",
+      "commitSha": "12478955f",
+      "summary": "Motor HTTP unificado (/planner) sobre daemon loopback persistente, identidad canónica entre worktrees, gates con lease invertido y stream SSE único por origen."
+    },
+    {
+      "id": "fase-4-planner-rounds",
+      "order": 5,
+      "label": "Fase 4 · Rondas & Chapter Scrubber",
+      "status": "closed-main",
+      "date": "2026-12-01",
+      "branch": "main",
+      "commitSha": "3daca3c46",
+      "summary": "Rondas R1–R4 enlazadas a feedback, presencia duradera de pestañas, agrupación por repositorio en sidebar y Chapter Scrubber compacto."
+    },
+    {
+      "id": "fase-5-notes-embeds",
+      "order": 6,
+      "label": "Fase 5 · Notas de Repo & Embeds HTML/SVG",
+      "status": "closed-main",
+      "date": "2026-12-03",
+      "branch": "main",
+      "commitSha": "3288a496e",
+      "summary": "Notas conceptuales persistidas por repositorio y widgets HTML/SVG aislados en Markdown con tokens semánticos del tema y anotación in-place."
+    },
+    {
+      "id": "fase-6-async-reading",
+      "order": 7,
+      "label": "Fase 6 · Lectura, Borradores & Aprobación Asíncrona",
+      "status": "closed-main",
+      "date": "2026-12-05",
+      "branch": "main",
+      "commitSha": "ad24f61f1",
+      "summary": "Herramientas Annotate/Cursor/Highlight, Study Marks locales, borradores persistentes por ronda, aprobación sin gate activo, CLI asis notes y merge 3-way."
     }
   ],
   "nodes": [
@@ -63,50 +113,32 @@
       "phaseId": "sesion-1",
       "status": "main",
       "branch": "main",
-      "commitSha": "361b1417d",
+      "commitSha": "d8b2e410f",
       "githubPath": "packages/editor/styles/asis-shell.css",
       "evidence": {
-        "whatIs": "Interfaz Papel Puro sin header heredado, con Review Card acoplada al Timeline en Plan y modo foco minimalista.",
+        "whatIs": "Interfaz Papel Puro monocromática de alto contraste con iconografía Iconoir, Review Card acoplada al Timeline y modo foco minimalista.",
         "whatIsNot": "No modifica el parser Markdown ni rompe los modos de ancho completo o lectura.",
         "backing": "packages/editor/App.tsx · packages/editor/components/AsisReviewCard.tsx · packages/editor/styles/asis-shell.css",
-        "gapsAndGit": "Integrado y sellado en main @ 361b1417d.",
+        "gapsAndGit": "Integrado en main @ d8b2e410f.",
         "verification": "DOM_TESTS=1 bun test packages/editor/components/AsisShell.test.tsx en verde."
       }
     },
     {
       "id": "motor-decision-topbar",
       "title": "Aprobar y Feedback en Barra Única",
-      "subtitle": "placement=\"topbar\" con Comentarios, Skills, ··· y ✓ Aprobar ▾",
+      "subtitle": "placement=\"topbar\" con Comentarios, Skills y ✓ Aprobar",
       "pillarId": "motor",
       "phaseId": "sesion-2",
-      "status": "active",
-      "branch": "feat/asis-ui-fase-1",
-      "whyNotInMain": "Pendiente de validación visual y merge desde feat/asis-ui-fase-1.",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "161dab659",
       "githubPath": "packages/editor/components/AsisReviewCard.tsx",
       "evidence": {
-        "whatIs": "Variante horizontal placement=\"topbar\" de AsisReviewCard integrada en .graph-topbar, conectada a /api/approve, /api/deny y /api/feedback.",
+        "whatIs": "Variante horizontal placement=\"topbar\" de AsisReviewCard integrada en .graph-topbar, conectada a los endpoints de decisión y feedback.",
         "whatIsNot": "No altera el comportamiento de placement=\"lane\" ni \"docked-left\" en vista Plan.",
         "backing": "packages/editor/components/AsisReviewCard.tsx · packages/editor/App.tsx",
-        "gapsAndGit": "En rama feat/asis-ui-fase-1 sin tocar endpoints del servidor de Fase 2.",
-        "verification": "Test DOM de aprobación/feedback desde vista Árbol + captura canaria 1440×900."
-      }
-    },
-    {
-      "id": "ui-lienzo-sin-herramientas",
-      "title": "Lienzo Limpio 100% Ancho",
-      "subtitle": "Cero botones abstractos, cero puertos manuales, cero carril derecho",
-      "pillarId": "ui",
-      "phaseId": "sesion-2",
-      "status": "active",
-      "branch": "feat/asis-ui-fase-1",
-      "whyNotInMain": "Pendiente de validación canaria headless y revisión de diff.",
-      "githubPath": "packages/editor/components/AsisContextTreeView.tsx",
-      "evidence": {
-        "whatIs": "Vista Árbol de ancho completo junto al rail de 56 px con una única barra superior (repo, ↗ GitHub, Foco|Todo, zoom y reviewSlot) y Study Drawer flotante.",
-        "whatIsNot": "No es un editor manual de diagramas (+ Nodo, Conectar, Eliminar, JSON o puertos data-port fueron eliminados).",
-        "backing": "packages/editor/components/AsisContextTreeView.tsx · packages/editor/styles/asis-shell.css",
-        "gapsAndGit": "En rama feat/asis-ui-fase-1; mantiene compatibilidad con Plan y Timeline.",
-        "verification": "Playwright headless confirma 0 botones abstractos, 0 carril derecho y 0 bloques bajo el lienzo."
+        "gapsAndGit": "Integrado en main @ 161dab659.",
+        "verification": "Test DOM de aprobación/feedback desde vista Árbol en verde."
       }
     },
     {
@@ -115,15 +147,15 @@
       "subtitle": "Raíz main abajo, pasado plegado en cápsula y conceptos arriba",
       "pillarId": "arbol",
       "phaseId": "sesion-2",
-      "status": "active",
-      "branch": "feat/asis-ui-fase-1",
-      "whyNotInMain": "En rama feat/asis-ui-fase-1 hasta completar verificación integral.",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "161dab659",
       "githubPath": "packages/shared/asis-context-tree.ts",
       "evidence": {
-        "whatIs": "Motor determinista computeBottomUpTreeLayout con y_root > y_past > y_active > y_concepts, curvas Bézier centro-arriba → centro-abajo y fallback compacto sin .asis/tree.json.",
-        "whatIsNot": "No permite solapamientos ni vuelca 24 cajas H1–H3 desordenadas.",
+        "whatIs": "Motor determinista computeBottomUpTreeLayout con y_root > y_past > y_active > y_concepts, curvas Bézier y fallback compacto sin .asis/tree.json.",
+        "whatIsNot": "No permite solapamientos ni vuelca cajas H1–H3 desordenadas.",
         "backing": "packages/shared/asis-context-tree.ts · packages/shared/asis-context-tree.test.ts",
-        "gapsAndGit": "Escala a 20+ fases cerradas en <= 8 cajas visibles en modo Foco.",
+        "gapsAndGit": "Integrado en main @ 161dab659; escala a 20+ fases cerradas.",
         "verification": "bun test packages/shared/asis-context-tree.test.ts con prueba de 20 fases y 0 colisiones."
       }
     },
@@ -133,17 +165,161 @@
       "subtitle": ".asis/tree.json + .asis/TREE.md + 4 bloques de Evidencia al clic",
       "pillarId": "metodo",
       "phaseId": "sesion-2",
-      "status": "active",
-      "branch": "feat/asis-ui-fase-1",
-      "whyNotInMain": "Generado en feat/asis-ui-fase-1; listo para revisión antes de entrar a main.",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "161dab659",
       "prdPath": ".asis/TREE.md",
       "githubPath": "scripts/generate-asis-tree-md.ts",
       "evidence": {
-        "whatIs": "Contrato universal .asis/tree.json con generador < 1 s hacia .asis/TREE.md (flowchart BT + tabla cronológica + fichas) y Study Drawer al hacer clic en cualquier nodo.",
-        "whatIsNot": "No requiere backend nuevo: la UI lee .asis/tree.json vía GET /api/doc existente.",
+        "whatIs": "Contrato universal .asis/tree.json con generador determinista hacia .asis/TREE.md y Study Drawer al hacer clic en cualquier nodo.",
+        "whatIsNot": "No requiere backend adicional para leer la crónica desde el repositorio.",
         "backing": ".asis/tree.json · .asis/TREE.md · scripts/generate-asis-tree-md.ts",
-        "gapsAndGit": "Alineado con Planificación Basada en Evidencia y aislado de Fase 2.",
-        "verification": "bun scripts/generate-asis-tree-md.ts --check en verde y Study Drawer probado con Escape/X."
+        "gapsAndGit": "Integrado en main @ 161dab659.",
+        "verification": "bun scripts/generate-asis-tree-md.ts --check en verde."
+      }
+    },
+    {
+      "id": "fase2-motor-md-puerto-estable",
+      "title": "Motor .md Único y Puerto Determinista",
+      "subtitle": "Conversión .html → .md + puerto estable por ruta",
+      "pillarId": "motor",
+      "phaseId": "fase-2-piso-1",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "119c86e43",
+      "githubPath": "packages/server/remote.ts",
+      "evidence": {
+        "whatIs": "Conversión automática de .html a Markdown unificado y puerto local determinista por ruta canónica (deriveDeterministicLocalPort) con soporte SSH loopback.",
+        "whatIsNot": "No sustituye los modos remotos explícitos ni el proxy en vivo.",
+        "backing": "packages/server/remote.ts · packages/server/annotate.ts · apps/hook/server/index.ts",
+        "gapsAndGit": "Integrado en main @ 119c86e43.",
+        "verification": "bun test packages/server/remote.test.ts en verde."
+      }
+    },
+    {
+      "id": "fase2-remarcador-colores-espera-viva",
+      "title": "Remarcador Acumulado R1–R4 y Espera Viva",
+      "subtitle": "Colores por ronda sin texto tachado + espera sin cortina",
+      "pillarId": "ui",
+      "phaseId": "fase-2-piso-1",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "119c86e43",
+      "githubPath": "packages/ui/utils/roundHighlightEngine.ts",
+      "evidence": {
+        "whatIs": "Motor roundHighlightEngine que pinta cambios por ronda (R1–R4) con filtros de inspección y espera viva sin tapar el documento.",
+        "whatIsNot": "No altera el contenido original guardado del plan.",
+        "backing": "packages/ui/utils/roundHighlightEngine.ts · packages/ui/components/Viewer.tsx",
+        "gapsAndGit": "Integrado en main @ 119c86e43.",
+        "verification": "bun test packages/ui/utils/roundHighlightEngine.test.ts en verde."
+      }
+    },
+    {
+      "id": "unified-planner-daemon",
+      "title": "Unified Planner Daemon (/planner)",
+      "subtitle": "1 pestaña multi-repo, identidad worktree y SSE único por origen",
+      "pillarId": "motor",
+      "phaseId": "fase-3-daemon",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "12478955f",
+      "githubPath": "packages/server/planner/router.ts",
+      "evidence": {
+        "whatIs": "Router unificado en el listener persistente de Inbox (/planner), identidad canónica compartida entre Git worktrees enlazados, transporte SSE líder/seguidor (plannerSharedEvents) y ruta /planner en UI.",
+        "whatIsNot": "No mezcla raíces de lectura entre repositorios ni abre pestañas duplicadas cuando ya existe presencia activa.",
+        "backing": "packages/server/planner/router.ts · packages/server/planner/identity.ts · packages/server/planner/client.ts · packages/editor/hooks/useAsisPlanner.ts",
+        "gapsAndGit": "Integrado en main @ 12478955f y bd2dbca61.",
+        "verification": "bun run test:sandbox packages/server/planner/router.test.ts y packages/server/planner/client.test.ts en verde."
+      }
+    },
+    {
+      "id": "chapter-scrubber-and-rounds",
+      "title": "Chapter Scrubber, Timeline y Rondas",
+      "subtitle": "Rail compacto de capítulos, timeline pineado y rondas R1–R4",
+      "pillarId": "ui",
+      "phaseId": "fase-4-planner-rounds",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "3daca3c46",
+      "githubPath": "packages/editor/components/ChapterScrubber.tsx",
+      "evidence": {
+        "whatIs": "ChapterScrubber compacto fijo durante el scroll, Plan Timeline pineado, snapshots de rondas enlazadas a feedback y agrupación por workspace de repositorio.",
+        "whatIsNot": "No bloquea selección, Pinpoint ni arrastre sobre resaltados de ronda.",
+        "backing": "packages/editor/components/ChapterScrubber.tsx · packages/editor/components/AsisWorkspaceSidebar.tsx · packages/server/planner/tab-presence.ts",
+        "gapsAndGit": "Integrado en main @ 3daca3c46 (junto con a39f919d0 y 11f56d4f9).",
+        "verification": "bun test packages/editor/components/ChapterScrubber.test.tsx en verde."
+      }
+    },
+    {
+      "id": "inline-html-svg-embeds",
+      "title": "Widgets HTML/SVG Inline en Markdown",
+      "subtitle": "Frames sandboxed con tokens de tema vivos y anotación in-place",
+      "pillarId": "ui",
+      "phaseId": "fase-5-notes-embeds",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "3288a496e",
+      "githubPath": "packages/ui/components/html-embed/HtmlEmbedBlock.tsx",
+      "evidence": {
+        "whatIs": "Renderizado de bloques HTML y SVG embebidos en planes Markdown dentro de iframes sandboxed con CSP estricta, sincronización de tokens semánticos del tema y anotación directa.",
+        "whatIsNot": "No ejecuta scripts sin sandbox ni omite límites de tamaño y alcance por ronda.",
+        "backing": "packages/core/html-embed.ts · packages/ui/components/html-embed/HtmlEmbedBlock.tsx · packages/server/planner/router.ts",
+        "gapsAndGit": "Integrado en main @ 3288a496e (desde cf18581a6 y c2159858d).",
+        "verification": "bun test packages/core/html-embed.test.ts en verde."
+      }
+    },
+    {
+      "id": "async-approvals-409-guards",
+      "title": "Aprobación Asíncrona y Guardas 409",
+      "subtitle": "gate_superseded, version_conflict, gate_closed y rollback seguro",
+      "pillarId": "motor",
+      "phaseId": "fase-6-async-reading",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "2ffe50fe3",
+      "githubPath": "packages/server/planner/gate-hub.ts",
+      "evidence": {
+        "whatIs": "Aprobaciones asíncronas incluso sin gate CLI activo (eliminando la pérdida por timeout de 6 minutos), detección de conflictos HTTP 409 y rollback limpio si falla el cambio de plan.",
+        "whatIsNot": "No permite sobrescribir silenciosamente una revisión más nueva ni cerrar un gate ajeno.",
+        "backing": "packages/server/planner/gate-hub.ts · packages/server/planner/store.ts · packages/editor/hooks/useAsisPlanner.ts",
+        "gapsAndGit": "Integrado en main @ 2ffe50fe3, b96f5138a y ad24f61f1.",
+        "verification": "bun run test:sandbox packages/server/planner/gate-hub.test.ts en verde."
+      }
+    },
+    {
+      "id": "live-repo-notes-sse",
+      "title": "Notas Vivas por Repo + CLI + Merge 3-Way",
+      "subtitle": "asis notes list|add sincronizado por SSE concept_notes.updated",
+      "pillarId": "metodo",
+      "phaseId": "fase-6-async-reading",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "c8fdab8f0",
+      "githubPath": "apps/hook/server/notes-command.ts",
+      "evidence": {
+        "whatIs": "Notas conceptuales por repositorio accesibles desde AsisNotesPopover y CLI (asis notes list|add), sincronizadas en vivo vía SSE concept_notes.updated con merge 3-way ante conflictos concurrentes.",
+        "whatIsNot": "No pierde ediciones simultáneas ni resuelve rutas fuera del workspace del proyecto.",
+        "backing": "apps/hook/server/notes-command.ts · packages/editor/components/asis-v2/AsisNotesPopover.tsx · packages/server/planner/router.ts",
+        "gapsAndGit": "Integrado en main @ af46a2a8d y c8fdab8f0.",
+        "verification": "bun run test:sandbox apps/hook/server/notes-command.test.ts en verde."
+      }
+    },
+    {
+      "id": "reading-tools-draft-persistence",
+      "title": "Herramientas de Lectura y Borradores por Ronda",
+      "subtitle": "Annotate / Cursor / Highlight, Study Marks, :::question y localStorage",
+      "pillarId": "ui",
+      "phaseId": "fase-6-async-reading",
+      "status": "main",
+      "branch": "main",
+      "commitSha": "cee287134",
+      "githubPath": "packages/editor/hooks/useUnifiedDraftPersistence.ts",
+      "evidence": {
+        "whatIs": "Selector de modo de lectura (Annotate, Cursor, Highlight) en cápsula, marcas de estudio locales (AsisStudyMarks), bloques :::question y persistencia de borradores por ronda con repintado tras recarga.",
+        "whatIsNot": "No mezcla borradores entre rondas distintas ni entre planes diferentes.",
+        "backing": "packages/editor/components/asis-v2/AsisDecisionCapsule.tsx · packages/editor/components/asis-v2/AsisStudyMarks.tsx · packages/editor/hooks/useUnifiedDraftPersistence.ts",
+        "gapsAndGit": "Integrado en main @ e413bdaf1, cee287134 y 0c0d1face.",
+        "verification": "bun test packages/editor/hooks/useUnifiedDraftPersistence.test.ts en verde."
       }
     }
   ]

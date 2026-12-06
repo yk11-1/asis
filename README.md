@@ -1,59 +1,73 @@
-# asis
+# Asis
 
-Local-first plan review, code review, and annotation for agent workflows.
+Local-first visual plan review, code review, and annotation workspace for AI coding agents.
 
-## What Asis adds
+## What makes Asis different
 
-1. **Unified Planner.** Review plans across repositories and linked Git worktrees in one `/planner` tab. For example, run the Inbox with `ASIS_PLANNER_PORT=45283` to use `http://localhost:45283/planner`.
-2. **One active gate per plan.** The Planner rejects stale decisions with HTTP `409`. A newer gate returns `gate_superseded`, an outdated revision returns `version_conflict`, and an already closed gate returns `gate_closed`.
-3. **One plan per thread across agent handoffs.** The plan and its rounds live on disk under a stable `planId`. Copy the Checkpoint from the plan and use `asis plan bind <planId>` in the replacement thread to continue after switching accounts or models.
-4. **Direct feedback to T3 Code.** Planner can deliver feedback to the bound T3 Code thread. SHA-256 deduplicates identical plan rounds, idempotent feedback requests avoid repeat delivery, and `--applied-feedback <ref>` records which feedback a revision addresses.
-5. **Pinned Plan Timeline and Context Tree v2.** The Plan Timeline stays pinned in the Planner. The bottom-up Context Tree uses [`.asis/tree.json`](.asis/tree.json) and [`.asis/TREE.md`](.asis/TREE.md), with zoom anchored to the cursor.
-6. **Local-first privacy.** Local plan review and offline export run without external requests. Telemetry and upstream automatic updates are disabled. A Guided Review exports as one self-contained HTML file.
-7. **Papel Puro and Iconoir.** The default theme is high-contrast and monochrome. Planner controls use Iconoir throughout, with zero emoji in the interface chrome.
-8. **Isolated installation and ownership.** The Asis installer keeps its state under `~/.local/share/asis`, records owned artifacts in an installation manifest, and generates deterministic `asis-*` skills for coexistence with other installs.
+- **Unified Planner (`/planner`):** Review plans across repositories and linked Git worktrees in one browser tab over a persistent loopback daemon, with a repository-grouped workspace switcher and shared single-origin SSE transport.
+- **Asynchronous approvals & concurrency guards:** Approve or request revisions without a 6-minute hook timeout loss. Concurrent updates are protected by HTTP `409` guards (`gate_superseded`, `version_conflict`, `gate_closed`).
+- **Live repository notes:** Persist per-repository concept notes (`asis notes list|add`) synced across clients over SSE (`concept_notes.updated`) with 3-way merge on concurrent edits.
+- **Interactive inline HTML/SVG widgets:** Render sandboxed HTML/SVG widgets inside Markdown with live semantic theme tokens and in-place annotation, paired with a compact Chapter Scrubber and pinned Plan Timeline.
+- **High-contrast reading tools & draft persistence:** Switch between `Annotate`, `Cursor`, and `Highlight`, capture local study marks, answer `:::question` blocks, and keep round-scoped drafts across reloads.
+- **Local-first privacy:** Zero telemetry, no external upload defaults, offline single-file Guided Review HTML export, and the Papel Puro high-contrast monochrome default theme.
 
-## Quick usage
+## Quick start (from source)
 
-```sh
-asis annotate path/to/plan.md --gate --json
-asis plan bind 'YOUR_PLAN_ID'
-asis review
-asis inbox
-asis generate-asis-skills --out ./asis-skills
-```
-
-Replace `YOUR_PLAN_ID` with the ID from the Planner. Pass `--thread <id>` if the CLI cannot detect the current thread.
-
-## Configuration
-
-| Variable | Purpose | Compatibility fallback |
-| --- | --- | --- |
-| `ASIS_DATA_DIR` | Directory for plans, history, and configuration | `PLANNOTATOR_DATA_DIR` |
-| `ASIS_BROWSER` | Browser executable used to open sessions | `PLANNOTATOR_BROWSER` |
-| `ASIS_PORT` | Port for standalone review and annotation sessions | `PLANNOTATOR_PORT` |
-| `ASIS_PLANNER_PORT` | Preferred port for the shared Inbox and Planner listener. Defaults to `19480` for a fresh listener. | |
-
-## Development and build
-
-From the repository root, use Bun and build review before the hook.
+Requires [Bun](https://bun.sh/). Build the UI bundle before the hook server, then compile the standalone CLI:
 
 ```sh
 bun install
-bun run --cwd apps/review build && bun run build:hook
+bun run build
 bun build apps/hook/server/index.ts --compile --no-compile-autoload-bunfig \
-  --define '__CLI_VERSION__="0.29.3"' --outfile ./dist/asis
+  --define '__CLI_VERSION__="0.1.0"' --outfile ./dist/asis
+```
+
+Run plan annotation, diff review, Unified Planner inbox, or repository notes:
+
+```sh
+# Open a plan in the Unified Planner and wait for approval or feedback JSON
+./dist/asis annotate path/to/plan.md --gate --json
+
+# Review working-tree or branch diffs in the browser
+./dist/asis review
+
+# Start or open the persistent Inbox and Unified Planner listener
+./dist/asis inbox
+
+# List or add repository-scoped concept notes
+./dist/asis notes list
+./dist/asis notes add --title "Auth flow" --body "Tokens stay local."
+```
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `ASIS_DATA_DIR` | Directory for plans, rounds, history, and configuration (`asis data-dir` prints the resolved path) |
+| `ASIS_BROWSER` | Browser executable used when opening review and planner sessions |
+| `ASIS_PORT` | Port for standalone review and annotation sessions |
+| `ASIS_PLANNER_PORT` | Preferred loopback port for the shared Inbox and Unified Planner listener (defaults to `19480`) |
+
+See [Custom Reviews](docs/custom-reviews.md) for skill-based code reviews and [Vim Controls](docs/vim-controls.md) for keyboard navigation.
+
+## Development & tests
+
+Build order is `build:review` before `build:hook` (`bun run build` runs both). Run typechecks and sandboxed tests so test runs never touch your real home directory or live Inbox:
+
+```sh
 bun run typecheck
 bun run test:sandbox packages/server/planner/router.test.ts
 ```
+
+For the live repository roadmap and architecture chronicle, see [`.asis/TREE.md`](.asis/TREE.md).
 
 ## Repository structure
 
 | Directory | Contents |
 | --- | --- |
-| `apps/` (5) | `guides-show` (offline viewer build), `hook`, `inbox`, `review`, `skills` |
+| `apps/` (5) | `guides-show` (offline viewer), `hook` (CLI & hook server), `inbox`, `review`, `skills` |
 | `packages/` (12) | `ai`, `core`, `editor`, `guide-viewer`, `inbox`, `review-editor`, `server`, `shared`, `system`, `t3-code`, `ui`, `vendor-pierre-layouts` |
 
-## License and attribution
+## License
 
-Asis is a fork of Plannotator v0.29.3, dual-licensed under Apache-2.0 OR MIT. See [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT), and [NOTICE](NOTICE).
+Licensed under the [Apache License 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) for third-party and upstream attributions.
