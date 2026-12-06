@@ -99,8 +99,8 @@ describe("1. Git worktree consolidation and thread isolation", () => {
       cwd, markdown: `# Plan ${index}\n`, threadId: index < 5 ? `asis_${index}` : `beta_${index}`,
     }));
     submissions.push(
-      { cwd: beta.worktrees[0], markdown: "# Verel\n", threadId: "thread_verel" },
-      { cwd: beta.worktrees[0], markdown: "# Navidad\n", threadId: "thread_navidad" },
+      { cwd: beta.worktrees[0], markdown: "# Alpha\n", threadId: "thread_alpha" },
+      { cwd: beta.worktrees[0], markdown: "# Gamma\n", threadId: "thread_gamma" },
     );
     for (const cwd of checkouts) {
       mkdirSync(join(cwd, ".harness"), { recursive: true });
@@ -126,9 +126,9 @@ describe("1. Git worktree consolidation and thread isolation", () => {
     expect(projects).toContainEqual(expect.objectContaining({ id: asisId, canonicalRoot: realpathSync(asis.root), planCount: 5 }));
     expect(projects).toContainEqual(expect.objectContaining({ id: betaId, canonicalRoot: realpathSync(beta.root), planCount: 5 }));
     const { plans } = await listPlans(target, `?projectId=${encodeURIComponent(betaId)}`);
-    const [verel, navidad] = receipts.slice(-2);
-    expect(verel.planId).not.toBe(navidad.planId);
-    for (const [gate, threadId, source] of [[verel, "thread_verel", "# Verel\n"], [navidad, "thread_navidad", "# Navidad\n"]] as const) {
+    const [alpha, gamma] = receipts.slice(-2);
+    expect(alpha.planId).not.toBe(gamma.planId);
+    for (const [gate, threadId, source] of [[alpha, "thread_alpha", "# Alpha\n"], [gamma, "thread_gamma", "# Gamma\n"]] as const) {
       expect(plans).toContainEqual(expect.objectContaining({ id: gate.planId, relativePath: fixturePath, threadBindings: [threadId] }));
       const { rounds, currentRound } = await planDetails(target, gate.planId);
       expect(rounds).toHaveLength(1);

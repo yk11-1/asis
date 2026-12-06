@@ -92,23 +92,23 @@ async function setInputValue(
 
 const SAMPLE_BRANCHES: AsisV2BranchItem[] = [
   {
-    name: 'feat/migracion-vercel',
+    name: 'feat/edge-rollout',
     base: 'main',
-    agent: 'Codex Sol 6.2',
+    agent: 'Codex Agent',
     status: 'waiting',
     sha: '721ccf0',
-    worktreePath: '/tmp/wt/vercel',
+    worktreePath: '/tmp/wt/edge',
   },
   {
-    name: 'feat/vercel-dns',
-    base: 'feat/migracion-vercel',
-    agent: 'Codex Sol 6.2',
+    name: 'feat/edge-dns',
+    base: 'feat/edge-rollout',
+    agent: 'Codex Agent',
     status: 'tests ok',
   },
   {
-    name: 'feat/vercel-env',
-    base: 'feat/migracion-vercel',
-    agent: 'Codex Sol 6.2',
+    name: 'feat/edge-env',
+    base: 'feat/edge-rollout',
+    agent: 'Codex Agent',
     status: 'running',
   },
 ];
@@ -124,12 +124,12 @@ const SAMPLE_PLANS: AsisV2PlanSummary[] = [
     status: 'waiting',
     pinned: true,
     branches: SAMPLE_BRANCHES,
-    skillNames: ['orquestador-esceptico', 'agentes-rompedores'],
+    skillNames: ['demo-orchestrator', 'demo-breakers'],
     sessionOwnerLabel: 'codex · T3',
   },
   {
     id: 'plan-2',
-    title: 'Migración DNS',
+    title: 'DNS Rollout',
     projectId: 'proj-beta',
     projectName: 'acme-app',
     version: 2,
@@ -153,18 +153,18 @@ const SAMPLE_PLANS: AsisV2PlanSummary[] = [
 
 const SAMPLE_SKILLS: SkillCatalogEntry[] = [
   {
-    name: 'orquestador-esceptico',
+    name: 'demo-orchestrator',
     root: 'claude',
     description: 'Cuestiona supuestos antes de editar.',
     humanOnly: false,
-    dir: '/skills/orquestador-esceptico',
+    dir: '/skills/demo-orchestrator',
   },
   {
-    name: 'agentes-rompedores',
+    name: 'demo-breakers',
     root: 'plannotator',
     description: 'Ejecuta breakers reales en sandbox.',
     humanOnly: true,
-    dir: '/skills/agentes-rompedores',
+    dir: '/skills/demo-breakers',
   },
   {
     name: 'catalogo-extra',
@@ -367,7 +367,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(card.querySelector('[role="option"]')).toBeNull();
     await press(beta, 'Enter');
     expect(card.querySelector('.asis-v2-workspace-name')?.textContent).toBe('asis · proj-beta');
-    expect(document.activeElement?.textContent).toContain('Migración DNS');
+    expect(document.activeElement?.textContent).toContain('DNS Rollout');
     expect(card.textContent).toContain('Sin planes archivados.');
     await press(document.activeElement!, 'ArrowLeft');
     expect(document.activeElement?.textContent).toContain('asis · proj-beta');
@@ -517,7 +517,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
           />
           <AsisSkillsView
             planTitle="🐙 Bloque 1 Backend"
-            markdown="Usamos /orquestador-esceptico en este plan."
+            markdown="Usamos /demo-orchestrator en este plan."
             initialCatalog={SAMPLE_SKILLS}
           />
           <AsisGitPanelView
@@ -661,7 +661,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
         onSelectPlan={() => {}}
         onOpenSettings={() => {}}
         activeSkillCount={4}
-        activeSkillNames={['asis-visual-explainer', 'asis-review', 'plane-daily', 'cua-driver']}
+        activeSkillNames={['asis-visual-explainer', 'asis-review', 'demo-skill', 'demo-driver']}
         branchCount={3}
         branchNames={['feat/planner-visual-embeds-rail', 'main', 't3/notes']}
         treeNodeCount={9}
@@ -681,7 +681,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     const hoverExpectations = [
       { selector: '[data-asis-view="plan"]', target: 'plan', heading: 'Plan', pill: 'v3', detail: '🐙 Bloque 1 Backend' },
       { selector: '[data-asis-view="tree"]', target: 'tree', heading: 'Árbol de Contexto', pill: '9 nodos', detail: 'Mapa de secciones y dependencias' },
-      { selector: '[data-asis-view="skills"]', target: 'skills', heading: 'Skills del Plan', pill: '4 activas', detail: 'asis-visual-explainer · asis-review · plane-daily +1' },
+      { selector: '[data-asis-view="skills"]', target: 'skills', heading: 'Skills del Plan', pill: '4 activas', detail: 'asis-visual-explainer · asis-review · demo-skill +1' },
       { selector: '[data-asis-view="git"]', target: 'git', heading: 'Git · Push & Merge', pill: '3 ramas', detail: 'feat/planner-visual-embeds-rail · main +1' },
       { selector: '[data-asis-active-plans-trigger="true"]', target: 'plans', heading: 'Planes activos', pill: '2 activos', detail: 'asis' },
       { selector: '[data-asis-open-settings="true"]', target: 'settings', heading: 'Configuración', pill: 'SSE', detail: 'Tema Papel Puro y preferencias' },
@@ -749,7 +749,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
 
     const container = await mount(
       <AsisPlanHeaderBar
-        title="Migración Vercel"
+        title="Edge Rollout"
         projectName="acme-app"
         planId="plan-1"
         version={2}
@@ -776,12 +776,12 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(container.querySelector('.asis-v2-branch-status')).toBeNull();
     expect(container.querySelector('[data-asis-branch-status="true"]')).toBeNull();
     expect(container.querySelector<HTMLElement>('.asis-v2-doc-title')?.getAttribute('title')).toBe(
-      'Migración Vercel · acme-app',
+      'Edge Rollout · acme-app',
     );
 
     // Branch pill displays multi-branch (+2) label and version
     const branchBtn = container.querySelector<HTMLButtonElement>('[data-asis-branch-pill="true"]')!;
-    expect(branchBtn.textContent).toContain('feat/migracion-vercel (+2) · v2');
+    expect(branchBtn.textContent).toContain('feat/edge-rollout (+2) · v2');
     expect(branchBtn.getAttribute('aria-expanded')).toBe('false');
     expect(branchBtn.classList.contains('is-conflict')).toBe(false);
 
@@ -792,8 +792,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(branchBtn.getAttribute('aria-expanded')).toBe('true');
     const popover = container.querySelector('[data-asis-branch-popover="true"]')!;
     expect(popover).not.toBeNull();
-    expect(popover.textContent).toContain('feat/vercel-dns');
-    expect(popover.textContent).toContain('feat/vercel-env');
+    expect(popover.textContent).toContain('feat/edge-dns');
+    expect(popover.textContent).toContain('feat/edge-env');
 
     // Escape closes popover and restores focus to branch button
     await act(async () => {
@@ -822,8 +822,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(renameInput).not.toBeNull();
     expect(document.activeElement).toBe(renameInput);
     expect(renameInput.selectionStart).toBe(0);
-    expect(renameInput.selectionEnd).toBe('Migración Vercel'.length);
-    await setInputValue(renameInput, 'Migración Vercel v2');
+    expect(renameInput.selectionEnd).toBe('Edge Rollout'.length);
+    await setInputValue(renameInput, 'Edge Rollout v2');
     // IME composition ignores Enter
     await act(async () => {
       renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
@@ -832,7 +832,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     await act(async () => {
       renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(renamed).toEqual(['Migración Vercel v2']);
+    expect(renamed).toEqual(['Edge Rollout v2']);
 
     // Escape cancels without saving and restores focus
     const title = container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!;
@@ -843,9 +843,9 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     await act(async () => {
       cancelInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
-    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Migración Vercel');
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Edge Rollout');
     expect(document.activeElement).toBe(container.querySelector<HTMLButtonElement>('button[data-asis-user-title]'));
-    expect(renamed).toEqual(['Migración Vercel v2']);
+    expect(renamed).toEqual(['Edge Rollout v2']);
 
     // Blur cancels without saving
     await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
@@ -855,8 +855,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       blurInput.blur();
     });
     expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
-    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Migración Vercel');
-    expect(renamed).toEqual(['Migración Vercel v2']);
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Edge Rollout');
+    expect(renamed).toEqual(['Edge Rollout v2']);
 
     // Switching planId cancels an in-progress rename without calling onRenameTitle
     await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
@@ -880,13 +880,13 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     await settle();
     expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
     expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Otro Plan');
-    expect(renamed).toEqual(['Migración Vercel v2']);
+    expect(renamed).toEqual(['Edge Rollout v2']);
 
     // Conflict state marks the single-line branch pill without adding a second status row
     await act(async () => {
       root?.render(
         <AsisPlanHeaderBar
-          title="Migración Vercel"
+          title="Edge Rollout"
           projectName="acme-app"
           planId="plan-1"
           version={3}
@@ -1108,7 +1108,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       <div>
         <AsisSkillsView
           planTitle="Bloque 2 UI"
-          markdown="Aplicamos /orquestador-esceptico y $agentes-rompedores."
+          markdown="Aplicamos /demo-orchestrator y $demo-breakers."
           initialCatalog={SAMPLE_SKILLS}
         />
         <AsisGitPanelView
@@ -1135,8 +1135,8 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
 
     // Git view renders branch tree and explicitly disabled Bloque 1.5 controls (zero fake push)
     const gitView = container.querySelector('[data-asis-git-view="true"]')!;
-    expect(gitView.textContent).toContain('feat/migracion-vercel');
-    expect(gitView.textContent).toContain('feat/vercel-dns');
+    expect(gitView.textContent).toContain('feat/edge-rollout');
+    expect(gitView.textContent).toContain('feat/edge-dns');
     const groupBtn = gitView.querySelector<HTMLButtonElement>('[data-asis-git-group-btn="true"]')!;
     const pushBtn = gitView.querySelector<HTMLButtonElement>('[data-asis-git-push-btn="true"]')!;
     expect(groupBtn.disabled).toBe(true);
@@ -1511,7 +1511,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       id: 'gate-1',
       planId: 'plan-99',
       projectName: 'acme-app',
-      planTitle: 'Migración R2',
+      planTitle: 'Storage Sync',
       version: 3,
     };
 
@@ -1556,7 +1556,7 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
       });
       await settle();
       expect(created).toHaveLength(1);
-      expect(created[0].title).toBe('acme-app · Migración R2 (v3)');
+      expect(created[0].title).toBe('acme-app · Storage Sync (v3)');
       expect(created[0].options).toEqual({
         body: 'Esperando feedback en Asis',
         tag: 'asis-gate-gate-1',
