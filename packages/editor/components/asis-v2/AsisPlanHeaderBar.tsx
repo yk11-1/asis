@@ -188,6 +188,21 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
     }
   }, [isRenaming]);
 
+  // Cancel inline rename on pointerdown outside the input (keeps rename open on OS overlays like Super+. emoji picker)
+  useEffect(() => {
+    if (!isRenaming) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && renameInputRef.current?.contains(target)) return;
+      setRenameTarget(null);
+      setRenameDraft(title);
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [isRenaming, title]);
+
   // Close branch popover on outside click or Escape (with focus restore)
   useEffect(() => {
     if (!popoverOpen) return;
@@ -244,6 +259,16 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
     setRenameDraft(title);
   };
 
+  const handleRenameBlur = (event: React.FocusEvent<HTMLInputElement>) => {
+    // Only cancel on blur when focus explicitly moves to another in-page element (e.g. Tab).
+    // Window-level blurs (Super+. emoji picker, IME popups, window switch) have relatedTarget === null
+    // and must keep the input open; outside clicks are handled by the document pointerdown listener.
+    if (!event.relatedTarget) {
+      return;
+    }
+    cancelRename();
+  };
+
   const branchPillTitle = isConflict
     ? `v${version} disponible`
     : (statusLabel ?? status);
@@ -264,7 +289,7 @@ export const AsisPlanHeaderBar: React.FC<AsisPlanHeaderBarProps> = ({
             value={renameDraft}
             aria-label="Editar título del plan"
             onChange={(event) => setRenameDraft(event.target.value)}
-            onBlur={cancelRename}
+            onBlur={handleRenameBlur}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === 'Enter') {

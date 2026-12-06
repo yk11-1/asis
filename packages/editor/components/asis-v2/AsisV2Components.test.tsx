@@ -847,12 +847,31 @@ describe.if(hasDom)('Asis Bloque 2 components (asis-v2)', () => {
     expect(document.activeElement).toBe(container.querySelector<HTMLButtonElement>('button[data-asis-user-title]'));
     expect(renamed).toEqual(['Edge Rollout v2']);
 
-    // Blur cancels without saving
+    // Window blur (e.g. OS emoji picker via Super+., relatedTarget === null) keeps rename input open and preserves draft
     await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
-    const blurInput = container.querySelector<HTMLInputElement>('.asis-v2-title-input')!;
-    await setInputValue(blurInput, 'Blur discarded title');
+    const emojiInput = container.querySelector<HTMLInputElement>('.asis-v2-title-input')!;
+    await setInputValue(emojiInput, 'Edge Rollout 🚀');
     await act(async () => {
-      blurInput.blur();
+      emojiInput.blur();
+    });
+    const stillOpenInput = container.querySelector<HTMLInputElement>('input.asis-v2-title-input');
+    expect(stillOpenInput).not.toBeNull();
+    expect(stillOpenInput?.value).toBe('Edge Rollout 🚀');
+
+    // Outside pointerdown cancels without saving
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    });
+    expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
+    expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Edge Rollout');
+    expect(renamed).toEqual(['Edge Rollout v2']);
+
+    // Blur to another in-page focusable element (e.g. Tab) cancels without saving
+    await act(async () => container.querySelector<HTMLButtonElement>('button[data-asis-user-title]')!.click());
+    const tabInput = container.querySelector<HTMLInputElement>('.asis-v2-title-input')!;
+    await setInputValue(tabInput, 'Tab discarded title');
+    await act(async () => {
+      branchBtn.focus();
     });
     expect(container.querySelector('input.asis-v2-title-input')).toBeNull();
     expect(container.querySelector('[data-asis-user-title]')?.textContent).toBe('Edge Rollout');
