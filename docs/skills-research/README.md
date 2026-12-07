@@ -14,6 +14,7 @@ Durable engineering reference for creating, evaluating, and governing Agent Skil
 | [`02-ecosystem-skills-sh-and-practitioners.md`](./02-ecosystem-skills-sh-and-practitioners.md) | `skills.sh` audit, Level-1 source inspection of 14 flagship repos (`superpowers`, `gstack`, `mattpocock/skills`, `spec-kit`, `OpenSpec`, `compound-engineering`, `vercel-labs`, etc.), Reddit/HN/forum field study. | Other engineers hit the exact same *order + unknown-unknowns* wall (*premature commitment*, *hallucinated tool use*, *handoff compression*, *gate gaming*). Public marketplaces (`skills.sh`) carry heavy slop and supply-chain risk (`51.4%` alerts in top 10k). |
 | [`03-yc-backed-skill-and-harness-products.md`](./03-yc-backed-skill-and-harness-products.md) | ExploreYC audit (`3/5` quota used) + `yc-oss/api` (`2,062` companies, `$500k+` YC floor) + primary audit of 20 YC startups & `yc-software/qm` (YC Labs). | **Zero** high-traction YC products sell a text skill as judge. Convergent 3-layer stack: `SKILL.md` as trigger ergonomics → harness/protocol at boundary (default-branch policies, deterministic authority) → real execution/sandboxes/state diffs. |
 | [`04-frontier-evals-and-skill-vs-protocol.md`](./04-frontier-evals-and-skill-vs-protocol.md) | 2025–2026 frontier benchmarks (`SkillsBench`, `SWE-Skills-Bench`, ETH Zurich, DeepMind `XYEval`, Scale `HiL-Bench`, `gstack-evals`), A/B eval methodology, cognitive ergonomics (short working memory / ADHD). | Standalone questioning skills yield **`+0.0 pp`** at **`5.3×–8.8×` cost** and worse calibration on healthy plans (`geva-402`). The winning architecture is **RO probes (`<3s`, `$0`) + Step-0 planning protocol + optional 1–3 line lens**, capped to **3 short blocks** and an explicit **`"clean floor, proceed"`** exit. |
+| [`05-planning-order-and-consequence-analysis.md`](./05-planning-order-and-consequence-analysis.md) | Why rich research still fails at ordering, Riskiest Assumption First / Hardest-First Vertical Tracer (`arXiv:2606.27045v2`, Hartwig Grabowski), Decision Dependency DAGs & invalidation, Reversibility (One-Way vs Two-Way Doors), Value of Information (VoI), *Procedural Collapse* & null hypothesis on risk theater. | Having full research does **not** fix planning order: agents ignore `55%–78%` of long plans (`~0%` >7 steps), more thinking without evidence hurts calibration (`48.7%` vs `89.3%`), and current DAG tools lack backward invalidation. Winning 5 primitives: **VoI stop rule + ≤3–5 root decisions (`Aporia`) + Slice #1 vertical tracer + `default=reversible` with 5-line block only on One-Way Doors + explicit `Strict` invalidation edges & `Status: Rejected` memory**. |
 
 ---
 
@@ -75,3 +76,20 @@ When working with **frontier models at maximum effort**, adding a standalone que
    - Include **25%–50% clean/healthy cases** alongside real failure cases to measure false alarm rate and calibration (Brier/AUC).
    - Grade via deterministic checks + trace inspection (did probes run? any covert reverted edits?) + cross-family judge (`A/B` and `B/A` double-order) when human/semantic judgment is required.
    - **Cut rule:** if the skill ties or loses against `none` or the 1–3 line lens — or after a new frontier model absorbs a *capability-uplift* skill — **delete or shrink it**.
+
+---
+
+## 4. Turning Rich Research into Execution Order & Consequences (`05`)
+
+Having complete research in context does **not** guarantee the right execution order: agents ignore `55%–78%` of long declared plans (`~0%` past 7 steps), extra thinking without new evidence degrades calibration (`48.7%` vs `89.3%`), and multi-level walls of text trigger human *Procedural Collapse*.
+
+### Five Proven Ordering Primitives (for a Clean Coordinator)
+
+1. **Factual Research Separated from Goal + VoI Stopping Rule:** delegate factual discovery without pre-injecting the target architecture; ask/probe further **only** if the answer changes a concrete next decision (`DIVA` `-75%` regret; `REVOIR` `11×` fewer questions). Otherwise stop (`"clean floor, proceed"`).
+2. **Frontier of ≤3–5 Root Decisions (`Aporia`):** translate research into only the `≤3–5` root decisions that invalidate ≥2 downstream steps — binary/options + recommended default + what breaks if wrong (`13.5×` decisions surfaced, `5×` less misalignment).
+3. **Slice #1 = Hardest-First Vertical Tracer Bullet:** forbid horizontal layer plans (*DB → API → UI*); Step 1 must slice end-to-end through the riskiest unknown against real infra/commands with an executable gate (`arXiv:2606.27045v2` Hartwig Grabowski; `Skeleton Coding` `-48.4%` error).
+4. **Reversibility Default (`default = reversible`) + 5-Line Block Only on One-Way Doors:** try to convert irreversible actions into two-way doors first (worktree, `--dry-run`, flag, rollback migration); attach the 5-line block (`DECISION`, `DOOR`, `INFO`, `FALSIFY`, `REVERSE`) **only** to remaining One-Way Doors (`29/29` catches with `9/1,209` friction).
+5. **`Strict` Invalidation Edges + `Status: Rejected` Memory:** explicitly record which downstream steps become `STALE` if a root decision changes (enforced in a deterministic tracker, not passive prose) and preserve rejected options with `"Reconsider only if..."` triggers.
+
+**Explicitly Discard:** 5×5 risk matrices (`ESREL 2026`), multi-phase theatrical pre-mortems (`Flores 2026-11`: `48%` vs `66%` with 1 sentence), 500–1,000-line PRDs (`Specflow` `0/100` PRs), and unbounded "be paranoid / list all risks" prompts (`ParanoiaEval` `+68.7 pp` useless defense).
+
