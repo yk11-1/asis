@@ -7,4 +7,5 @@ export * from "./feedback.ts";
 export * from "./sse.ts";
 export * from "./router.ts";
 export * from "./client.ts";
+export * from "./registry.ts";
 export * from "./unified-hook.ts";
