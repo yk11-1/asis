@@ -118,7 +118,7 @@ const cliSubcommands = new Set<string>([
   ...Object.keys(SUBCOMMAND_HELP_ALIASES),
 ]);
 for (const m of formatTopLevelHelp().matchAll(
-  /^ {2}plannotator ([a-z][a-z0-9-]*)/gm,
+  /^ {2}(?:asis|plannotator) ([a-z][a-z0-9-]*)/gm,
 )) {
   cliSubcommands.add(m[1]);
 }
@@ -139,11 +139,11 @@ const annotateSkillDoc = readFileSync(ANNOTATE_SKILL_MD_PATH, "utf-8");
 function documentedSubcommandsOf(doc: string): Set<string> {
   const subs = new Set<string>();
   for (const fence of doc.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
-    for (const m of fence[1].matchAll(/^\s*plannotator\s+([a-z][a-z0-9-]*)/gm)) {
+    for (const m of fence[1].matchAll(/^\s*(?:asis|plannotator)\s+([a-z][a-z0-9-]*)/gm)) {
       subs.add(m[1]);
     }
   }
-  for (const m of doc.matchAll(/(?<!`)`plannotator ([a-z][a-z0-9-]*) --help`/g)) {
+  for (const m of doc.matchAll(/(?<!`)`(?:asis|plannotator) ([a-z][a-z0-9-]*) --help`/g)) {
     subs.add(m[1]);
   }
   return subs;
@@ -230,51 +230,59 @@ describe("plannotator knowledge skill freshness", () => {
   test("no user-facing CLI subcommand is missing from the skill", () => {
     // The user-facing surface is what cli.ts publishes help for (plus its
     // aliases and the top-level usage lines). Internal dispatch-only
-    // subcommands (opencode-*, copilot-plan, install-runtime) are exempt, and
-    // so are unreleased ones (HIDDEN_SUBCOMMANDS; see the next test).
+    // subcommands (opencode-*, copilot-plan, install-runtime) are exempt,
+    // unreleased/hidden ones are exempt (HIDDEN_SUBCOMMANDS), and Asis-native
+    // subcommands (daemon, plan) are outside the upstream Plannotator SKILL.md.
+    const asisNativeSubcommands = new Set(["daemon", "plan"]);
     const userFacing = new Set<string>([
       ...Object.keys(SUBCOMMAND_HELP),
       ...Object.keys(SUBCOMMAND_HELP_ALIASES),
     ]);
     for (const m of formatTopLevelHelp().matchAll(
-      /^ {2}plannotator ([a-z][a-z0-9-]*)/gm,
+      /^ {2}(?:asis|plannotator) ([a-z][a-z0-9-]*)/gm,
     )) {
       userFacing.add(m[1]);
     }
     for (const sub of HIDDEN_SUBCOMMANDS) userFacing.delete(sub);
+    for (const sub of asisNativeSubcommands) userFacing.delete(sub);
     expect(userFacing.size).toBeGreaterThanOrEqual(8);
     for (const sub of userFacing) {
       expect(
         documentedSubcommands.has(sub),
-        `CLI subcommand \`plannotator ${sub}\` is not documented in apps/skills/core/plannotator/SKILL.md — add it (a fenced \`plannotator ${sub}\` usage line)`,
+        `CLI subcommand \`asis ${sub}\` is not documented in apps/skills/core/plannotator/SKILL.md — add it (a fenced \`plannotator ${sub}\` usage line)`,
       ).toBe(true);
     }
   });
 
-  // Every way a hidden subcommand can leak, for one name. Separate from the
-  // test so the check can be driven with a set other than HIDDEN_SUBCOMMANDS,
-  // which is empty while nothing is unreleased.
+  // Truly unreleased Plannotator subcommands must stay out of BOTH the
+  // upstream SKILL.md and `asis --help`. Legacy Plannotator subcommands hidden
+  // in Asis (`inbox`, `archive`, `guide`, etc.) are still documented in the
+  // upstream SKILL.md for compatibility, but must stay out of `asis --help`.
+  const UNRELEASED_SUBCOMMANDS = ["t3-hook", "shape", "system", "plans"] as const;
+
   function hiddenSubcommandLeaks(sub: string): string[] {
     const leaks: string[] = [];
     if (!(sub in SUBCOMMAND_HELP)) {
       leaks.push(`HIDDEN_SUBCOMMANDS names \`${sub}\`, which has no SUBCOMMAND_HELP entry — remove it from the set`);
     }
     if (documentedSubcommands.has(sub) || skillDoc.toLowerCase().includes(`plannotator ${sub}`)) {
-      leaks.push(`\`plannotator ${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but apps/skills/core/plannotator/SKILL.md documents it`);
+      leaks.push(`\`${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but apps/skills/core/plannotator/SKILL.md documents it`);
     }
-    if (formatTopLevelHelp().includes(`plannotator ${sub}`)) {
-      leaks.push(`\`plannotator ${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but \`plannotator --help\` lists it`);
+    if (formatTopLevelHelp().includes(`asis ${sub}`) || formatTopLevelHelp().includes(`plannotator ${sub}`)) {
+      leaks.push(`\`${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but \`asis --help\` lists it`);
     }
     return leaks;
   }
 
   test("unreleased subcommands stay out of the skill and the top-level help", () => {
-    // What regresses: someone documents a hidden subcommand and agents start
-    // running it, or it leaks into `plannotator --help`. A hidden entry must
-    // also still be a real subcommand, so a stale name in the set cannot make
-    // this pass vacuously.
-    for (const sub of HIDDEN_SUBCOMMANDS) {
+    for (const sub of UNRELEASED_SUBCOMMANDS) {
+      expect(HIDDEN_SUBCOMMANDS.has(sub)).toBe(true);
       expect(hiddenSubcommandLeaks(sub)).toEqual([]);
+    }
+    for (const sub of HIDDEN_SUBCOMMANDS) {
+      expect(sub in SUBCOMMAND_HELP).toBe(true);
+      expect(formatTopLevelHelp()).not.toContain(`asis ${sub}`);
+      expect(formatTopLevelHelp()).not.toContain(`plannotator ${sub}`);
     }
     // The check itself must still bite: a released, documented subcommand
     // reads as leaked in both places, and a name with no help entry as stale.
@@ -282,10 +290,26 @@ describe("plannotator knowledge skill freshness", () => {
     expect(hiddenSubcommandLeaks("no-such-subcommand")).toHaveLength(1);
   });
 
-  test("the Inbox is released: in the top-level help and the skill", () => {
-    // It was the hidden subcommand until launch; nothing hides it now.
-    expect(HIDDEN_SUBCOMMANDS.has("inbox")).toBe(false);
-    expect(formatTopLevelHelp()).toContain("plannotator inbox mcp");
+  test("visible Asis commands exist in the CLI and legacy commands stay hidden from top-level help", () => {
+    expect(HIDDEN_SUBCOMMANDS.has("daemon")).toBe(false);
+    expect(HIDDEN_SUBCOMMANDS.has("plan")).toBe(false);
+    expect(HIDDEN_SUBCOMMANDS.has("inbox")).toBe(true);
+    for (const sub of [
+      "daemon",
+      "annotate",
+      "plan",
+      "notes",
+      "review",
+      "annotate-last",
+      "last",
+      "sessions",
+      "theme",
+      "data-dir",
+      "uninstall",
+    ]) {
+      expect(cliSubcommands.has(sub)).toBe(true);
+      expect(formatTopLevelHelp()).toContain(`asis ${sub}`);
+    }
     expect(documentedSubcommands.has("inbox")).toBe(true);
   });
 });

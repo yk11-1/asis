@@ -98,9 +98,9 @@ export function formatUnknownSubcommandError(subcommand: string): string {
   const suggestion = findClosestSubcommand(subcommand);
   return [
     `Unknown command: ${subcommand}`,
-    ...(suggestion ? ["", `Did you mean 'plannotator ${suggestion}'?`] : []),
+    ...(suggestion ? ["", `Did you mean 'asis ${suggestion}'?`] : []),
     "",
-    "Run 'plannotator --help' for the list of commands.",
+    "Run 'asis --help' for the list of commands.",
   ].join("\n");
 }
 

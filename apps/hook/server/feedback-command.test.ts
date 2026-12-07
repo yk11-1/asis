@@ -144,7 +144,7 @@ describe("parseFeedbackCommand", () => {
     expect(parseFeedbackCommand(["hi", "--contact"]).ok).toBe(false);
   });
 
-  test("is listed in the top-level help", () => {
-    expect(formatTopLevelHelp()).toContain("plannotator feedback");
+  test("is hidden from the top-level help", () => {
+    expect(formatTopLevelHelp()).not.toContain("asis feedback");
   });
 });

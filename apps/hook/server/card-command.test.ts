@@ -187,15 +187,15 @@ describe.if(INBOX_CARD_ACTION_ON)("plannotator card", () => {
     expect((await card(box, ["list", "--anyone"])).stdout).toContain("All 0 cards");
   }, 30_000);
 
-  test("--help prints its usage, and plannotator --help lists it (released with the Board page)", async () => {
+  test("--help prints its usage, while top-level help keeps card hidden", async () => {
     const box = sandbox();
     const help = await card(box, ["--help"]);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("plannotator card create <title>");
     expect(help.stdout).toContain("--ref <issue or PR>");
-    expect(HIDDEN_SUBCOMMANDS.has("card")).toBe(false);
+    expect(HIDDEN_SUBCOMMANDS.has("card")).toBe(true);
     const top = await plannotator(box, ["--help"]);
-    expect(top.stdout).toContain("plannotator card <create|move|say|link|ship|drop|list|initiative_delete>");
+    expect(top.stdout).not.toContain("card <create|");
   }, 30_000);
 
   // The agent tool's Board-off line (INBOX_TOOL_BOARD_OFF_NOTE) sends agents here while the Board is off:

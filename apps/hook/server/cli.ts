@@ -179,7 +179,7 @@ export function parseTitleOption(args: string[]): ParsedTitleOption {
     index += 1;
   }
   if (seen && !TITLE_COMMANDS.has(remainingArgs[0] ?? "")) {
-    throw new Error("--title is only supported with: plannotator review, annotate, annotate-last (last)");
+    throw new Error("--title is only supported with: asis review, annotate, annotate-last (last)");
   }
   return title === undefined ? { remainingArgs } : { title, remainingArgs };
 }
@@ -256,7 +256,7 @@ export function getCliVersion(): string | undefined {
 }
 
 export function formatVersion(): string {
-  return `plannotator ${typeof __CLI_VERSION__ !== "undefined" ? __CLI_VERSION__ : "dev"}`;
+  return `asis ${typeof __CLI_VERSION__ !== "undefined" ? __CLI_VERSION__ : "dev"}`;
 }
 
 export function isInteractiveNoArgInvocation(
@@ -267,75 +267,62 @@ export function isInteractiveNoArgInvocation(
 }
 
 /**
- * `plannotator --help`. `board`: the person turned the Inbox's Board on
- * (config.json `inboxBoard`, read by the caller); off (the default), the
- * `card` line is left out, so a person without the Board sees nothing of it.
- * `scheduled`: the person turned routines on (config.json `inboxScheduledThreads`); off, the `routine` line is left out.
+ * `asis --help`. Keeps `options` in its signature for caller compatibility;
+ * legacy Inbox / Board / Routine commands remain hidden from top-level help.
  */
 export function formatTopLevelHelp(options: { board?: boolean; scheduled?: boolean } = {}): string {
+  void options;
   return [
     "Usage:",
-    "  plannotator --help",
-    "  plannotator --version, -v",
-    "  plannotator [--browser <name>]",
-    "  plannotator review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--patch-file <path | ->] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [DIRECTORY | PR_URL]",
-    "  plannotator annotate <file.md | file.txt | file.html | https://... | folder/>  [--markdown] [--no-jina] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook] [--require-approval] [--result-file <path>]",
-    "  plannotator annotate-last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
-    "  plannotator copilot-last [--gate] [--json] [--hook]",
-    "  plannotator setup-goal <interview|facts> <bundle.json | -> [--json]",
-    "  plannotator last",
-    "  plannotator archive",
-    "  plannotator guide list",
-    "  plannotator guide export --id <savedGuideId> | --guide <guide.json> --patch <diff.patch> | --snapshot <snapshot.json> [--out <file.html>]",
-    "  plannotator guide share --id <savedGuideId> | --guide <guide.json> --patch <diff.patch> | --snapshot <snapshot.json> [--public] [--ttl <7d>] [--json]",
-    "  plannotator guide unshare <id> --token <deleteToken>",
-    "  plannotator guide import --guide <guide.json> --patch <diff.patch> | --snapshot <snapshot.json> [--pr <url>]",
-    "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
-    "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
-    "  plannotator sessions",
-    "  plannotator data-dir",
-    "  plannotator inbox [--background | --no-open | --open [<thread>]] [--tailscale]",
-    "  plannotator inbox mcp [--t3]",
-    "  plannotator inbox status [--json] | stop | restart",
-    "  plannotator inbox projects [combine <project id> --into <project id> | undo <project id>] [--json]",
-    "  plannotator inbox call [--session <id>] <action> [<json> | -]",
-  "  plannotator inbox connection --host <host> [--plugin-version <v>] [--no-wake]",
-    "  plannotator t3 login | logout --url <T3 MCP URL>",
-    ...(options.board === true ? ["  plannotator card <create|move|say|link|ship|drop|list|initiative_delete> ..."] : []),
-    ...(options.scheduled === true ? ["  plannotator routine <create|list|get|update|on|off|run|delete> ...      (plannotator routine --help)"] : []),
-    `  plannotator feedback --stdin [--category <bug|idea|other>] [--contact '<text>'] <<'${FEEDBACK_HEREDOC_END}'`,
-    "  plannotator theme add <file> | use <id> [--light | --dark] | list [--json] | remove <id>",
-    "  plannotator update [--check]",
-    "  plannotator uninstall [--purge] [--yes] [--dry-run]",
-    "  plannotator improve-context",
+    "  asis --help",
+    "  asis --version, -v",
+    "  asis [--browser <name>]",
+    "  asis daemon [--background | --no-open | --open]",
+    "  asis daemon status [--json] | stop | restart",
+    "  asis annotate <file.md | file.txt | file.html | https://... | folder/> [--markdown] [--no-jina] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook] [--require-approval] [--result-file <path>]",
+    "  asis plan bind <planId> [--thread <id>] [--provider <name>] [--json]",
+    "  asis plan snapshot <planId> [--version <n>] [--json]",
+    "  asis plan publish <file.md | -> [--plan <planId>] [--base-version <n>] [--applied-feedback <ref>] [--title <text>] [--thread <id>] [--provider <name>] [--json]",
+    "  asis notes list [--plan <id>] [--cwd <dir>] [--json]",
+    "  asis notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
+    "  asis review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--patch-file <path | ->] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [DIRECTORY | PR_URL]",
+    "  asis annotate-last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
+    "  asis last",
+    "  asis sessions",
+    "  asis theme add <file> | use <id> [--light | --dark] | list [--json] | remove <id>",
+    "  asis data-dir",
+    "  asis uninstall [--purge] [--yes] [--dry-run]",
     "",
-    "Run 'plannotator <command> --help' for command-specific usage.",
-    "Agents: run 'plannotator inbox --help' for the full guide to the Plannotator Inbox",
-    "(what it is, when to use it, its MCP tools, threads, questions, connecting agents).",
-    "Using T3 Code? Run 'plannotator t3 --help'.",
+    "Run 'asis <command> --help' for command-specific usage.",
     "",
     "Note:",
-    "  running 'plannotator' without arguments is for hook integration and expects JSON on stdin",
+    "  running 'asis' without arguments is for hook integration and expects JSON on stdin",
     "  --browser <name> picks the browser for one run; --browser none opens no browser (the URL is always printed)",
   ].join("\n");
 }
 
 /**
- * Subcommands that work but are not released yet. They keep their
- * `<sub> --help` text and stay known to the dispatcher (so they never read as
- * "Unknown command"), but they are left out of everything that advertises the
- * CLI: the top-level help, the "Did you mean" suggestions, and the plannotator
- * knowledge skill (plannotator-skill-reference.test.ts requires a hidden
- * subcommand to be ABSENT from the skill and every other one to be present).
- * To launch one, delete it from this set, add its usage lines to
- * formatTopLevelHelp() and document it in apps/skills/core/plannotator/SKILL.md.
- *
- * `t3` (the T3 Code connection) was the last one to launch. Today:
- * `t3-hook`, the T3 Claude hook's settings helper, which only the installer
- * runs; `shape`; `system`, System's drawing commands, until the Inbox's
- * System surfaces ship; and `plans`, Plans' switch and list, until its screens ship.
+ * Subcommands that work but are hidden from `asis --help` and typo
+ * suggestions. They keep their `<sub> --help` text and stay known to the
+ * dispatcher (so they never read as "Unknown command").
  */
-export const HIDDEN_SUBCOMMANDS: ReadonlySet<string> = new Set<string>(["t3-hook", "shape", "system", "plans", "plan", "daemon"]);
+export const HIDDEN_SUBCOMMANDS: ReadonlySet<string> = new Set<string>([
+  "inbox",
+  "feedback",
+  "update",
+  "copilot-last",
+  "improve-context",
+  "card",
+  "routine",
+  "setup-goal",
+  "archive",
+  "guide",
+  "t3",
+  "t3-hook",
+  "shape",
+  "system",
+  "plans",
+]);
 
 /**
  * `plannotator card …` (card-command.ts): the Board's card call from a shell,
@@ -599,19 +586,19 @@ export const DAEMON_COMMAND_USAGE = [
   "                            and print its URL.",
 ].join("\n");
 
-/** `plannotator plan …` (plan-command.ts): unified planner CLI helpers. Unreleased (HIDDEN_SUBCOMMANDS): the usage line only. */
+/** `asis plan …` (plan-command.ts): unified planner CLI helpers. */
 export const PLAN_COMMAND_USAGE = [
   "Usage:",
-  "  plannotator plan bind <planId> [--thread <id>] [--provider <name>] [--json]",
-  "  plannotator plan snapshot <planId> [--version <n>] [--json]",
-  "  plannotator plan publish <file.md | -> [--plan <planId>] [--base-version <n>] [--applied-feedback <ref>] [--title <text>] [--thread <id>] [--provider <name>] [--json]",
+  "  asis plan bind <planId> [--thread <id>] [--provider <name>] [--json]",
+  "  asis plan snapshot <planId> [--version <n>] [--json]",
+  "  asis plan publish <file.md | -> [--plan <planId>] [--base-version <n>] [--applied-feedback <ref>] [--title <text>] [--thread <id>] [--provider <name>] [--json]",
 ].join("\n");
 
-/** `plannotator notes …` (notes-command.ts): repository concept notes CLI. */
+/** `asis notes …` (notes-command.ts): repository concept notes CLI. */
 export const NOTES_COMMAND_USAGE = [
   "Usage:",
-  "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
-  "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
+  "  asis notes list [--plan <id>] [--cwd <dir>] [--json]",
+  "  asis notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
 ].join("\n");
 
 /**
@@ -1012,24 +999,23 @@ export const INBOX_COMMAND_USAGE = [
 ].join("\n");
 
 /**
- * `plannotator data-dir` (index.ts): the data directory this Plannotator
+ * `asis data-dir` (index.ts): the data directory this Asis instance
  * reads and writes, so skills and agents never have to work it out (#2305).
  */
 export const DATA_DIR_COMMAND_USAGE = [
   "Usage:",
-  "  plannotator data-dir",
+  "  asis data-dir",
   "",
-  "Print the absolute path of Plannotator's data directory (plans/, history/,",
+  "Print the absolute path of Asis's data directory (plans/, history/,",
   "config.json, hooks/, ...) and exit. Creates nothing.",
   "",
-  "Resolution: PLANNOTATOR_DATA_DIR when set; else ~/.plannotator when it exists,",
-  "unless it holds no Plannotator data while $XDG_DATA_HOME/plannotator does; else",
-  "$XDG_DATA_HOME/plannotator when XDG_DATA_HOME is an absolute path; else",
-  "~/.plannotator. When both folders exist, stderr names the one not used; it may",
-  "hold older Plannotator data, so leave it alone.",
+  "Resolution: ASIS_DATA_DIR or PLANNOTATOR_DATA_DIR when set; else ~/.local/share/asis",
+  "or ~/.plannotator when it exists (migrated or legacy), or $XDG_DATA_HOME/asis",
+  "($XDG_DATA_HOME/plannotator) when XDG_DATA_HOME is an absolute path.",
+  "When both folders exist, stderr names the one not used; leave it alone.",
   "",
-  "Agents: use this path instead of writing ~/.plannotator. Creating ~/.plannotator",
-  "on an install that keeps its data elsewhere can hide that data.",
+  "Agents: use this path instead of writing ~/.local/share/asis or ~/.plannotator.",
+  "Creating a default folder on an install that keeps its data elsewhere can hide that data.",
 ].join("\n");
 
 /**
@@ -1040,18 +1026,18 @@ export const DATA_DIR_COMMAND_USAGE = [
  */
 export const THEME_COMMAND_USAGE = [
   "Usage:",
-  "  plannotator theme add <file> [--id <id>] [--name <name>]",
-  "  plannotator theme use <id> [--light | --dark]",
-  "  plannotator theme list [--json]",
-  "  plannotator theme remove <id>",
+  "  asis theme add <file> [--id <id>] [--name <name>]",
+  "  asis theme use <id> [--light | --dark]",
+  "  asis theme list [--json]",
+  "  asis theme remove <id>",
   "",
-  "Add your own colour theme to Plannotator: theme add <file>, then theme use <id>",
-  "with the id add prints. A theme colours every Plannotator page: plan review,",
-  "code review, annotate and the Inbox.",
+  "Add your own colour theme to Asis: theme add <file>, then theme use <id>",
+  "with the id add prints. A theme colours every Asis page: plan review,",
+  "code review, annotate and the daemon.",
   "",
   "add     Read a theme file and keep it in the data dir (themes/<id>.json). The file",
   "        can be a VS Code colour theme (.json, with \"colors\"), a base16 scheme",
-  "        (.yaml or .json, base00 to base0F), or a Plannotator theme (below). The format",
+  "        (.yaml or .json, base00 to base0F), or an Asis theme (below). The format",
   "        is detected. A VS Code or base16 theme is one half, light or dark; it is",
   "        converted, and its id comes from its name (--id and --name override both).",
   "        A VS Code theme's \"include\" (a theme it extends) is not followed: only the",
@@ -1059,15 +1045,15 @@ export const THEME_COMMAND_USAGE = [
   "        replaces that theme; a converted theme whose id another theme holds takes",
   "        the next free one (-2, -3), so read the id add prints.",
   "use     Use a theme (yours or a built-in) for each half it has, or only the --light",
-  "        or --dark half. Plannotator shows the light or dark half by the person's",
+  "        or --dark half. Asis shows the light or dark half by the person's",
   "        mode, which use does not change. For both halves from two VS Code or base16",
   "        files: add each, then use <dark id> --dark and use <light id> --light.",
   "list    Your themes and the halves they are used for, then the built-in ids.",
   "remove  Remove one of your themes. Its file moves to themes/removed/, and a half",
-  "        that used it goes back to Plannotator.",
+  "        that used it goes back to Asis.",
   "",
-  "A Plannotator theme file is JSON. Set every colour of a half for a theme that",
-  "holds together; a colour you leave out takes Plannotator's own.",
+  "An Asis theme file is JSON. Set every colour of a half for a theme that",
+  "holds together; a colour you leave out takes Asis's own.",
   "  {",
   "    \"plannotatorTheme\": 1,",
   "    \"id\": \"harbor\",",
@@ -1117,7 +1103,7 @@ export const THEME_COMMAND_USAGE = [
   "  constant.numeric); the most specific match wins. foreground, background:",
   "  #hex. fontStyle: italic, bold, underline, strikethrough, several with spaces,",
   "  or \"\". A rule may set only fontStyle. A VS Code theme's tokenColors and a",
-  "  base16 scheme's colours become these. Without them, code keeps Plannotator's",
+  "  base16 scheme's colours become these. Without them, code keeps Asis's",
   "  colours.",
   "",
   "Nothing needs to be running. New pages show a change at once; ask the person to",
@@ -1160,7 +1146,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   theme: THEME_COMMAND_USAGE,
   review: [
     "Usage:",
-    "  plannotator review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--local | --no-local] [--patch-file <path | ->] [--no-git-remote-check] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [DIRECTORY | PR_URL]",
+    "  asis review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--local | --no-local] [--patch-file <path | ->] [--no-git-remote-check] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [DIRECTORY | PR_URL]",
     "",
     "Review local VCS changes or a GitHub, GitLab, Bitbucket Cloud or Forgejo / Gitea pull request in the browser.",
     "",
@@ -1186,7 +1172,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
     "                Name the browser tab this, in place of \"<repo> · Code Review\"",
     "  --tailscale   Publish the loopback session over your tailnet via tailscale serve (HTTPS)",
     "  --cloudflare-access",
-    "                Open the session at your Cloudflare Access address (set up with plannotator",
+    "                Open the session at your Cloudflare Access address (set up with asis",
     "                inbox cloudflare-access setup), for your e-mail only; starts the Inbox if needed",
     "  --gate        You wait for the sign-off: a bare Approve reaches you too. The approval",
     "                is printed either way; an agent host that only logs a bare Approve",
@@ -1210,21 +1196,21 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
     "  Identify the outcome by decision, not message text.",
     "",
     "Examples:",
-    "  plannotator review",
-    "  plannotator review --git",
-    "  plannotator review ../feature-worktree",
-    "  plannotator review ./backend --diff-type last-commit",
-    "  plannotator review --gitbutler",
-    "  plannotator review --base feature/part-1   # review one layer of a stacked branch",
-    "  plannotator review --patch-file reading.diff",
-    "  plannotator review https://github.com/owner/repo/pull/123",
+    "  asis review",
+    "  asis review --git",
+    "  asis review ../feature-worktree",
+    "  asis review ./backend --diff-type last-commit",
+    "  asis review --gitbutler",
+    "  asis review --base feature/part-1   # review one layer of a stacked branch",
+    "  asis review --patch-file reading.diff",
+    "  asis review https://github.com/owner/repo/pull/123",
   ].join("\n"),
   annotate: [
     "Usage:",
-    "  plannotator annotate <file.md | file.txt | file.html | https://... | folder/> [--markdown] [--no-jina] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook] [--require-approval] [--result-file <path>]",
+    "  asis annotate <file.md | file.txt | file.html | https://... | folder/> [--markdown] [--no-jina] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook] [--require-approval] [--result-file <path>]",
     "",
     "Open a markdown/text/HTML file, a URL, or a folder of documents in the annotation UI.",
-    "Several existing file paths (plannotator annotate spec.md mock.html notes.md) open",
+    "Several existing file paths (asis annotate spec.md mock.html notes.md) open",
     "as one review, in that order, with one decision for all of them.",
     "",
     "Options:",
@@ -1235,7 +1221,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
     "                or folder name, whichever document is open",
     "  --tailscale   Publish the loopback session over your tailnet via tailscale serve (HTTPS)",
     "  --cloudflare-access",
-    "                Open the session at your Cloudflare Access address (set up with plannotator",
+    "                Open the session at your Cloudflare Access address (set up with asis",
     "                inbox cloudflare-access setup), for your e-mail only; starts the Inbox if needed",
     "  --gate        Add an Approve button (review-gate UX)",
     "  --json        Emit a structured decision JSON on stdout",
@@ -1250,8 +1236,8 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   ].join("\n"),
   "annotate-last": [
     "Usage:",
-    "  plannotator annotate-last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
-    "  plannotator last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
+    "  asis annotate-last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
+    "  asis last [--stdin] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [--json] [--hook]",
     "",
     "Annotate the last assistant message from the current agent session.",
     "",
@@ -1261,7 +1247,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
     "                Name the browser tab and the header this, in place of \"Last message\"",
     "  --tailscale   Publish the loopback session over your tailnet via tailscale serve (HTTPS)",
     "  --cloudflare-access",
-    "                Open the session at your Cloudflare Access address (set up with plannotator",
+    "                Open the session at your Cloudflare Access address (set up with asis",
     "                inbox cloudflare-access setup), for your e-mail only; starts the Inbox if needed",
     "  --gate        Add an Approve button (review-gate UX)",
     "  --json        Emit a structured decision JSON on stdout",
@@ -1310,9 +1296,9 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   ].join("\n"),
   sessions: [
     "Usage:",
-    "  plannotator sessions [--open [N]] [--clean] [--json]",
+    "  asis sessions [--open [N]] [--clean] [--json]",
     "",
-    "List active Plannotator server sessions.",
+    "List active Asis server sessions.",
     "",
     "Options:",
     "  --open [N]    Reopen session #N (default 1) in the browser",
@@ -1325,17 +1311,17 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   update: UPDATE_COMMAND_USAGE,
   uninstall: [
     "Usage:",
-    "  plannotator uninstall [--purge] [--yes | -y] [--dry-run]",
+    "  asis uninstall [--purge] [--yes | -y] [--dry-run]",
     "",
-    "Remove Plannotator-installed components. Local plans, history, drafts,",
-    "settings, and other Plannotator data are preserved by default.",
+    "Remove Asis-installed components. Local plans, history, drafts,",
+    "settings, and other Asis data are preserved by default.",
     "",
     "Options:",
-    "  --purge       Also permanently delete known local Plannotator data",
+    "  --purge       Also permanently delete known local Asis data",
     "  --yes, -y     Skip the interactive confirmation (required without a TTY)",
     "  --dry-run     Preview recognized removal work without changing anything",
     "",
-    "Purge data is local-only: it is not stored on a Plannotator server and",
+    "Purge data is local-only: it is not stored on an Asis server and",
     "cannot be recovered after purge. Unrecognized custom files are preserved.",
   ].join("\n"),
   // The Board's cards; and, unreleased (HIDDEN_SUBCOMMANDS), the opt-in T3 Code connection.
@@ -1386,22 +1372,22 @@ export function formatSubcommandHelp(subcommand: string): string {
 
 export function formatInteractiveNoArgClarification(): string {
   return [
-    "plannotator (without arguments) is usually launched automatically by Claude Code hooks.",
+    "asis (without arguments) is usually launched automatically by Claude Code hooks.",
     "It expects hook JSON on stdin.",
     "",
     "For interactive use, try:",
-    "  plannotator review",
-    "  plannotator annotate <file.md | file.txt | file.html | https://...>",
-    "  plannotator setup-goal interview bundle.json --json",
-    "  plannotator last",
-    "  plannotator archive",
-    "  plannotator notes list [--plan <id>] [--cwd <dir>] [--json]",
-    "  plannotator notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
-    "  plannotator sessions",
-    "  plannotator inbox",
-    "  plannotator update",
-    "  plannotator uninstall",
+    "  asis daemon",
+    "  asis annotate <file.md | file.txt | file.html | https://...>",
+    "  asis plan publish <file.md | ->",
+    "  asis notes list [--plan <id>] [--cwd <dir>] [--json]",
+    "  asis notes add --title <titulo> --body <texto> [--plan <id>] [--cwd <dir>] [--append] [--json]",
+    "  asis review",
+    "  asis last",
+    "  asis sessions",
+    "  asis theme list",
+    "  asis data-dir",
+    "  asis uninstall",
     "",
-    "Run 'plannotator --help' for top-level usage.",
+    "Run 'asis --help' for top-level usage.",
   ].join("\n");
 }

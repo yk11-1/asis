@@ -213,7 +213,7 @@ describe("plannotator theme", () => {
     const w = world();
     const help = w.run("--help");
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("plannotator theme add <file>");
+    expect(help.stdout).toContain("asis theme add <file>");
     expect(w.run().code).toBe(2);
     expect(w.run("paint").code).toBe(2);
     // The help's example is what an agent writing a theme from scratch copies: copied whole it adds,

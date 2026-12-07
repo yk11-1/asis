@@ -35,34 +35,40 @@ describe("unknown subcommand", () => {
   test("suggests the nearest documented command", () => {
     expect(findClosestSubcommand("annotatte")).toBe("annotate");
     expect(findClosestSubcommand("revieww")).toBe("review");
-    expect(findClosestSubcommand("guid")).toBe("guide");
+    expect(findClosestSubcommand("daemo")).toBe("daemon");
+    expect(findClosestSubcommand("notess")).toBe("notes");
     expect(findClosestSubcommand("annot")).toBe("annotate");
     expect(findClosestSubcommand("a")).toBeNull();
     expect(findClosestSubcommand("xyzzy")).toBeNull();
     expect(findClosestSubcommand("x".repeat(10_000))).toBeNull();
   });
 
-  test("an unreleased subcommand is never suggested", () => {
-    // HIDDEN_SUBCOMMANDS is empty now that the Inbox launched, so the filter
-    // is driven with its own set: a hidden name must not be advertised by a
-    // typo, while the same typo finds it once it is released.
-    const hidden = new Set(["inbox"]);
-    expect(findClosestSubcommand("inbo", hidden)).toBeNull();
-    expect(findClosestSubcommand("inbx", hidden)).toBeNull();
-    expect(findClosestSubcommand("inbo")).toBe("inbox");
-    expect(findClosestSubcommand("inbx")).toBe("inbox");
-  });
-
-  test("the launched Inbox dispatches and is suggested", () => {
+  test("hidden legacy and unreleased subcommands are never suggested", () => {
+    for (const typo of [
+      "inbo",
+      "inbx",
+      "feedb",
+      "updat",
+      "guid",
+      "archiv",
+      "routin",
+      "setup-goa",
+      "copilot-las",
+      "improve-contex",
+    ]) {
+      expect(findClosestSubcommand(typo)).toBeNull();
+    }
+    // Hidden subcommands still dispatch when invoked directly.
     expect(findUnknownSubcommand(["inbox", "--background"])).toBeNull();
-    expect(formatUnknownSubcommandError("inbo")).toContain("plannotator inbox");
+    expect(findUnknownSubcommand(["guide", "list"])).toBeNull();
+    expect(findUnknownSubcommand(["archive"])).toBeNull();
   });
 
   test("error text names the typo and points at --help", () => {
     const message = formatUnknownSubcommandError("annotatte");
     expect(message).toContain("Unknown command: annotatte");
-    expect(message).toContain("plannotator annotate");
-    expect(message).toContain("--help");
+    expect(message).toContain("Did you mean 'asis annotate'?");
+    expect(message).toContain("Run 'asis --help' for the list of commands.");
   });
 
   test("a typo'd subcommand exits instead of blocking on an open stdin", async () => {
@@ -96,7 +102,7 @@ describe("unknown subcommand", () => {
 
     expect(code).toBe(1);
     expect(stderr).toContain("Unknown command: annotatte");
-    expect(stderr).toContain("plannotator annotate");
+    expect(stderr).toContain("asis annotate");
     } finally {
       // Only the stubs this test wrote; never the dist folder (a build may be writing into it).
       removeStubbedHtml(created);

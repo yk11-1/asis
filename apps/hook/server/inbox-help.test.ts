@@ -206,7 +206,7 @@ describe("the guide against what it describes", () => {
     expect(cardText(help).length).toBeGreaterThan(0);
     // Clearing initiatives out is in `plannotator card --help` and the nudge, not here (the owner: no bloat).
     expect(help).not.toMatch(/work is done, delete|\bdelete it \(/);
-    expect(formatTopLevelHelp({ board: true })).toContain("plannotator card ");
+    expect(formatTopLevelHelp({ board: true })).not.toContain("card ");
   });
 
   // What regresses: an agent whose person never turned thread steps on reads about them in the guide
@@ -244,9 +244,9 @@ describe("the guide against what it describes", () => {
     }
   });
 
-  // Deliberate: the top-level help is where an agent learns this guide exists.
-  test("the top-level help points agents at it", () => {
-    expect(formatTopLevelHelp()).toContain("plannotator inbox --help");
+  // Legacy inbox command is hidden from top-level help in Asis.
+  test("the top-level help hides legacy inbox", () => {
+    expect(formatTopLevelHelp()).not.toContain("inbox");
   });
 });
 
@@ -297,7 +297,7 @@ describe("plannotator inbox --help as a process", () => {
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ inboxBoard: false }));
     for (const argv of [["--help"], ["inbox", "--help"]]) expect(cardText(await run(argv))).toEqual([]);
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ inboxBoard: true }));
-    expect(await run(["--help"])).toContain("plannotator card ");
+    expect(await run(["--help"])).not.toContain("card ");
     expect(await run(["inbox", "--help"])).toContain("\n### card\n");
     expect(existsSync(join(dataDir, "inbox"))).toBe(false);
   }, 60_000);

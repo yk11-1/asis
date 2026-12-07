@@ -194,9 +194,9 @@ describe("help", () => {
     expect(guide(false)).not.toContain("`plannotator routine --help`");
     expect(guide(false)).not.toContain("plannotator routine create");
     expect(ROUTINE_COMMAND_USAGE).toContain("Settings → Capabilities");
-    expect(formatTopLevelHelp({ scheduled: true })).toContain("plannotator routine --help");
-    expect(formatTopLevelHelp({ scheduled: false })).not.toContain("plannotator routine");
-    expect(formatTopLevelHelp()).not.toContain("plannotator routine");
+    expect(formatTopLevelHelp({ scheduled: true })).not.toContain("routine");
+    expect(formatTopLevelHelp({ scheduled: false })).not.toContain("routine");
+    expect(formatTopLevelHelp()).not.toContain("routine");
   });
 
   test("a heredoc example in a help runs as printed: copied into a shell, its prompt is read whole and its EOF closes it", async () => {

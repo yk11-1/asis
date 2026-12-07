@@ -29,20 +29,47 @@ describe("CLI top-level help", () => {
   test("renders concise top-level usage", () => {
     const output = formatTopLevelHelp();
 
-    expect(output).toContain("plannotator --help");
-    expect(output).toContain("plannotator --version, -v");
-    expect(output).toContain("plannotator [--browser <name>]");
+    expect(output).toContain("asis --help");
+    expect(output).toContain("asis --version, -v");
+    expect(output).toContain("asis [--browser <name>]");
+    expect(output).toContain("asis daemon [--background | --no-open | --open]");
+    expect(output).toContain("asis daemon status [--json] | stop | restart");
     // Deliberate literal: the review usage line is API surface for agents
     // probing --help (and for the knowledge-skill freshness guard).
-    expect(output).toContain("plannotator review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--patch-file <path | ->] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [DIRECTORY | PR_URL]");
-    expect(output).toContain("plannotator annotate <file.md | file.txt | file.html | https://... | folder/>");
+    expect(output).toContain("asis review [--git | --gitbutler] [--base <ref>] [--diff-type <type>] [--patch-file <path | ->] [--title <text>] [--tailscale | --cloudflare-access] [--gate] [DIRECTORY | PR_URL]");
+    expect(output).toContain("asis annotate <file.md | file.txt | file.html | https://... | folder/>");
     expect(output).toContain("[--markdown] [--no-jina]");
-    expect(output).toContain("plannotator annotate-last [--stdin]");
-    expect(output).toContain("plannotator copilot-last [--gate] [--json] [--hook]");
-    expect(output).toContain("plannotator setup-goal <interview|facts>");
-    expect(output).toContain("plannotator uninstall [--purge] [--yes]");
-    expect(output).toContain("Run 'plannotator <command> --help' for command-specific usage.");
-    expect(output).toContain("running 'plannotator' without arguments is for hook integration");
+    expect(output).toContain("asis plan bind <planId>");
+    expect(output).toContain("asis plan snapshot <planId>");
+    expect(output).toContain("asis plan publish <file.md | ->");
+    expect(output).toContain("asis notes list");
+    expect(output).toContain("asis notes add");
+    expect(output).toContain("asis annotate-last [--stdin]");
+    expect(output).toContain("asis last");
+    expect(output).toContain("asis sessions");
+    expect(output).toContain("asis theme add <file>");
+    expect(output).toContain("asis data-dir");
+    expect(output).toContain("asis uninstall [--purge] [--yes]");
+    expect(output).toContain("Run 'asis <command> --help' for command-specific usage.");
+    expect(output).toContain("running 'asis' without arguments is for hook integration");
+
+    const withOptions = formatTopLevelHelp({ board: true, scheduled: true });
+    for (const hidden of [
+      "inbox",
+      "feedback",
+      "update",
+      "copilot-last",
+      "setup-goal",
+      "archive",
+      "guide",
+      "t3",
+      "improve-context",
+      "card",
+      "routine",
+    ]) {
+      expect(output).not.toContain(`asis ${hidden}`);
+      expect(withOptions).not.toContain(`asis ${hidden}`);
+    }
   });
 });
 
@@ -85,15 +112,31 @@ describe("CLI subcommand help", () => {
 
   test("covers every command advertised in top-level help", () => {
     // Each command listed in formatTopLevelHelp() must respond to --help so the
-    // advertised "run 'plannotator <command> --help'" contract holds.
+    // advertised "run 'asis <command> --help'" contract holds.
     for (const sub of [
+      "daemon",
       "annotate",
+      "plan",
+      "notes",
+      "review",
+      "annotate-last",
+      "sessions",
+      "theme",
+      "data-dir",
+      "uninstall",
+    ]) {
+      expect(isSubcommandHelpInvocation([sub, "--help"])).toBe(sub);
+    }
+    // Hidden legacy commands still answer `<sub> --help`.
+    for (const sub of [
+      "inbox",
+      "feedback",
+      "update",
       "copilot-last",
       "setup-goal",
       "archive",
       "guide",
-      "sessions",
-      "uninstall",
+      "t3",
       "improve-context",
     ]) {
       expect(isSubcommandHelpInvocation([sub, "--help"])).toBe(sub);
@@ -108,8 +151,13 @@ describe("CLI subcommand help", () => {
   });
 
   test("renders subcommand-specific usage", () => {
+    expect(formatSubcommandHelp("daemon")).toContain("asis daemon [--background | --no-open | --open]");
+    expect(formatSubcommandHelp("plan")).toContain("asis plan bind <planId>");
+    expect(formatSubcommandHelp("notes")).toContain("asis notes list");
+    expect(formatSubcommandHelp("data-dir")).toContain("asis data-dir");
+    expect(formatSubcommandHelp("theme")).toContain("asis theme add <file>");
     expect(formatSubcommandHelp("review")).toContain(
-      "plannotator review [--git | --gitbutler]",
+      "asis review [--git | --gitbutler]",
     );
     expect(formatSubcommandHelp("review")).toContain("--gitbutler");
     // Deliberate literals: the open-state flag tokens are API surface.
@@ -117,18 +165,22 @@ describe("CLI subcommand help", () => {
     expect(formatSubcommandHelp("review")).toContain("--diff-type <type>");
     expect(formatSubcommandHelp("review")).toContain("--patch-file <path | ->");
     expect(formatSubcommandHelp("review")).toContain("PR_URL");
+    expect(formatSubcommandHelp("annotate")).toContain("asis annotate");
     expect(formatSubcommandHelp("annotate")).toContain("--no-jina");
     expect(formatSubcommandHelp("annotate")).toContain("--require-approval");
     expect(formatSubcommandHelp("annotate")).toContain("--result-file <path>");
+    expect(formatSubcommandHelp("annotate-last")).toContain("asis annotate-last");
     expect(formatSubcommandHelp("annotate-last")).not.toContain(
       "--require-approval",
     );
+    expect(formatSubcommandHelp("sessions")).toContain("asis sessions");
     expect(formatSubcommandHelp("sessions")).toContain("--open [N]");
+    expect(formatSubcommandHelp("uninstall")).toContain("asis uninstall");
     expect(formatSubcommandHelp("uninstall")).toContain(
       "Local plans, history, drafts",
     );
     expect(formatSubcommandHelp("uninstall")).toContain(
-      "not stored on a Plannotator server",
+      "not stored on an Asis server",
     );
     // unknown key falls back to top-level help
     expect(formatSubcommandHelp("nope")).toBe(formatTopLevelHelp());
@@ -347,7 +399,7 @@ describe("--title (#2289)", () => {
   test("only the commands that open a page take it", () => {
     for (const command of ["sessions", "archive", "copilot-last", "opencode-review"]) {
       expect(() => parseTitleOption([command, "--title", "x"])).toThrow(
-        "--title is only supported with: plannotator review, annotate, annotate-last (last)",
+        "--title is only supported with: asis review, annotate, annotate-last (last)",
       );
     }
     expect(() => parseTitleOption(["--title", "x"])).toThrow("--title is only supported with");
@@ -364,7 +416,7 @@ describe("CLI --version", () => {
 
   test("formats version string", () => {
     const output = formatVersion();
-    expect(output).toStartWith("plannotator ");
+    expect(output).toStartWith("asis ");
   });
 });
 
@@ -379,13 +431,22 @@ describe("interactive no-arg invocation", () => {
   test("renders clarification for interactive users", () => {
     const output = formatInteractiveNoArgClarification();
 
-    expect(output).toContain("usually launched automatically by Claude Code hooks");
+    expect(output).toContain("asis (without arguments) is usually launched automatically by Claude Code hooks");
     expect(output).toContain("It expects hook JSON on stdin.");
-    expect(output).toContain("plannotator review");
-    expect(output).toContain("plannotator setup-goal interview bundle.json --json");
-    expect(output).toContain("plannotator sessions");
-    expect(output).toContain("plannotator uninstall");
-    expect(output).toContain("Run 'plannotator --help' for top-level usage.");
+    expect(output).toContain("asis daemon");
+    expect(output).toContain("asis annotate");
+    expect(output).toContain("asis plan publish");
+    expect(output).toContain("asis notes list");
+    expect(output).toContain("asis review");
+    expect(output).toContain("asis last");
+    expect(output).toContain("asis sessions");
+    expect(output).toContain("asis theme list");
+    expect(output).toContain("asis data-dir");
+    expect(output).toContain("asis uninstall");
+    expect(output).toContain("Run 'asis --help' for top-level usage.");
+    expect(output).not.toContain("inbox");
+    expect(output).not.toContain("setup-goal");
+    expect(output).not.toContain("archive");
   });
 });
 
@@ -467,7 +528,7 @@ describe("--title through the entrypoint (#2289)", () => {
       };
       const sessions = await run(["sessions", "--title", "x"]);
       expect(sessions.code).toBe(1);
-      expect(sessions.stderr).toContain("--title is only supported with: plannotator review, annotate, annotate-last (last)");
+      expect(sessions.stderr).toContain("--title is only supported with: asis review, annotate, annotate-last (last)");
       const strict = await run(["annotate", "plan.md", "--gate", "--json", "--require-approval", "--title"]);
       expect(strict.code).toBe(2);
       expect(strict.stderr).toContain("Missing value for --title");
