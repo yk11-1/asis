@@ -40,6 +40,8 @@ interface UnifiedPlannerHookOptions {
   getPort(): number;
   getToken(): string;
   getLocalName?: () => string | null | undefined;
+  serverSession?: string;
+  version?: string;
   t3Local?: PlannerT3LocalLike;
   inboxBridge?: PlannerInboxBridgeLike;
 }
@@ -50,6 +52,8 @@ export function createUnifiedPlannerHook({
   getPort,
   getToken,
   getLocalName,
+  serverSession,
+  version,
   t3Local,
   inboxBridge,
 }: UnifiedPlannerHookOptions) {
@@ -62,6 +66,8 @@ export function createUnifiedPlannerHook({
     getPort,
     getToken,
     getLocalName,
+    serverSession,
+    version,
     dataDir,
     t3Local,
     inboxBridge,

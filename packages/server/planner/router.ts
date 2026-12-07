@@ -3,6 +3,8 @@ import { resolve, sep } from "node:path";
 import { buildEmbedDocument, EMBED_ANNOTATABLE_MAX_BYTES, EMBED_MAX_BYTES } from "@plannotator/core/html-embed";
 import { embedIdOf, inboxEmbedPageHeaders } from "../inbox-embeds";
 import { createInboxPages } from "../inbox-pages";
+import { listReferenceSkills } from "../review-skill-loader";
+import { handleReferenceSkillContent } from "../shared-handlers";
 import { hasCfEdgeHeaders } from "@plannotator/shared/inbox/cf-access";
 import { isLoopbackForwardedFor, isLoopbackHostHeader } from "@plannotator/shared/loopback-host";
 import { isSameOriginOrNoOrigin } from "@plannotator/shared/request-origin";
@@ -179,6 +181,8 @@ interface RouterOptions {
   getPort(): number;
   getToken(): string;
   getLocalName?: () => string | null | undefined;
+  serverSession?: string;
+  version?: string;
   dataDir?: string;
   t3Local?: PlannerT3LocalLike;
   inboxBridge?: PlannerInboxBridgeLike;
@@ -197,6 +201,8 @@ export function createPlannerRouter({
   getPort,
   getToken,
   getLocalName,
+  serverSession,
+  version,
   dataDir,
   t3Local,
   inboxBridge,
@@ -315,12 +321,14 @@ export function createPlannerRouter({
       const feedbackRoute = subroute && resource === "plans" && action === "feedback";
       const approveRoute = subroute && resource === "plans" && action === "approve";
       const conceptNotesRoute = subroute && resource === "plans" && action === "concept-notes";
+      const skillsRoute = single && resource === "skills";
+      const skillContentRoute = item && resource === "skills" && id === "content";
       let allowed: string[];
       if (opening || presenceRoute || releaseLaunchRoute || feedbackRoute || approveRoute || (subroute && resource === "gates" && action === "decision")) allowed = ["POST"];
       else if (conceptNotesRoute) allowed = ["GET", "PUT"];
       else if (publishing) allowed = ["GET", "POST"];
       else if (item && resource === "plans") allowed = ["GET", "PATCH", "DELETE"];
-      else if (waiting || (single && ["health", "projects", "events"].includes(resource)) ||
+      else if (waiting || skillsRoute || skillContentRoute || (single && ["health", "projects", "events"].includes(resource)) ||
           (subroute && resource === "plans" && action === "doc") ||
           (segments.length === 4 && resource === "plans" && id && action === "rounds")) allowed = ["GET"];
       else return fail("not_found", 404);
@@ -336,7 +344,21 @@ export function createPlannerRouter({
         if (resource === "health") return Response.json({
           ok: true, mode: "unified", port, pid: process.pid, plannerVersion: 1,
           sseClients: sse.clientCount(), openGates: gateHub.openCount(),
+          ...(serverSession ? { serverSession } : {}),
+          ...(version ? { version } : {}),
         });
+        if (resource === "skills") {
+          let skills: ReturnType<typeof listReferenceSkills> = [];
+          try {
+            skills = listReferenceSkills();
+          } catch (err) {
+            console.error(`[asis] Skill catalog failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          return Response.json(
+            { skills },
+            { headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } },
+          );
+        }
         if (resource === "projects") return Response.json({ projects: await store.listProjects() });
         if (resource === "events") {
           const tabId = normalizePlannerTabId(url.searchParams.get("tabId"));
@@ -355,6 +377,13 @@ export function createPlannerRouter({
             status: status ?? undefined,
           }) });
         }
+      }
+
+      if (method === "GET" && skillContentRoute) {
+        const response = handleReferenceSkillContent(req);
+        response.headers.set("Cache-Control", "no-store");
+        response.headers.set("X-Content-Type-Options", "nosniff");
+        return response;
       }
 
       if (method === "POST" && presenceRoute) {
