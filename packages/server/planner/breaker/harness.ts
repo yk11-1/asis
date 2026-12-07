@@ -15,6 +15,7 @@ import { isInsideFolder } from "../../inbox-project-root";
 import { testHomeRefusal } from "../../test-home-guard";
 import { ensureUnifiedServer } from "../client";
 import type { GateDecisionResult } from "../gate-hub";
+import { daemonDir } from "../registry";
 import type { GateRecord, PlanRecord } from "../types";
 
 export type { PlanRecord, PlanRoundRecord as RoundRecord } from "../types";
@@ -661,7 +662,9 @@ function createColdStart(workspace: BreakerWorkspace): ColdStartHarness {
       await stopChild(workspace, child, true);
       if (child.signalCode !== "SIGKILL") throw new Error("Cold-start Inbox did not receive the simulated crash");
       const inboxDir = join(workspace.dataDir, "inbox");
-      writeFileSync(join(inboxDir, "planner-start.lock"), JSON.stringify({
+      const plannerDir = daemonDir(workspace.dataDir);
+      mkdirSync(plannerDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(plannerDir, "planner-start.lock"), JSON.stringify({
         pid: child.pid, nonce: "stale", startedAt: Date.now(),
       }), { mode: 0o600 });
       writeFileSync(join(inboxDir, "inbox.json"), JSON.stringify(owner), { mode: 0o600 });

@@ -263,6 +263,7 @@ import { resolveSessionThread, resolveVisualProvider } from "@plannotator/server
 import { createPlannerClient, PlannerRequestError, type OpenedPlannerGate } from "@plannotator/server/planner/client";
 import { matchPlanSubcommand } from "./plan-command";
 import { matchNotesSubcommand } from "./notes-command";
+import { runDaemonCommand } from "./daemon-command";
 import { ensureInboxRunning, inboxRemoteOpenHint, runInboxCommand, selfCommand as inboxSelfCommand } from "./inbox-command";
 import { runPlansCommand } from "./plans-command";
 import { runCardCommand } from "./card-command";
@@ -482,7 +483,8 @@ if (isReviewDrawCommand(rawArgs, () => {
 }
 // `plannotator plan …`: unified planner CLI helpers (plan-command.ts; unreleased, HIDDEN_SUBCOMMANDS).
 {
-  const planArgs = matchPlanSubcommand(rawArgs);
+  const args = rawArgs;
+  const planArgs = args[0] === "plan" ? args.slice(1) : matchPlanSubcommand(rawArgs);
   if (planArgs !== null) {
     const { runPlanCommand } = await import("./plan-command");
     process.exit(
@@ -496,7 +498,8 @@ if (isReviewDrawCommand(rawArgs, () => {
 }
 // `plannotator notes …`: repository concept notes CLI (notes-command.ts).
 {
-  const notesArgs = matchNotesSubcommand(rawArgs);
+  const args = rawArgs;
+  const notesArgs = args[0] === "notes" ? args.slice(1) : matchNotesSubcommand(rawArgs);
   if (notesArgs !== null) {
     const { runNotesCommand } = await import("./notes-command");
     process.exit(
@@ -1262,6 +1265,12 @@ if (args[0] === "install-runtime") {
 // auto-update trigger below, which belong to review sessions.
 if (args[0] === "inbox") {
   await runInboxCommand(args.slice(1), { htmlContent: inboxHtmlContent, plannerHtmlContent: planHtmlContent, json: jsonFlag });
+}
+
+// The standalone Asis Daemon: serves the unified Planner UI and /api/planner/*
+// with its own registry (planner/daemon.json), before session registration.
+if (args[0] === "daemon") {
+  await runDaemonCommand(args.slice(1), { plannerHtmlContent: planHtmlContent, json: jsonFlag });
 }
 
 if (isInteractiveNoArgInvocation(args, process.stdin.isTTY)) {

@@ -335,7 +335,7 @@ export function formatTopLevelHelp(options: { board?: boolean; scheduled?: boole
  * runs; `shape`; `system`, System's drawing commands, until the Inbox's
  * System surfaces ship; and `plans`, Plans' switch and list, until its screens ship.
  */
-export const HIDDEN_SUBCOMMANDS: ReadonlySet<string> = new Set<string>(["t3-hook", "shape", "system", "plans", "plan"]);
+export const HIDDEN_SUBCOMMANDS: ReadonlySet<string> = new Set<string>(["t3-hook", "shape", "system", "plans", "plan", "daemon"]);
 
 /**
  * `plannotator card …` (card-command.ts): the Board's card call from a shell,
@@ -573,6 +573,31 @@ export const ROUTINE_OP_USAGE: Record<RoutineOp, string> = {
 
 /** `plannotator plans …` (plans-command.ts): Plans' switch and list. Unreleased (HIDDEN_SUBCOMMANDS): the usage line only. */
 export const PLANS_COMMAND_USAGE = ["Usage:", "  plannotator plans [off | list]"].join("\n");
+
+/** `asis daemon …` (daemon-command.ts): standalone Asis daemon lifecycle commands. */
+export const DAEMON_COMMAND_USAGE = [
+  "Usage:",
+  "  asis daemon [--background | --no-open | --open]",
+  "  asis daemon status [--json]",
+  "  asis daemon stop",
+  "  asis daemon restart",
+  "",
+  "  asis daemon               Start the Asis Daemon here and open it in the browser,",
+  "                            or open the one already running",
+  "  asis daemon --no-open     Run the Asis Daemon in the foreground without opening a browser",
+  "  asis daemon --background  Ensure the Asis Daemon is running detached (no browser),",
+  "                            print its URL and exit 0",
+  "  asis daemon --open        Ensure the Asis Daemon is running detached, open it in the",
+  "                            browser (or print an SSH port-forward hint if remote),",
+  "                            print its URL and exit 0",
+  "  asis daemon status        Report whether the Asis Daemon is running (URL, pid, version,",
+  "                            started, data dir). Exit 0 running, 1 not running, 2 busy.",
+  "                            --json prints the same as one JSON object.",
+  "  asis daemon stop          Stop the Asis Daemon of this data dir cleanly, escalating to",
+  "                            SIGTERM/SIGKILL only when the pid is proven. Exit 0 stopped.",
+  "  asis daemon restart       Stop the Asis Daemon, then start it detached (no browser)",
+  "                            and print its URL.",
+].join("\n");
 
 /** `plannotator plan …` (plan-command.ts): unified planner CLI helpers. Unreleased (HIDDEN_SUBCOMMANDS): the usage line only. */
 export const PLAN_COMMAND_USAGE = [
@@ -1296,6 +1321,7 @@ export const SUBCOMMAND_HELP: Record<string, string> = {
   ].join("\n"),
   // `inbox --help` prints the full agent guide instead (index.ts, inbox-help.ts).
   inbox: INBOX_COMMAND_USAGE,
+  daemon: DAEMON_COMMAND_USAGE,
   update: UPDATE_COMMAND_USAGE,
   uninstall: [
     "Usage:",

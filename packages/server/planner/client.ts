@@ -7,6 +7,7 @@ import { getPlannotatorDataDir } from "@plannotator/shared/data-dir";
 import { readInboxRegistry } from "@plannotator/shared/inbox/registry";
 import { withoutRexPane } from "../inbox-launch-env";
 import { INBOX_REX_SERVER_ENV, inboxRexServerSocket } from "../inbox-rex-where";
+import { daemonDir, readDaemonRegistry } from "./registry.ts";
 import type {
   ConceptNoteRecord,
   PlanRecord,
@@ -202,6 +203,8 @@ interface PlannerHealth {
   plannerVersion: 1;
   sseClients: number;
   openGates: number;
+  serverSession?: string;
+  version?: string;
 }
 interface SpawnOptions {
   dataDir: string;
@@ -232,7 +235,31 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   }
 }
 
-async function probe(dataDir: string, timeout: number, signal?: AbortSignal): Promise<UnifiedServer | null> {
+async function probeDaemonEntry(dataDir: string, timeout: number, signal?: AbortSignal): Promise<UnifiedServer | null> {
+  signal?.throwIfAborted();
+  const entry = readDaemonRegistry(dataDir);
+  if (!entry?.port || !entry.token || timeout <= 0) return null;
+  const probeTimeout = AbortSignal.timeout(Math.min(300, timeout));
+  try {
+    const response = await fetch(`http://127.0.0.1:${entry.port}/api/planner/health`, {
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, probeTimeout]) : probeTimeout,
+    });
+    if (response.status !== 200) return null;
+    const health = await response.json() as Partial<PlannerHealth> | null;
+    if (health?.ok !== true || health.mode !== "unified" ||
+        health.port !== entry.port || health.pid !== entry.pid) return null;
+    if (entry.serverSession && health.serverSession !== entry.serverSession) return null;
+    // A replacement may have published a fresh token at the same address.
+    if (readDaemonRegistry(dataDir)?.token !== entry.token) return null;
+    return { port: entry.port, url: entry.url, token: entry.token, pid: entry.pid };
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
+}
+
+async function probeInboxEntry(dataDir: string, timeout: number, signal?: AbortSignal): Promise<UnifiedServer | null> {
   signal?.throwIfAborted();
   const entry = readInboxRegistry(dataDir);
   if (!entry?.port || !entry.token || timeout <= 0) return null;
@@ -272,6 +299,12 @@ async function probe(dataDir: string, timeout: number, signal?: AbortSignal): Pr
   }
 }
 
+async function probe(dataDir: string, timeout: number, signal?: AbortSignal): Promise<UnifiedServer | null> {
+  const daemon = await probeDaemonEntry(dataDir, timeout, signal);
+  if (daemon) return daemon;
+  return probeInboxEntry(dataDir, timeout, signal);
+}
+
 export function isBunfsScriptPath(script: string | undefined): boolean {
   if (!script) return false;
   const normalized = script.replace(/\\/g, "/");
@@ -288,16 +321,21 @@ export function resolveDetachedSpawnArgs(
 
 function spawnDetached({ dataDir, env }: SpawnOptions): Promise<void> {
   const args = resolveDetachedSpawnArgs(process.argv[1]);
-  const cwd = join(dataDir, "inbox");
+  const cwd = daemonDir(dataDir);
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
-  const log = openSync(join(cwd, "planner-start.log"), "a", 0o600);
+  const log = openSync(join(cwd, "daemon.log"), "a", 0o600);
   const childEnv: NodeJS.ProcessEnv = {
     ...withoutRexPane(env),
+    ASIS_DATA_DIR: dataDir,
+    PLANNOTATOR_DATA_DIR: dataDir,
     ASIS_PLANNER_DETACHED: "1",
+    ASIS_DAEMON_DETACHED: "1",
+    ASIS_SKIP_BROWSER_OPEN: "1",
     PLANNOTATOR_SKIP_BROWSER_OPEN: "1",
   };
   delete childEnv.PLANNOTATOR_INBOX_DETACHED;
   delete childEnv.PLANNOTATOR_INBOX_LOCK_HELD;
+  delete childEnv.ASIS_DAEMON_LOCK_HELD;
   const rexServer = inboxRexServerSocket(env.REX_SERVER);
   if (rexServer && !childEnv[INBOX_REX_SERVER_ENV]) childEnv[INBOX_REX_SERVER_ENV] = rexServer;
   if (isAskAiChild(env)) {
@@ -306,14 +344,14 @@ function spawnDetached({ dataDir, env }: SpawnOptions): Promise<void> {
     delete childEnv.PLANNOTATOR_AGENT_TOOL;
   }
   try {
-    const child = spawn(process.execPath, [...args, "inbox", "--no-open"], {
+    const child = spawn(process.execPath, [...args, "daemon", "--no-open"], {
       detached: true, cwd, windowsHide: true, stdio: ["ignore", log, log], env: childEnv,
     });
     return new Promise((complete, reject) => {
       child.once("error", reject);
       child.once("exit", (code, signal) => {
         if (code === 0) complete();
-        else reject(new Error(`Asis Inbox exited during startup (${signal ?? code}); see planner-start.log`));
+        else reject(new Error(`Asis Daemon exited during startup (${signal ?? code}); see daemon.log`));
       });
       child.unref();
     });
@@ -335,7 +373,7 @@ export async function ensureUnifiedServer({
   const remaining = () => Math.max(0, deadline - Date.now());
   const check = () => probe(dataDir, remaining(), signal);
   const pause = () => sleepAbortable(Math.min(50, remaining()), signal);
-  const lockPath = join(dataDir, "inbox", "planner-start.lock");
+  const lockPath = join(daemonDir(dataDir), "planner-start.lock");
   const maxSpawnAttempts = 3;
   let spawnAttempts = 0;
   let lastError: unknown;

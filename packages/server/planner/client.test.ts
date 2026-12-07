@@ -8,10 +8,12 @@ import { removeStubbedHtml, stubHookDistHtml } from "../../../tests/helpers/hook
 import { NO_BROWSER } from "../../../tests/helpers/no-browser";
 import { startInboxServer, type InboxServer } from "../inbox";
 import { acquireSingleInstanceLock, createPlannerClient, ensureUnifiedServer, resolveDetachedSpawnArgs } from "./client";
+import { daemonDir, daemonLogPath, readDaemonRegistry, writeDaemonRegistry } from "./registry";
+import { startPlannerDaemonServer, type PlannerDaemonServer } from "./server";
 import type { PlanRecord } from "./types";
 
 const roots: string[] = [];
-const servers: InboxServer[] = [];
+const servers: Array<InboxServer | PlannerDaemonServer> = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -29,14 +31,20 @@ async function start(dataDir: string) {
   return inbox;
 }
 
+async function startDaemon(dataDir: string) {
+  const daemon = await startPlannerDaemonServer({ dataDir, port: 0 });
+  servers.push(daemon);
+  return daemon;
+}
+
 for (const stale of [false, true]) {
-  test(`five callers share one real Inbox cold start (${stale ? "dead owner" : "no lock"})`, async () => {
+  test(`five callers share one real Asis Daemon cold start (${stale ? "dead owner" : "no lock"})`, async () => {
     const dataDir = makeRoot();
-    const lockPath = join(dataDir, "inbox", "planner-start.lock");
+    const lockPath = join(daemonDir(dataDir), "planner-start.lock");
     if (stale) {
       const processGone = Bun.spawn([process.execPath, "-e", ""]);
       expect(await processGone.exited).toBe(0);
-      mkdirSync(join(dataDir, "inbox"), { recursive: true });
+      mkdirSync(daemonDir(dataDir), { recursive: true });
       writeFileSync(lockPath, JSON.stringify({ pid: processGone.pid, nonce: "stale", startedAt: Date.now() }));
     }
     let spawnCount = 0;
@@ -49,13 +57,14 @@ for (const stale of [false, true]) {
         expect(supplied.env.PLANNOTATOR_DATA_DIR).toBe(dataDir);
         expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).not.toBe("stale");
         await Bun.sleep(65);
-        await start(dataDir);
+        await startDaemon(dataDir);
       },
     })));
     expect(spawnCount).toBe(1);
     const [instance] = instances;
     for (const same of instances) expect(same).toEqual(instance);
     expect(instance).toMatchObject({ pid: process.pid, port: servers[0].port, token: servers[0].token });
+    expect(readDaemonRegistry(dataDir)).toMatchObject({ pid: process.pid, port: servers[0].port, token: servers[0].token });
     expect(existsSync(lockPath)).toBe(false);
     expect(existsSync(lockPath + ".reap")).toBe(false);
   });
@@ -100,13 +109,13 @@ test("a child that repeatedly exits with an error stops startup after three atte
   })).rejects.toThrow("after 3 failed startup attempts: child exited with code 42");
   expect(attempts).toBe(3);
   expect(performance.now() - clock).toBeLessThan(1000);
-  expect(existsSync(join(dataDir, "inbox", "planner-start.lock"))).toBe(false);
+  expect(existsSync(join(daemonDir(dataDir), "planner-start.lock"))).toBe(false);
 });
 
 test("aborting startup rejects both the gate request and a direct waiter within 250 ms", async () => {
   const dataDir = makeRoot();
-  const lockPath = join(dataDir, "inbox", "planner-start.lock");
-  mkdirSync(join(dataDir, "inbox"));
+  const lockPath = join(daemonDir(dataDir), "planner-start.lock");
+  mkdirSync(daemonDir(dataDir), { recursive: true });
   const owner = Bun.spawn([process.execPath, "--eval", `
     require("node:fs").writeFileSync(${JSON.stringify(lockPath)}, JSON.stringify({
       pid: process.pid, nonce: "busy", startedAt: Date.now(),
@@ -316,7 +325,7 @@ for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT",
       let port: number | undefined;
       let plan: PlanRecord | undefined;
       while (performance.now() < deadline) {
-        port = readInboxRegistry(dataDir)?.port;
+        port = cold ? readDaemonRegistry(dataDir)?.port : readInboxRegistry(dataDir)?.port;
         if (port) {
           const suffix = cold ? "" : `/${planId}`;
           const response = await fetch(`http://127.0.0.1:${port}/api/planner/plans${suffix}`);
@@ -330,7 +339,7 @@ for (const scenario of ["reuse existing Inbox", "detached cold start", "SIGINT",
       }
       if (!plan?.activeGateId) {
         child.kill("SIGKILL");
-        const log = join(dataDir, "inbox", "planner-start.log");
+        const log = daemonLogPath(dataDir);
         const startup = existsSync(log) ? readFileSync(log, "utf8") : "";
         throw new Error(`CLI never opened a gate: ${await stderr}
 ${startup}`);
@@ -338,9 +347,13 @@ ${startup}`);
       if (existing) expect(port).toBe(existing.port);
       if (cold) {
         expect(existsSync(turnedOnPath)).toBe(false);
-        const agents = await fetch(`http://127.0.0.1:${port}/api/inbox/agents`);
-        expect(agents.status).toBe(200);
-        expect(await agents.json()).toMatchObject({ connect_env_off: false });
+        expect(existsSync(join(dataDir, "inbox"))).toBe(false);
+        expect(readInboxRegistry(dataDir)).toBeNull();
+        expect(readDaemonRegistry(dataDir)).toMatchObject({ port });
+        expect(existsSync(daemonLogPath(dataDir))).toBe(true);
+        const health = await fetch(`http://127.0.0.1:${port}/api/planner/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toMatchObject({ ok: true, mode: "unified", port });
       }
       expect(plan).toMatchObject({
         latestThreadBinding: cold ? "codex:codex-thread" : "t3:t3-thread",
@@ -392,11 +405,11 @@ ${startup}`);
       child.kill("SIGKILL");
       await child.exited;
       try {
-        const detached = cold ? readInboxRegistry(dataDir) : null;
+        const detached = cold ? readDaemonRegistry(dataDir) : null;
         if (detached) {
-          const stopped = await fetch(`http://127.0.0.1:${detached.port}/api/inbox/control/stop`, {
+          const stopped = await fetch(`http://127.0.0.1:${detached.port}/api/planner/control/stop`, {
             method: "POST",
-            headers: { Authorization: `Bearer ${detached.token}` },
+            headers: { Authorization: `Bearer ${detached.token}`, "Content-Type": "application/json" },
             body: JSON.stringify({ data_dir: dataDir }),
             signal: AbortSignal.timeout(500),
           });
@@ -437,6 +450,50 @@ test("annotate parses --plan before removing --gate and refuses incompatible exp
   } finally {
     removeStubbedHtml(stubs);
   }
+});
+
+test("ensureUnifiedServer prefers planner/daemon.json and falls back to inbox/inbox.json when daemon is absent or stale", async () => {
+  const dataDir = makeRoot();
+  const inbox = await start(dataDir);
+  let spawns = 0;
+
+  // 1. No daemon.json yet -> falls back to live unified Inbox.
+  const viaInbox = await ensureUnifiedServer({
+    dataDir,
+    startTimeoutMs: 1000,
+    spawnServer: async () => { spawns++; },
+  });
+  expect(spawns).toBe(0);
+  expect(viaInbox).toMatchObject({ port: inbox.port, token: inbox.token, pid: process.pid });
+
+  // 2. Stale daemon.json -> still falls back to live unified Inbox.
+  writeDaemonRegistry(dataDir, {
+    v: 1,
+    pid: 999_999,
+    port: inbox.port,
+    url: `http://asis.localhost:${inbox.port}/`,
+    version: "dev",
+    token: "b".repeat(64),
+    serverSession: "stale-session",
+    startedAt: new Date().toISOString(),
+  });
+  const afterStaleDaemon = await ensureUnifiedServer({
+    dataDir,
+    startTimeoutMs: 1000,
+    spawnServer: async () => { spawns++; },
+  });
+  expect(spawns).toBe(0);
+  expect(afterStaleDaemon).toMatchObject({ port: inbox.port, token: inbox.token, pid: process.pid });
+
+  // 3. Live standalone daemon -> preferred over live Inbox.
+  const daemon = await startDaemon(dataDir);
+  const viaDaemon = await ensureUnifiedServer({
+    dataDir,
+    startTimeoutMs: 1000,
+    spawnServer: async () => { spawns++; },
+  });
+  expect(spawns).toBe(0);
+  expect(viaDaemon).toMatchObject({ port: daemon.port, token: daemon.token, pid: process.pid });
 });
 
 test("a registered old Inbox fails fast without trying another process", async () => {
