@@ -46,7 +46,7 @@ function normalizeFallbackEntry(raw: unknown): SkillCatalogEntry | null {
 
 async function fetchUnifiedSkillsFallback(): Promise<SkillCatalogEntry[]> {
   try {
-    const response = await fetch('/api/inbox/skills');
+    const response = await fetch('/api/planner/skills');
     if (!response.ok) return [];
     const payload = (await response.json()) as { skills?: unknown };
     if (!Array.isArray(payload.skills)) return [];

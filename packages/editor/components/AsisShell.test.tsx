@@ -1176,7 +1176,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
       if (url.pathname === '/api/skills') {
         return Response.json({ skills: [] });
       }
-      if (url.pathname === '/api/inbox/skills') {
+      if (url.pathname === '/api/planner/skills') {
         return Response.json({ skills: MOCK_SKILLS });
       }
       return Response.json({});
@@ -1426,7 +1426,7 @@ describe.if(hasDom)('Asis Bloque 2 Unified Shell Integration (Legacy + Unified)'
           return Response.json({ error: 'not_found' }, { status: 404 });
         }
         if (url.pathname === '/api/skills') return Response.json({ skills: [] });
-        if (url.pathname === '/api/inbox/skills') return Response.json({ skills: MOCK_SKILLS });
+        if (url.pathname === '/api/planner/skills') return Response.json({ skills: MOCK_SKILLS });
         return Response.json({});
       }) as typeof fetch;
 

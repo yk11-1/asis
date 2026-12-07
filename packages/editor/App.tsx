@@ -2792,13 +2792,13 @@ const App: React.FC = () => {
     });
     configStore.setServerSync(() => {});
     setSkillCatalogTransport(async () => {
-      const res = await fetch('/api/inbox/skills');
+      const res = await fetch('/api/planner/skills');
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data.skills) ? data.skills : [];
     });
     setSkillContentTransport(async (name) => {
-      const res = await fetch(`/api/inbox/skills/content?name=${encodeURIComponent(name)}`);
+      const res = await fetch(`/api/planner/skills/content?name=${encodeURIComponent(name)}`);
       return res.ok ? (await res.json()).skill ?? null : null;
     });
     return () => {
@@ -3038,13 +3038,13 @@ const App: React.FC = () => {
     setIsPlanDiffActive(true);
   }, [isEditingMarkdown, warnFinishEditingFirst]);
 
-  // Load skill catalog for Bloque 2 badges, Skill Chips, and AsisSkillsView (with /api/inbox/skills fallback in Unified Mode).
+  // Load skill catalog for Bloque 2 badges, Skill Chips, and AsisSkillsView (with /api/planner/skills fallback in Unified Mode).
   const loadAppSkillCatalog = useCallback(async () => {
     try {
       let entries = await fetchSkillCatalog();
       if (entries.length === 0 && planner.isUnifiedMode) {
         try {
-          const res = await fetch('/api/inbox/skills');
+          const res = await fetch('/api/planner/skills');
           if (res.ok) {
             const payload = (await res.json()) as { skills?: unknown };
             if (Array.isArray(payload.skills)) {

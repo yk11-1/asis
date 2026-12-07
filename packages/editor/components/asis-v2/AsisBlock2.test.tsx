@@ -4008,7 +4008,7 @@ describe('Unified planner App regressions', () => {
       if (url.pathname === '/api/planner/presence') {
         return Response.json({ ok: true });
       }
-      if (url.pathname === '/api/inbox/skills') {
+      if (url.pathname === '/api/planner/skills') {
         return Response.json({ skills: [{ name: 'audit-fixture', root: 'universal' }] });
       }
       if (url.pathname === `/api/planner/plans/${planA}/doc` && url.searchParams.get('path')?.endsWith('design.md')) {
@@ -4682,7 +4682,7 @@ describe('Unified planner App regressions', () => {
     const oldName = configStore.get('displayName');
     const { requests } = await mountApp();
     try {
-      expect(requests).toContain('/api/inbox/skills');
+      expect(requests).toContain('/api/planner/skills');
       await expect(getUploadTransport().upload(new File(['fixture'], 'image.png', { type: 'image/png' })))
         .rejects.toThrow('La carga de imágenes no está disponible');
       await act(async () => {
