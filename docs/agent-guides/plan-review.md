@@ -415,3 +415,22 @@ tests, which use a fake `ctx`).
 - Not in the `headless`, `sdk`, `sdk-minimal` or `acp` profiles; there the
   shared skills run the CLI. Tests: `apps/dsh-plugin/tool.test.ts` (a fake CLI,
   `fixtures/fake-cli.ts`).
+
+## Asis Standalone Daemon (`asis daemon`)
+
+The standalone Asis Daemon (`apps/hook/server/daemon-command.ts`, `packages/server/planner/server.ts`) runs the unified Planner HTTP server directly on loopback (`127.0.0.1`, default canonical host `asis.localhost`) without starting Plannotator Inbox SQLite, creating `inbox/` or `sessions/`, or serving the Inbox UI.
+
+- **Server & routing (`packages/server/planner/server.ts`):** Serves the unified Planner UI, `/api/planner/*`, custom themes, favicon, and `POST /api/planner/control/stop` (Bearer-token protected, same-machine `data_dir` verified). Rejects remote proxy headers (`tailscale-*`, `forwarded`, Cloudflare edge headers, non-loopback `x-forwarded-for`) and non-loopback `Host` headers.
+- **Registry & process control (`packages/server/planner/registry.ts`):** Stores daemon metadata in `<dataDir>/planner/daemon.json` (`0o600`, holding `pid`, `port`, `url`, `version`, `token`, `serverSession`, `startedAt`, `home`) and coordinates startup via `<dataDir>/planner/daemon-start.lock`. `daemon.json` is left in place on stop so the daemon can reuse its previous port across restarts (unless `ASIS_PLANNER_PORT=0` is set), while rotating `token` and `serverSession`.
+- **CLI commands (`asis daemon`):**
+  - `asis daemon` — start the daemon in the foreground and open it in the browser (or open an already-running daemon and exit).
+  - `asis daemon --no-open` — run in the foreground without opening a browser (used by detached starters and systemd).
+  - `asis daemon --background` — ensure the daemon is running detached (no browser), print its URL, and exit `0`.
+  - `asis daemon --open` — ensure the daemon is running detached, open it in the browser (or print an SSH port-forward hint if remote), print its URL, and exit `0`.
+  - `asis daemon status [--json]` — report state, URL, `pid`, `port`, `version`, `started_at`, and `data_dir` (exit `0` running, `1` not running/missing, `2` busy/not answering).
+  - `asis daemon stop` — stop via `POST /api/planner/control/stop`, escalating to `SIGTERM` / `SIGKILL` only when process proof (`health` or `ps`) confirms it is the Asis Daemon.
+  - `asis daemon restart` — acquire the start lock, stop the running daemon, and start a fresh detached `asis daemon --no-open` instance.
+- **Planner-owned skill endpoints (`packages/server/planner/router.ts`):** `GET /api/planner/skills` lists reference skills (`listReferenceSkills()`) and `GET /api/planner/skills/content` serves skill content (`handleReferenceSkillContent(req)`), so the Planner UI (`@plannotator/editor`) does not depend on Inbox routes.
+- **Direct local T3 delivery (`t3Local`):** `createT3Local()` (`apps/hook/server/inbox-t3-local.ts`) is wired directly into `createUnifiedPlannerHook` so plan approvals and feedback deliver to local T3 Code threads without an Inbox daemon.
+- **Client auto-start (`packages/server/planner/client.ts`):** `ensureUnifiedServer()` probes `<dataDir>/planner/daemon.json` first, falls back to `<dataDir>/inbox.json` during transition if an Inbox-hosted unified planner is already running, and otherwise spawns `asis daemon --no-open` detached (logging to `<dataDir>/planner/daemon.log`).
+- **Canary:** `bun run scripts/planner-daemon-canary.ts` runs an isolated end-to-end real-process check (boot, `daemon.json` `0o600`, zero `inbox/`, `/api/planner/health` & `/api/planner/skills`, `plan publish` byte-for-byte SHA-256 verification, HTML embed round-trip, `status --json`, `restart` port preservation + token/session rotation, `stop`, and full sandbox cleanup).
