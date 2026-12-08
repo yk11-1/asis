@@ -9213,6 +9213,8 @@ const App: React.FC = () => {
       onSelect: handleSelectAnnotation,
       onRestoreReport: handleRestoreReport,
       allowImages: false,
+      armed: planToolMode === 'feedback',
+      onArmedChange: (next) => setPlanToolMode(next ? 'feedback' : 'interact'),
     },
   } : undefined;
 

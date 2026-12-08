@@ -47,8 +47,7 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
   const originalObserver = globalThis.IntersectionObserver;
   const originalEventSource = globalThis.EventSource;
   const originalUrl = window.location.href;
-  const { happyDOM } = window as unknown as { happyDOM: { setURL(url: string): void; settings: { disableIframePageLoading: boolean } } };
-  const iframeLoading = happyDOM.settings.disableIframePageLoading;
+  const { happyDOM } = window as unknown as { happyDOM: { setURL(url: string): void } };
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -66,7 +65,6 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
       removeEventListener() {}
       close() {}
     } as unknown as typeof EventSource;
-    happyDOM.settings.disableIframePageLoading = true;
     happyDOM.setURL('http://localhost/planner?plan=visual-plan');
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const { pathname } = new URL(String(input), window.location.href);
@@ -87,21 +85,30 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
       return new Response(null, { status: 404 });
     }) as typeof fetch;
     await act(async () => root.render(<App />));
-    const frames = () => [...container.querySelectorAll<HTMLIFrameElement>('[data-html-embed-frame="inline"]')];
-    const frame = () => frames()[0] ?? null;
+    const annotatableWrappers = () => [...container.querySelectorAll<HTMLElement>('[data-html-embed-annotatable]')];
+    const annotatableFrames = () => [...container.querySelectorAll<HTMLIFrameElement>('[data-html-embed-annotatable] iframe')];
+    const activeAnnotatableFrames = () => [...container.querySelectorAll<HTMLIFrameElement>('[data-html-embed-annotatable="annotate"] iframe')];
+    const frame = () => annotatableFrames()[0] ?? null;
+    const pens = () => [...container.querySelectorAll<HTMLButtonElement>('[data-html-embed-annotate]')];
     const timeline = () => container.querySelector('.asis-chapter-scrubber [aria-label="Capítulos del plan"]');
     const waitFor = async (condition: () => unknown) => {
-      for (let attempt = 0; attempt < 40 && !condition(); attempt++) {
+      for (let attempt = 0; attempt < 60 && !condition(); attempt++) {
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
       }
     };
     const drawing = () => container.querySelector('[data-svg-fence] img[src^="data:image/svg+xml"]');
-    await waitFor(() => frames().length === 2 && drawing() && timeline());
+    await waitFor(() => activeAnnotatableFrames().length === 2 && drawing() && timeline());
+
+    // (a) In default "Anotar" mode, both ```html fences load annotatable frames directly with pen aria-pressed="true".
     expect(registrations).toEqual([{ html }, { html: secondHtml }]);
-    expect(frames()).toHaveLength(2);
-    expect(frame()?.getAttribute('src')).toStartWith(frameUrl + '#');
-    expect(frames()[1]?.getAttribute('src')).toStartWith(secondFrameUrl + '#');
+    expect(annotationDocuments).toHaveLength(2);
+    expect(annotationDocuments[0]).toContain(html);
+    expect(annotationDocuments[1]).toContain(secondHtml);
+    expect(activeAnnotatableFrames()).toHaveLength(2);
     expect(frame()?.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    expect(new URL(frame()?.getAttribute('src') ?? window.location.href).pathname).toBe(annotationUrl);
+    expect(pens()).toHaveLength(2);
+    expect(pens().every((button) => !button.disabled && button.getAttribute('aria-pressed') === 'true')).toBe(true);
     expect(drawing()).not.toBeNull();
     expect(timeline()).not.toBeNull();
 
@@ -116,15 +123,59 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
     expect(firstClip?.style.maxHeight).toBe('');
     expect(container.querySelector('[data-html-embed-more]')).toBeNull();
 
-    const pen = container.querySelector<HTMLButtonElement>('[data-html-embed-annotate]');
-    expect(pen?.disabled).toBe(false);
-    await act(async () => pen!.click());
-    const annotatableFrame = () => container.querySelector('[data-html-embed-annotatable] iframe');
-    await waitFor(annotatableFrame);
-    expect(annotationDocuments).toHaveLength(1);
-    expect(annotationDocuments[0]).toContain(html);
-    expect(new URL(annotatableFrame()?.getAttribute('src') ?? window.location.href).pathname).toBe(annotationUrl);
+    // (b) Switching to "Cursor" via the capsule button disarms embeds; switching back to "Anotar" (or clicking pen) re-arms them.
+    const cursorBtn = container.querySelector<HTMLButtonElement>('[data-asis-tool-mode="interact"]');
+    const anotarBtn = container.querySelector<HTMLButtonElement>('[data-asis-tool-mode="feedback"]');
+    expect(cursorBtn).not.toBeNull();
+    expect(anotarBtn).not.toBeNull();
+    await act(async () => cursorBtn!.click());
+    await waitFor(() => annotatableWrappers().every((w) => w.getAttribute('data-html-embed-annotatable') === 'interact'));
+    expect(annotatableWrappers().map((w) => w.getAttribute('data-html-embed-annotatable'))).toEqual(['interact', 'interact']);
+    expect(pens().every((button) => button.getAttribute('aria-pressed') === 'false')).toBe(true);
 
+    await act(async () => anotarBtn!.click());
+    await waitFor(() => activeAnnotatableFrames().length === 2);
+    expect(pens().every((button) => button.getAttribute('aria-pressed') === 'true')).toBe(true);
+
+    await act(async () => pens()[0]!.click());
+    await waitFor(() => annotatableWrappers().every((w) => w.getAttribute('data-html-embed-annotatable') === 'interact'));
+    expect(pens().every((button) => button.getAttribute('aria-pressed') === 'false')).toBe(true);
+
+    await act(async () => pens()[0]!.click());
+    await waitFor(() => activeAnnotatableFrames().length === 2);
+    expect(pens().every((button) => button.getAttribute('aria-pressed') === 'true')).toBe(true);
+
+    // (c) Adding a comment inside an embed keeps aria-pressed="true" (continuous multi-container feedback).
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          type: 'plannotator-bridge-selection',
+          text: 'Forecast',
+          rect: { top: 10, left: 10, width: 80, height: 24 },
+          anchor: { selector: 'h2', tagName: 'h2', text: 'Forecast' },
+          pinpoint: true,
+        },
+        source: frame()!.contentWindow,
+      }));
+    });
+    await waitFor(() => document.querySelector('[data-comment-popover] textarea'));
+    const textarea = document.querySelector<HTMLTextAreaElement>('[data-comment-popover] textarea')!;
+    const valueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), 'value')?.set;
+    await act(async () => {
+      if (valueSetter) valueSetter.call(textarea, 'Continuous comment.');
+      else textarea.value = 'Continuous comment.';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-comment-popover] button')).find(
+      (b) => b.textContent === 'Save' || b.textContent === 'Comment',
+    );
+    expect(saveBtn).toBeDefined();
+    await act(async () => saveBtn!.click());
+    await waitFor(() => !document.querySelector('[data-comment-popover] textarea'));
+    expect(pens().every((button) => button.getAttribute('aria-pressed') === 'true')).toBe(true);
+    expect(activeAnnotatableFrames()).toHaveLength(2);
+
+    // (d) Editing surrounding Markdown text preserves embeds, SVG, and timeline.
     const toggleEdit = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'e', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true,
     }));
@@ -137,10 +188,10 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
     if (!editor || !view) throw new Error('Markdown editor did not mount');
     await act(async () => view.dispatch({ changes: { from: 0, insert: 'Updated context.\n\n' } }));
     await act(async () => { toggleEdit(editor); });
-    await waitFor(() => frames().length === 2 && drawing() && timeline());
+    await waitFor(() => activeAnnotatableFrames().length === 2 && drawing() && timeline());
     expect(container.textContent).toContain('Updated context.');
-    expect(frames()).toHaveLength(2);
-    expect(frame()?.getAttribute('src')).toStartWith(frameUrl + '#');
+    expect(activeAnnotatableFrames()).toHaveLength(2);
+    expect(new URL(frame()?.getAttribute('src') ?? window.location.href).pathname).toBe(annotationUrl);
     expect(drawing()).not.toBeNull();
     expect(timeline()).not.toBeNull();
   } finally {
@@ -149,7 +200,6 @@ test.skipIf(!hasDom)('Planner renders and annotates embeds, including after edit
     globalThis.fetch = originalFetch;
     globalThis.IntersectionObserver = originalObserver;
     globalThis.EventSource = originalEventSource;
-    happyDOM.settings.disableIframePageLoading = iframeLoading;
     happyDOM.setURL(originalUrl);
   }
 });

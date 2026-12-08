@@ -599,3 +599,102 @@ describe.skipIf(!hasDom)('an element with no text and no id', () => {
     }
   });
 });
+
+describe.skipIf(!hasDom)('host-controlled annotate mode', () => {
+  const renderViewer = async (htmlEmbeds: HtmlEmbedHost) => {
+    const Viewer = viewerModule!.Viewer;
+    await act(async () => {
+      root!.render(
+        <Viewer
+          blocks={parserModule!.parseMarkdownToBlocks(MARKDOWN)}
+          markdown={MARKDOWN}
+          annotations={[]}
+          onAddAnnotation={() => {}}
+          onSelectAnnotation={() => {}}
+          selectedAnnotationId={null}
+          mode="selection"
+          taterMode={false}
+          disableCodePathValidation
+          answerOnly
+          htmlEmbeds={htmlEmbeds}
+        />,
+      );
+    });
+    await settle(60);
+  };
+
+  test('with armed=true, loads AnnotatableEmbedFrame directly without clicking the pen and shows aria-pressed="true"', async () => {
+    const armedChanges: boolean[] = [];
+    const w = world([], { armed: true, onArmedChange: (next) => armedChanges.push(next) });
+    const el = await mount(w.embeds);
+    await settle(60);
+    expect(lightFrame(el)).toBeNull();
+    const frame = annotatableFrame(el);
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    expect(el.querySelector('[data-html-embed-annotatable]')!.getAttribute('data-html-embed-annotatable')).toBe('annotate');
+    expect(pen(el)!.getAttribute('aria-pressed')).toBe('true');
+    expect(w.documents).toHaveLength(1);
+    expect(armedChanges).toEqual([]);
+  });
+
+  test('saving a comment in controlled mode does not disarm or call onArmedChange(false), allowing consecutive comments', async () => {
+    const armedChanges: boolean[] = [];
+    const w = world([], { armed: true, onArmedChange: (next) => armedChanges.push(next) });
+    const el = await mount(w.embeds);
+    await settle(60);
+    const frame = annotatableFrame(el)!;
+    await say(frame.contentWindow, PIN);
+    await typeAndSave('First card note.');
+    expect(w.added).toHaveLength(1);
+    expect(w.added[0]!.text).toBe('First card note.');
+    expect(armedChanges).toEqual([]);
+    expect(pen(el)!.getAttribute('aria-pressed')).toBe('true');
+    expect(el.querySelector('[data-html-embed-annotatable]')!.getAttribute('data-html-embed-annotatable')).toBe('annotate');
+
+    await say(frame.contentWindow, { ...PIN, text: 'Second card', anchor: { selector: '#pro-4', tagName: 'rect', text: '' } });
+    expect(composer()).not.toBeNull();
+    await typeAndSave('Second card note.');
+    expect(w.added).toHaveLength(2);
+    expect(w.added[1]!.text).toBe('Second card note.');
+    expect(armedChanges).toEqual([]);
+    expect(pen(el)!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  test('clicking the pen button or receiving annotate-exit (Escape) invokes onArmedChange(false)', async () => {
+    const armedChanges: boolean[] = [];
+    const w = world([], { armed: true, onArmedChange: (next) => armedChanges.push(next) });
+    const el = await mount(w.embeds);
+    await settle(60);
+    const frame = annotatableFrame(el)!;
+
+    await act(async () => pen(el)!.click());
+    await settle();
+    expect(armedChanges).toEqual([false]);
+
+    await say(frame.contentWindow, { type: 'plannotator-bridge-annotate-exit' });
+    await settle();
+    expect(armedChanges).toEqual([false, false]);
+  });
+
+  test('toggling armed from true to false updates data-html-embed-annotatable="interact" and aria-pressed="false" without reloading the iframe', async () => {
+    const armedChanges: boolean[] = [];
+    const w = world([], { armed: true, onArmedChange: (next) => armedChanges.push(next) });
+    const el = await mount(w.embeds);
+    await settle(60);
+    const initialFrame = annotatableFrame(el)!;
+    expect(initialFrame).not.toBeNull();
+    expect(w.documents).toHaveLength(1);
+
+    await renderViewer({
+      ...w.embeds,
+      annotate: { ...w.embeds.annotate!, armed: false },
+    });
+
+    expect(el.querySelector('[data-html-embed-annotatable]')!.getAttribute('data-html-embed-annotatable')).toBe('interact');
+    expect(pen(el)!.getAttribute('aria-pressed')).toBe('false');
+    expect(annotatableFrame(el)).toBe(initialFrame);
+    expect(w.documents).toHaveLength(1);
+    expect(armedChanges).toEqual([]);
+  });
+});

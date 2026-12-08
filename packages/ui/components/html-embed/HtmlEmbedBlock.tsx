@@ -105,6 +105,15 @@ export interface HtmlEmbedAnnotate {
   onRestoreReport?(report: { attempted: readonly string[]; unanchored: readonly string[] }): void;
   /** False: the comment box has no image button. Absent: it has one. */
   allowImages?: boolean;
+  /**
+   * Controlled annotate state synced with the host's tool mode (e.g. Asis Anotar vs Cursor).
+   * When provided, the block follows this value directly and stays armed after saving a comment
+   * so multiple elements/containers can be annotated continuously. When omitted, the block keeps
+   * its internal toggle state and disarms after one comment.
+   */
+  armed?: boolean;
+  /** Called when the user toggles the caption pen button or presses Escape inside the embed while `armed` is controlled. */
+  onArmedChange?: (armed: boolean) => void;
 }
 
 /** The annotatable frame (ui's HtmlViewer and its bridge): fetched only when a block is first annotated. */
@@ -273,6 +282,10 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
   const index = annotate ? annotate.indexOf(block) : 0;
   const embedId = url === null ? null : embedIdFromUrl(url);
   const [armed, setArmed] = useState(false);
+  const isControlled = annotate?.armed !== undefined;
+  const isControlledRef = useRef(isControlled);
+  isControlledRef.current = isControlled;
+  const effectiveArmed = isControlled ? Boolean(annotate?.armed) : armed;
   const mine = useMemo(() => {
     const own: Annotation[] = [];
     const changed: string[] = [];
@@ -294,7 +307,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
   // A host that could not keep the annotatable document: the block goes back to its light frame, pen off, until
   // the pen is pressed again (never a blank box).
   const [refused, setRefused] = useState(false);
-  const wantsAnnotatable = index > 0 && !refused && (armed || mine.own.length > 0 || mine.pending);
+  const wantsAnnotatable = index > 0 && !refused && (effectiveArmed || mine.own.length > 0 || mine.pending);
   useEffect(() => {
     if (wantsAnnotatable) setAnnotatable(true);
   }, [wantsAnnotatable]);
@@ -308,7 +321,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
     if (next === null) {
       setRefused(true);
       setAnnotatable(false);
-      setArmed(false);
+      if (!isControlledRef.current) setArmed(false);
     }
     return next;
   }, []);
@@ -335,8 +348,9 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
       const first = typeof block.startLine === 'number' && block.startLine >= 1 ? block.startLine : null;
       const anchor = embedId === null ? null : buildHtmlBlockAnchor(index, embedId, first === null ? null : [first, Math.max(first, blockEndLine(block))]);
       if (!add || !anchor) return false;
-      // Back to Interact once a comment is added (the owner's decision): the pen is for one comment at a time.
-      setArmed(false);
+      // Back to Interact once a comment is added in uncontrolled mode: the pen is for one comment at a time.
+      // In controlled mode, stay armed so the host tool drives continuous annotation across elements.
+      if (!isControlledRef.current) setArmed(false);
       const kept = await add({ ...annotation, blockId: block.id, htmlBlockAnchor: anchor });
       return kept !== false;
     },
@@ -349,7 +363,10 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
     if (id !== null && !ownIdsRef.current.has(id)) return;
     hostRef.current.annotate?.onSelect?.(id);
   }, []);
-  const disarm = useCallback(() => setArmed(false), []);
+  const disarm = useCallback(() => {
+    if (isControlledRef.current) hostRef.current.annotate?.onArmedChange?.(false);
+    else setArmed(false);
+  }, []);
 
   // Near the screen: take a live slot (or wait for one), a load permit, then the page's URL.
   useEffect(() => {
@@ -429,11 +446,11 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
   const caption = host.author ? `From ${host.author}. It runs in a sandbox and can load from the web.` : 'It runs in a sandbox and can load from the web.';
   const live = !showCode && url !== null;
   const penShown = annotate !== undefined && index > 0;
-  const penOn = armed && live;
-  // The pen is off with the page: its code, or no page yet.
+  const penOn = effectiveArmed && live && !refused;
+  // The pen is off with the page: its code, or no page yet (uncontrolled mode only).
   useEffect(() => {
-    if (!live) setArmed(false);
-  }, [live]);
+    if (!live && !isControlled) setArmed(false);
+  }, [live, isControlled]);
 
   // The annotatable document has to speak too, as the light frame does: one that never does (the host lost
   // it, the browser refused it) is never a blank box. The block goes back to its light frame, pen off, which
@@ -452,7 +469,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
     const timer = setTimeout(() => {
       setRefused(true);
       setAnnotatable(false);
-      setArmed(false);
+      if (!isControlledRef.current) setArmed(false);
       setPhase((now) => (now === 'ready' ? 'loading' : now));
     }, readyTimeoutMs);
     return () => clearTimeout(timer);
@@ -582,8 +599,15 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
               disabled={!live}
               className={`rounded px-1.5 py-[3px] disabled:pointer-events-none disabled:opacity-50 max-sm:-my-2 max-sm:px-2.5 max-sm:py-2.5 ${penOn ? 'bg-primary text-primary-foreground' : 'hover:bg-muted hover:text-foreground'}`}
               onClick={() => {
+                const wasRefusedWhileArmed = refused && effectiveArmed;
                 setRefused(false);
-                setArmed((value) => !value);
+                if (isControlled) {
+                  // When refused was true while the host tool was already armed, clearing refused
+                  // re-triggers loading the annotatable frame without turning off the host tool.
+                  if (!wasRefusedWhileArmed) hostRef.current.annotate?.onArmedChange?.(!effectiveArmed);
+                } else {
+                  setArmed((value) => !value);
+                }
               }}
             >
               <PenLine aria-hidden="true" className="h-3.5 w-3.5" />
