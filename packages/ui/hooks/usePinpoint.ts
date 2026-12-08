@@ -133,9 +133,14 @@ export function usePinpoint({
       clearHover();
     };
 
+    const handleEmbedHover = () => {
+      clearHover();
+    };
+
     container.addEventListener('mousemove', handleMouseMove);
     container.addEventListener('mouseleave', handleMouseLeave);
     container.addEventListener('mouseout', handleMouseOut);
+    container.addEventListener('plannotator-embed-hover', handleEmbedHover);
     container.addEventListener('touchstart', handleTouchStart, { passive: true });
     window.addEventListener('blur', handleWindowBlur);
 
@@ -146,6 +151,7 @@ export function usePinpoint({
       container.removeEventListener('mousemove', handleMouseMove);
       container.removeEventListener('mouseleave', handleMouseLeave);
       container.removeEventListener('mouseout', handleMouseOut);
+      container.removeEventListener('plannotator-embed-hover', handleEmbedHover);
       container.removeEventListener('touchstart', handleTouchStart);
       window.removeEventListener('blur', handleWindowBlur);
     };

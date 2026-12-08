@@ -204,6 +204,7 @@ describe("readEmbedMessage", () => {
 
   test("anything else is ignored", () => {
     expect(readEmbedMessage({ pnEmbed: 1, kind: "escape" })).toEqual({ kind: "escape" });
+    expect(readEmbedMessage({ pnEmbed: 1, kind: "hover" })).toEqual({ kind: "hover" });
     for (const data of [null, "height", { kind: "height", height: 10 }, { pnEmbed: 2, kind: "escape" }, { pnEmbed: 1, kind: "navigate", url: "https://x" }, { pnEmbed: 1, kind: "focus" }]) {
       expect(readEmbedMessage(data)).toBeNull();
     }

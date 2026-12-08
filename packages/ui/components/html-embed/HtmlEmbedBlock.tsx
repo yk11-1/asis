@@ -189,6 +189,7 @@ export function useEmbedMessages(
       }
       if (message.kind === 'height') handlersRef.current.onHeight?.(message.height);
       else if (message.kind === 'link') openEmbedLink(frame, message.url);
+      else if (message.kind === 'hover') frame.dispatchEvent(new Event('plannotator-embed-hover', { bubbles: true }));
       else handlersRef.current.onEscape(frame);
     };
     window.addEventListener('message', onMessage);

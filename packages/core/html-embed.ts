@@ -199,6 +199,11 @@ export const EMBED_BOOTSTRAP = `(function () {
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && !e.defaultPrevented) post({ kind: "escape" });
   });
+  var hovered = false;
+  document.addEventListener("mousemove", function () {
+    if (!hovered) { hovered = true; post({ kind: "hover" }); }
+  }, true);
+  document.addEventListener("mouseleave", function () { hovered = false; });
 })();`;
 
 /** A doctype (after any comments) at the very start of the page: ours replaces it. */
@@ -254,6 +259,7 @@ export function embedThemeMessage(theme: EmbedTheme): { pnEmbed: 1; kind: "theme
 export type EmbedMessage =
   | { kind: "height"; height: number }
   | { kind: "link"; url: string }
+  | { kind: "hover" }
   | { kind: "escape" };
 
 /**
@@ -269,6 +275,7 @@ export function readEmbedMessage(data: unknown): EmbedMessage | null {
   if (m.kind === "link" && typeof m.url === "string" && m.url.length <= 4096 && /^https?:\/\/[^\s]+$/i.test(m.url)) {
     return { kind: "link", url: m.url };
   }
+  if (m.kind === "hover") return { kind: "hover" };
   if (m.kind === "escape") return { kind: "escape" };
   return null;
 }

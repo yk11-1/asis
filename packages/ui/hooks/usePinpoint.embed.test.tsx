@@ -195,6 +195,19 @@ describe('usePinpoint around HTML embeds', () => {
     });
     expect(latestHover).toBeNull();
     expect(paragraph.hasAttribute('data-pinpoint-hover')).toBe(false);
+
+    // 4. plannotator-embed-hover from a sandboxed iframe (fast pointer flick where Chromium fires no parent mouseout)
+    await act(async () => {
+      paragraph.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    });
+    expect(latestHover?.blockId).toBe('p-above');
+    expect(paragraph.hasAttribute('data-pinpoint-hover')).toBe(true);
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event('plannotator-embed-hover', { bubbles: true }));
+    });
+    expect(latestHover).toBeNull();
+    expect(paragraph.hasAttribute('data-pinpoint-hover')).toBe(false);
   });
 
   test.skipIf(!hasDom)('when data-html-embed-phase="code", Pinpoint still targets the code block normally', async () => {
