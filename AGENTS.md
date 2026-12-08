@@ -1,12 +1,12 @@
-# Plannotator agent guidance
+# Asis agent guidance
 
-Plannotator is a plan review UI for Claude Code that intercepts `ExitPlanMode` via hooks, letting users approve or request changes with annotated feedback. It also provides code review for git diffs and annotation of arbitrary Markdown files.
+Asis is a local-first workspace for visual plan review, code review, and annotation with AI coding agents. Its Claude Code hooks support approval and annotated feedback for plans.
 
 This file is a map. The full guidance lives in focused guides under [`docs/agent-guides/`](docs/agent-guides/). Read the hard rules below, then the guide for the code or behavior you are changing. `CLAUDE.md` is a symlink to this file; `packages/ui/AGENTS.md` adds guidance scoped to `packages/ui/`.
 
 ## Hard rules (read before touching anything)
 
-- **Never compromise UX.** Plannotator is an open-source product that has to work well and feel like magic; it is not an enterprise critical system. Don't add friction for defensive reasons: no extra gates, confirmations, owner-only checks, warnings or settings that make it harder to use. Fix real bugs without making the product worse to use, and when a safety idea would cost UX, ask the owner first.
+- **Never compromise UX.** Asis is an open-source product that has to work well and feel like magic; it is not an enterprise critical system. Don't add friction for defensive reasons: no extra gates, confirmations, owner-only checks, warnings or settings that make it harder to use. Fix real bugs without making the product worse to use, and when a safety idea would cost UX, ask the owner first.
 - **One experience across a person's devices.** Every Inbox feature works the same on a thread, agent or project that lives on another of the person's linked machines as on this one: tagging, Priority, pins, starting agents, replying, anything. Never ship a feature that works only on this machine's own threads, and never add a rule that treats a linked machine's thread differently. Send the action to the machine that owns the thing; if an older or offline machine cannot take it yet, that is the one allowed gap and it closes when that machine updates. Build and test both ways (two linked Inboxes) before calling a feature done. See [Linked machines](docs/agent-guides/inbox-machines.md).
 - **Reusing the document UI in the commercial Workspaces app?** Read [`packages/ui/README.md`](packages/ui/README.md) FIRST: an earlier from-scratch rebuild of this UI broke the app and was reverted. Do not rebuild the UI or recreate `packages/document-ui`; add a seam to `@plannotator/ui` (`configurePlannotatorUI()`), keep Plannotator's app unchanged, and never delete working code until a human confirms parity in the browser.
 - **Server runtime.** The Bun server lives in `packages/server/` and uses shared logic from `packages/shared/`. See [Server Runtime](docs/agent-guides/project-and-development.md#server-runtime).
