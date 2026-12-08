@@ -427,29 +427,47 @@ async function main(): Promise<void> {
 
     const rawCardA = rawHtmlBlock.locator('[data-raw-card="a"]');
     const rawCardB = rawHtmlBlock.locator('[data-raw-card="b"]');
+    const rawCardABox = await rawCardA.boundingBox();
+    const rawCardBBox = await rawCardB.boundingBox();
+    assert(rawCardABox !== null && rawCardBBox !== null, "missing bounding boxes for raw HTML cards A/B");
+
+    // DOMPurify strips inline `style` on raw HTML blocks, so the two <div> cards
+    // stack vertically at full column width; verify each overlay stays strictly
+    // smaller in area than the full [data-block-type="html"] block and moves
+    // cleanly from Card A to Card B.
+    const fullRawArea = rawGridBox.width * rawGridBox.height;
 
     await rawCardA.hover();
-    await waitForCondition(
-      async () => (await page.locator("[data-pinpoint-overlay]").count()) === 1,
-      "pinpoint overlay on raw HTML card A",
-    );
+    await waitForCondition(async () => {
+      const box = await page.locator("[data-pinpoint-overlay]").boundingBox();
+      return Boolean(
+        box
+          && box.y >= rawCardABox.y - 2
+          && box.y + box.height <= rawCardABox.y + rawCardABox.height + 2,
+      );
+    }, "pinpoint overlay to settle on raw HTML card A");
     const overlayA = await page.locator("[data-pinpoint-overlay]").boundingBox();
     assert(overlayA !== null, "missing overlay bounding box for raw HTML card A");
     assert(
-      overlayA.width < rawGridBox.width * 0.75,
-      `raw HTML card A overlay width (${overlayA.width}) is >= 75% of grid width (${rawGridBox.width})`,
+      overlayA.width * overlayA.height < fullRawArea * 0.75,
+      `raw HTML card A overlay (${overlayA.width}x${overlayA.height}) is >= 75% of full raw block (${rawGridBox.width}x${rawGridBox.height})`,
     );
 
     await rawCardB.hover();
     await waitForCondition(async () => {
       const box = await page.locator("[data-pinpoint-overlay]").boundingBox();
-      return Boolean(box && box.x > overlayA.x);
-    }, "pinpoint overlay to shift right onto raw HTML card B");
+      return Boolean(
+        box
+          && (box.x > overlayA.x + 2 || box.y > overlayA.y + 2)
+          && box.y >= rawCardBBox.y - 2
+          && box.y + box.height <= rawCardBBox.y + rawCardBBox.height + 2,
+      );
+    }, "pinpoint overlay to settle on raw HTML card B");
     const overlayB = await page.locator("[data-pinpoint-overlay]").boundingBox();
     assert(overlayB !== null, "missing overlay bounding box for raw HTML card B");
     assert(
-      overlayB.width < rawGridBox.width * 0.75,
-      `raw HTML card B overlay width (${overlayB.width}) is >= 75% of grid width (${rawGridBox.width})`,
+      overlayB.width * overlayB.height < fullRawArea * 0.75,
+      `raw HTML card B overlay (${overlayB.width}x${overlayB.height}) is >= 75% of full raw block (${rawGridBox.width}x${rawGridBox.height})`,
     );
     const rawHtmlTargetsIndividually = true;
 
