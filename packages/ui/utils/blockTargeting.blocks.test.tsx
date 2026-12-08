@@ -202,4 +202,117 @@ describe.if(hasDom)('semantic target graph over rendered blocks', () => {
     const next = moveSemanticTarget(graph, lead, 'next-block');
     expect(next.element.textContent).toBe('Trailing paragraph.');
   });
+
+  test('raw HTML 2-column grid targets individual cards and children instead of the whole HTML block', async () => {
+    const {
+      buildSemanticTargetGraph,
+      createSemanticTargetRange,
+      getSemanticTargetChildren,
+      moveSemanticTarget,
+      resolveSemanticTargetAtPoint,
+    } = targeting!;
+
+    const htmlDoc = [
+      'Before grid.',
+      '',
+      '<div class="grid-outer"><div class="grid" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">',
+      '  <div data-card="a">',
+      '    <h3>Card A</h3>',
+      '    <p>Alpha <strong>one</strong> details.</p>',
+      '  </div>',
+      '  <div data-card="b">',
+      '    <h3>Card B</h3>',
+      '    <p>Beta two details.</p>',
+      '    <details>',
+      '      <summary>More info</summary>',
+      '      <p>Hidden detail text.</p>',
+      '    </details>',
+      '  </div>',
+      '</div></div>',
+      '',
+      'After grid.',
+      '',
+    ].join('\n');
+
+    const el = await mount(htmlDoc);
+    // HtmlBlock writes its sanitized DOM in a useEffect; flush a microtask tick if needed.
+    await act(async () => {});
+
+    const htmlBlock = el.querySelector<HTMLElement>('[data-block-type="html"]')!;
+    expect(htmlBlock).not.toBeNull();
+    const graph = buildSemanticTargetGraph(el);
+    const htmlBlockTarget = graph.byKey.get(`${htmlBlock.dataset.blockId}:block`)!;
+    expect(htmlBlockTarget.element).toBe(htmlBlock);
+
+    const grid = htmlBlock.querySelector<HTMLElement>('.grid')!;
+    const cardA = htmlBlock.querySelector<HTMLElement>('[data-card="a"]')!;
+    const cardB = htmlBlock.querySelector<HTMLElement>('[data-card="b"]')!;
+    const cardAH3 = cardA.querySelector<HTMLElement>('h3')!;
+    const cardAP = cardA.querySelector<HTMLElement>('p')!;
+    const cardAStrong = cardA.querySelector<HTMLElement>('strong')!;
+    const cardBH3 = cardB.querySelector<HTMLElement>('h3')!;
+    const cardBP = cardB.querySelector<HTMLElement>(':scope > p')!;
+    const details = cardB.querySelector<HTMLElement>('details')!;
+    const summary = details.querySelector<HTMLElement>('summary')!;
+    const detailsP = details.querySelector<HTMLElement>('p')!;
+
+    // Redundant grid wrappers (same text as blockTarget) are unwrapped so Card A & B are direct children.
+    const topChildren = getSemanticTargetChildren(graph, htmlBlockTarget);
+    expect(topChildren.map((t) => t.element)).toEqual([cardA, cardB]);
+    expect(graph.byElement.has(grid)).toBe(false);
+
+    // Pointing inside Card A resolves to Card A or its targeted child, never the whole grid.
+    const resolvedCardA = resolveSemanticTargetAtPoint(graph, cardA)!;
+    expect(resolvedCardA.element).toBe(cardA);
+    expect(resolvedCardA.key).not.toBe(htmlBlockTarget.key);
+    expect(resolveSemanticTargetAtPoint(graph, cardAH3)?.element).toBe(cardAH3);
+    expect(resolveSemanticTargetAtPoint(graph, cardAP)?.element).toBe(cardAP);
+    expect(resolveSemanticTargetAtPoint(graph, cardAStrong)?.element).toBe(cardAStrong);
+
+    // Pointing inside Card B resolves to Card B or its targeted child, never Card A or the whole grid.
+    const resolvedCardB = resolveSemanticTargetAtPoint(graph, cardB)!;
+    expect(resolvedCardB.element).toBe(cardB);
+    expect(resolvedCardB.key).not.toBe(resolvedCardA.key);
+    expect(resolvedCardB.key).not.toBe(htmlBlockTarget.key);
+    expect(resolveSemanticTargetAtPoint(graph, cardBH3)?.element).toBe(cardBH3);
+    expect(resolveSemanticTargetAtPoint(graph, cardBP)?.element).toBe(cardBP);
+    expect(resolveSemanticTargetAtPoint(graph, detailsP)?.element).toBe(detailsP);
+    expect(resolveSemanticTargetAtPoint(graph, summary)).toBeNull();
+
+    // Pointing at uncovered margin/gap on the grid wrapper falls back to the HTML block target.
+    expect(resolveSemanticTargetAtPoint(graph, grid)?.key).toBe(htmlBlockTarget.key);
+
+    // Range on Card A spans only Card A's text and excludes Card B.
+    const cardARange = createSemanticTargetRange(resolvedCardA);
+    expect(cardARange).not.toBeNull();
+    const cardAText = cardARange!.toString();
+    expect(cardAText).toContain('Card A');
+    expect(cardAText).toContain('Alpha one details.');
+    expect(cardAText).not.toContain('Card B');
+    expect(cardAText).not.toContain('Beta two details.');
+
+    // Labels are human-readable.
+    expect(resolvedCardA.label).toStartWith('container:');
+    expect(resolveSemanticTargetAtPoint(graph, cardAH3)!.label).toBe('heading: "Card A"');
+    expect(resolveSemanticTargetAtPoint(graph, cardAP)!.label).toStartWith('paragraph:');
+
+    // Vim child / sibling / parent / block navigation works across the HTML block and adjacent Markdown blocks.
+    const firstChild = moveSemanticTarget(graph, htmlBlockTarget, 'child');
+    expect(firstChild.element).toBe(cardA);
+    const secondChild = moveSemanticTarget(graph, firstChild, 'next-sibling');
+    expect(secondChild.element).toBe(cardB);
+    expect(moveSemanticTarget(graph, secondChild, 'previous-sibling').element).toBe(cardA);
+
+    const cardAHeading = moveSemanticTarget(graph, firstChild, 'child');
+    expect(cardAHeading.element).toBe(cardAH3);
+    const cardAPara = moveSemanticTarget(graph, cardAHeading, 'next-sibling');
+    expect(cardAPara.element).toBe(cardAP);
+    expect(moveSemanticTarget(graph, cardAPara, 'parent').element).toBe(cardA);
+    expect(moveSemanticTarget(graph, firstChild, 'parent').key).toBe(htmlBlockTarget.key);
+
+    const nextBlock = moveSemanticTarget(graph, cardAPara, 'next-block');
+    expect(nextBlock.element.textContent).toBe('After grid.');
+    const prevBlock = moveSemanticTarget(graph, secondChild, 'previous-block');
+    expect(prevBlock.element.textContent).toBe('Before grid.');
+  });
 });

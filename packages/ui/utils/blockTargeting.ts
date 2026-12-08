@@ -1,5 +1,5 @@
 import { getScrollViewportRect } from '../hooks/useScrollViewport';
-import { createTextRange, isDisclosureControl } from './domSelection';
+import { createTextRange, getAnnotatableTextNodes, isDisclosureControl } from './domSelection';
 
 /**
  * Semantic document targeting shared by pointer Pinpoint and Vim navigation.
@@ -21,6 +21,31 @@ const SKIP_SELECTORS = [
 ].join(',');
 
 const INLINE_TARGET_SELECTOR = 'strong,em,a,code:not(.pn-code)';
+const HTML_CONTAINER_SELECTOR = [
+  'div',
+  'section',
+  'article',
+  'aside',
+  'details',
+  'blockquote',
+  'p',
+  'li',
+  'ul',
+  'ol',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'figure',
+  'figcaption',
+  'header',
+  'footer',
+  'main',
+  'nav',
+  'pre',
+].join(',');
 /** A `:::question` card (`QuestionBlock`): one block whose text is in parts. */
 const QUESTION_CARD_SELECTOR = 'fieldset.question-block';
 /** The card's text parts: the prompt, the context, and each choice's text. */
@@ -158,6 +183,125 @@ function questionPartLabel(part: HTMLElement): string {
   return `question: "${text}"`;
 }
 
+function normalizeTargetText(element: Element): string {
+  return (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function htmlContainerLabel(element: HTMLElement): string {
+  const text = normalizeTargetText(element);
+  const tag = element.tagName.toLowerCase();
+  if (/^h[1-6]$/.test(tag)) return `heading: "${truncate(text, 35)}"`;
+  if (tag === 'p') return `paragraph: "${truncate(text, 35)}"`;
+  if (tag === 'li') return `list item: "${truncate(text, 30)}"`;
+  if (tag === 'blockquote') return `blockquote: "${truncate(text, 30)}"`;
+  if (tag === 'details') return `details: "${truncate(text, 30)}"`;
+  if (tag === 'section') return `section: "${truncate(text, 30)}"`;
+  if (tag === 'article') return `article: "${truncate(text, 30)}"`;
+  if (tag === 'aside') return `aside: "${truncate(text, 30)}"`;
+  if (tag === 'ul' || tag === 'ol') return 'list';
+  return text ? `container: "${truncate(text, 30)}"` : tag;
+}
+
+interface HtmlContainerNode {
+  readonly element: HTMLElement;
+  readonly text: string;
+  readonly children: HtmlContainerNode[];
+}
+
+function collectHtmlContainerNodes(element: HTMLElement): HtmlContainerNode[] {
+  if (element.matches(SKIP_SELECTORS) || isDisclosureControl(element)) return [];
+  const text = normalizeTargetText(element);
+  if (!text) return [];
+
+  const childNodes: HtmlContainerNode[] = [];
+  for (const child of Array.from(element.children)) {
+    if (child instanceof HTMLElement) {
+      childNodes.push(...collectHtmlContainerNodes(child));
+    }
+  }
+
+  if (!element.matches(HTML_CONTAINER_SELECTOR)) {
+    return childNodes;
+  }
+
+  // Collapse redundant wrappers that hold a single child container with the
+  // exact same normalized text, preferring the tighter container.
+  if (childNodes.length === 1 && childNodes[0]!.text === text) {
+    return childNodes;
+  }
+
+  // Skip leaf containers whose text lives only inside non-annotatable controls
+  // (e.g. a button toolbar), since createTextRange would return null for them.
+  if (
+    childNodes.length === 0
+    && !getAnnotatableTextNodes(element).some((node) => node.textContent?.trim())
+  ) {
+    return [];
+  }
+
+  return [{ element, text, children: childNodes }];
+}
+
+function addHtmlSubTargets(
+  targets: SemanticTarget[],
+  byElement: Map<HTMLElement, SemanticTarget>,
+  blockId: string,
+  blockTarget: SemanticTarget,
+  block: HTMLElement,
+): void {
+  const blockText = normalizeTargetText(block);
+  if (!blockText) return;
+
+  let topNodes: HtmlContainerNode[] = [];
+  for (const child of Array.from(block.children)) {
+    if (child instanceof HTMLElement) {
+      topNodes.push(...collectHtmlContainerNodes(child));
+    }
+  }
+
+  // Unwrap top-level container(s) that wrap the entire HTML block with the
+  // exact same text as blockTarget (e.g. an outer multi-column grid wrapper).
+  while (topNodes.length === 1 && topNodes[0]!.text === blockText) {
+    topNodes = topNodes[0]!.children;
+  }
+
+  let subIndex = 0;
+  const register = (node: HtmlContainerNode, parentKey: string) => {
+    const target: SemanticTarget = {
+      key: `${blockId}:html:${subIndex++}`,
+      blockId,
+      element: node.element,
+      label: htmlContainerLabel(node.element),
+      kind: 'inline',
+      parentKey,
+    };
+    targets.push(target);
+    byElement.set(node.element, target);
+    for (const child of node.children) {
+      register(child, target.key);
+    }
+  };
+
+  for (const node of topNodes) {
+    register(node, blockTarget.key);
+  }
+}
+
+function closestIndexedAncestor(
+  element: HTMLElement,
+  root: HTMLElement,
+  byElement: Map<HTMLElement, SemanticTarget>,
+): SemanticTarget | null {
+  let current = element.parentElement;
+  while (current && root.contains(current)) {
+    const found = byElement.get(current);
+    if (found) return found;
+    if (current === root) break;
+    current = current.parentElement;
+  }
+  return null;
+}
+
 function addInlineTargets(
   targets: SemanticTarget[],
   byElement: Map<HTMLElement, SemanticTarget>,
@@ -167,13 +311,10 @@ function addInlineTargets(
   keyPrefix: string,
 ): void {
   const elements = Array.from(root.querySelectorAll<HTMLElement>(INLINE_TARGET_SELECTOR))
-    .filter((element) => element.textContent?.trim() && !element.closest(SKIP_SELECTORS));
+    .filter((element) => element.textContent?.trim() && !element.closest(SKIP_SELECTORS) && !isDisclosureControl(element));
 
   elements.forEach((element, index) => {
-    const ancestorElement = element.parentElement?.closest<HTMLElement>(INLINE_TARGET_SELECTOR);
-    const semanticParent = ancestorElement && root.contains(ancestorElement)
-      ? byElement.get(ancestorElement) ?? parent
-      : parent;
+    const semanticParent = closestIndexedAncestor(element, root, byElement) ?? parent;
     const target: SemanticTarget = {
       key: `${keyPrefix}:inline:${index}`,
       blockId,
@@ -351,19 +492,25 @@ export function buildSemanticTargetGraph(container: HTMLElement): SemanticTarget
       continue;
     }
 
-    const listContent = listContentElement(block);
+    const isHtmlBlock = block.dataset.blockType === 'html';
+    const listContent = isHtmlBlock ? null : listContentElement(block);
     const primaryElement = listContent ?? block;
     const blockTarget: SemanticTarget = {
       key: `${blockId}:block`,
       blockId,
       element: primaryElement,
-      label: blockLabel(primaryElement, listContent !== null),
+      label: isHtmlBlock
+        ? (normalizeTargetText(primaryElement) ? `container: "${truncate(normalizeTargetText(primaryElement), 30)}"` : 'html')
+        : blockLabel(primaryElement, listContent !== null),
       kind: 'block',
       parentKey,
     };
     targets.push(blockTarget);
     byElement.set(primaryElement, blockTarget);
     blockKeys.push(blockTarget.key);
+    if (isHtmlBlock) {
+      addHtmlSubTargets(targets, byElement, blockId, blockTarget, primaryElement);
+    }
     addInlineTargets(targets, byElement, blockId, blockTarget, primaryElement, blockId);
   }
 
@@ -562,6 +709,15 @@ export function resolveSemanticTargetAtPoint(
   const cell = pointerTarget.closest<HTMLTableCellElement>('td,th');
   if (cell && block.contains(cell)) {
     return graph.byElement.get(cell) ?? blockTarget;
+  }
+
+  if (block.dataset.blockType === 'html') {
+    let current: HTMLElement | null = pointerTarget;
+    while (current && current !== block) {
+      const subTarget = graph.byElement.get(current);
+      if (subTarget) return subTarget;
+      current = current.parentElement;
+    }
   }
 
   return blockTarget;
