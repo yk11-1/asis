@@ -1,28 +1,22 @@
 /**
- * Every copy of the data-dir rule picks the same folder (#2305).
+ * Every active copy of the data-dir rule picks the same folder (#2305).
  *
  * The failure this catches: the rule lives in packages/shared/data-dir.ts and
  * is copied into the Claude Code mod (a hooks module imports only its own
- * files), and the three install scripts. If one copy
- * drifts, that host reads or writes a different folder than the binary, for
- * example the mod hands the Inbox a stray ~/.plannotator while the CLI uses
- * $XDG_DATA_HOME/plannotator. The shared resolver, the mod,
- * install.sh's block and (where pwsh is installed) install.ps1's block run
- * here against the same folders. install.cmd's block runs on Windows only
- * (windows.yml, scripts/check-data-dir-windows.ps1), so here only its marker
- * list is checked.
+ * files). If a copy drifts, that host reads or writes a different folder than
+ * the binary, for example the mod hands the Inbox a stray ~/.plannotator while
+ * the CLI uses $XDG_DATA_HOME/plannotator. The shared resolver and the mod run
+ * here against the same folders.
  *
  * Each scenario gets its own temp home; nothing outside it is touched.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DATA_DIR_MARKERS, getDefaultPlannotatorDataDir } from "../packages/shared/data-dir";
 import { DATA_DIR_MARKERS as MOD_MARKERS, activeSelectorArgv, resolveDataDir } from "../apps/hook/hooks/mod/launch";
 
-const REPO = resolve(import.meta.dir, "..");
 const root = mkdtempSync(join(tmpdir(), "plannotator-data-dir-mirrors-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -113,20 +107,6 @@ function childEnv(home: string, xdgDataHome: string | undefined): Record<string,
   };
 }
 
-function resolverBlock(path: string): string {
-  const script = readFileSync(path, "utf8");
-  const match = script.match(/# BEGIN data-dir resolution[^\n]*\n([\s\S]*?)# END data-dir resolution/);
-  if (!match) throw new Error(`${path} lost its data-dir resolution markers`);
-  return match[1];
-}
-const installShBlock = resolverBlock(join(REPO, "scripts", "install.sh"));
-const installPs1Block = resolverBlock(join(REPO, "scripts", "install.ps1"));
-
-// install.ps1's block runs under pwsh where it is installed (CI's Linux
-// runners have it). The Windows workflow runs it, and install.cmd's block, on
-// Windows as well (scripts/check-data-dir-windows.ps1).
-const PWSH = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]).status === 0;
-
 describe("every copy of the data-dir rule picks the same folder", () => {
   for (const scenario of SCENARIOS) {
     test(scenario.name, async () => {
@@ -137,51 +117,15 @@ describe("every copy of the data-dir rule picks the same folder", () => {
 
       const mod = await resolveDataDir({ home, xdgDataHome }, async (path) => existsSync(path));
       expect(mod).toBe(want);
-
-      const sh = Bun.spawnSync({
-        cmd: ["/bin/sh", "-c", `${installShBlock}\nprintf '%s' "$_config_dir"`],
-        env: childEnv(home, xdgDataHome),
-      });
-      expect(sh.stdout.toString()).toBe(want);
-
-      if (PWSH) {
-        const ps1 = Bun.spawnSync({
-          cmd: ["pwsh", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = "Stop"\n${installPs1Block}\nWrite-Output $configDir`],
-          env: childEnv(home, xdgDataHome),
-        });
-        expect(ps1.stderr.toString()).toBe("");
-        expect(ps1.stdout.toString().trim()).toBe(want);
-      }
     }, 20_000);
   }
 
-  // The Windows workflow's checker runs only on a PR that touches the installers; a syntax error
-  // in it would first show there. Parsing it where pwsh exists finds it now.
-  test.skipIf(!PWSH)("scripts/check-data-dir-windows.ps1 parses in PowerShell", () => {
-    const script = join(REPO, "scripts", "check-data-dir-windows.ps1");
-    const parsed = Bun.spawnSync({
-      cmd: [
-        "pwsh", "-NoProfile", "-NonInteractive", "-Command",
-        `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${script.replace(/'/g, "''")}', [ref]$null, [ref]$e); $e | ForEach-Object { $_.ToString() }; exit $e.Count`,
-      ],
-    });
-    expect(parsed.stdout.toString()).toBe("");
-    expect(parsed.exitCode).toBe(0);
-  });
-
-  test("install.cmd, which cannot run here, names the same markers", () => {
+  test("the Claude Code mod names the same data-dir markers as shared", () => {
     expect([...MOD_MARKERS]).toEqual([...DATA_DIR_MARKERS]);
-    const ps1List = installPs1Block.match(/\$dataDirMarkers = @\(([^)]*)\)/)?.[1];
-    expect(ps1List?.split(",").map((s) => s.trim().replace(/"/g, ""))).toEqual([...DATA_DIR_MARKERS]);
-    const cmd = readFileSync(join(REPO, "scripts", "install.cmd"), "utf8");
-    expect(cmd).toContain("REM BEGIN data-dir resolution");
-    expect(cmd).toContain("REM END data-dir resolution");
-    const cmdList = cmd.match(/for %%M in \(([^)]*)\) do/)?.[1];
-    expect(cmdList?.trim().split(/\s+/)).toEqual([...DATA_DIR_MARKERS]);
   });
 });
 
-test.skipIf(process.platform === "win32")("Asis selector and override precedence agree across Unix mirrors", async () => {
+test.skipIf(process.platform === "win32")("Asis selector and override precedence hold in the Claude Code mod", async () => {
   const { home, xdgDataHome } = makeHome({});
   const stateHome = join(home, "state");
   const selector = join(stateHome, "asis", "wave3", "active.json");
@@ -192,20 +136,14 @@ test.skipIf(process.platform === "win32")("Asis selector and override precedence
   const run = (cmd: string[], extras: Record<string, string> = {}) => Bun.spawnSync({
     cmd, cwd: home, env: { ...childEnv(home, xdgDataHome), XDG_STATE_HOME: stateHome, ...extras },
   });
-  const shell = ["/bin/sh", "-c", installShBlock + '\n' + 'printf "%s" "$_config_dir"'];
   const mod = (extras = {}) => resolveDataDir({ home, xdgDataHome, xdgStateHome: stateHome, cwd: home, ...extras },
     async (path) => existsSync(path), async (path) => {
       const probe = run(activeSelectorArgv(path));
       if (probe.exitCode !== 0) throw new Error(probe.stderr.toString());
       return probe.stdout.toString() || null;
     });
-  expect(run(shell).stdout.toString().trim()).toBe(data);
-  expect(run(shell, { ASIS_DATA_DIR: "  override  ", PLANNOTATOR_DATA_DIR: "ignored" }).stdout.toString().trim()).toBe(join(home, "override"));
   expect(await mod()).toBe(data);
   expect(await mod({ asisDataDir: "  override  ", dataDir: "ignored" })).toBe(join(home, "override"));
   writeFileSync(selector, "invalid");
-  const failed = run(shell);
-  expect(failed.exitCode).not.toBe(0);
-  expect(failed.stderr.toString()).toContain("Invalid Asis data selector");
   await expect(mod()).rejects.toThrow("Invalid Asis data selector");
 });
