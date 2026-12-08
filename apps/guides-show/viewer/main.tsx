@@ -39,6 +39,7 @@ import { GuideSectionSkeleton, GuideViewer } from '@plannotator/guide-viewer';
 import { ReadOnlyDiffRenderer, getReadOnlyDiffRendererProps } from './ReadOnlyDiffRenderer';
 import { PortableWorkerPool, preparePortableWorkerFactory } from './portablePool';
 import { HostedDownloadButton, loadHostedEncryptedSnapshot, readHostedPage } from './hosted';
+import { BrandLink } from './BrandLink';
 
 const offline = typeof __ASIS_OFFLINE_VIEWER__ !== 'undefined' && __ASIS_OFFLINE_VIEWER__;
 if (offline) {
@@ -130,27 +131,6 @@ function ErrorCard({ title, detail }: { title: string; detail: string }) {
       <p className="text-sm font-medium text-foreground">{title}</p>
       <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">{detail}</p>
     </div>
-  );
-}
-
-/**
- * "Made with Plannotator" → plannotator.ai. Portable pages send no referrer
- * (`<meta name="referrer" content="no-referrer">`), so the `ref` query is the
- * only attribution the destination gets. Plain text, muted, no icon: it must
- * read as a credit, not a call to action, next to the guide's own controls.
- */
-function BrandLink() {
-  return (
-    <a
-      href="https://plannotator.ai/?ref=guide"
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center rounded-md px-1.5 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground pointer-coarse:px-2.5 pointer-coarse:py-2.5"
-      title="Guided Reviews are made with Plannotator"
-      data-testid="guide-brand-link"
-    >
-      Made with Plannotator
-    </a>
   );
 }
 
