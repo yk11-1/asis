@@ -7,6 +7,9 @@ import { createTextRange, isDisclosureControl } from './domSelection';
  * The graph is rebuilt from the live rendered document whenever a consumer
  * needs it. Callers persist stable keys, never DOM nodes, across renders.
  */
+const LIVE_HTML_EMBED_SELECTOR =
+  '[data-html-embed]:not([data-html-embed-phase="code"]):not([data-html-embed-phase="failed"])';
+
 /** Elements that never participate in document targeting. */
 const SKIP_SELECTORS = [
   '.annotation-toolbar',
@@ -14,6 +17,7 @@ const SKIP_SELECTORS = [
   'mark[data-bind-id]',
   'button',
   '[data-pinpoint-ignore]',
+  LIVE_HTML_EMBED_SELECTOR,
 ].join(',');
 
 const INLINE_TARGET_SELECTOR = 'strong,em,a,code:not(.pn-code)';
@@ -83,6 +87,7 @@ function getBlockElements(container: HTMLElement): HTMLElement[] {
   container.querySelectorAll<HTMLElement>('[data-block-id]').forEach((element) => {
     const blockId = element.dataset.blockId;
     if (!blockId || seen.has(blockId) || element.tagName === 'HR') return;
+    if (element.matches(LIVE_HTML_EMBED_SELECTOR) || element.closest(LIVE_HTML_EMBED_SELECTOR)) return;
     seen.add(blockId);
     result.push(element);
   });

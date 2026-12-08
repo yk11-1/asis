@@ -176,4 +176,30 @@ describe.if(hasDom)('semantic target graph over rendered blocks', () => {
     expect(resolveSemanticTargetAtPoint(graph, cell, { clientX: 0, clientY: 0 })?.element).toBe(context);
     expect(resolveSemanticTargetAtPoint(graph, card.querySelector<HTMLElement>('pre code')!)?.element).toBe(context);
   });
+
+  test('live [data-html-embed] figures are excluded from buildSemanticTargetGraph() and resolveSemanticTargetAtPoint()', async () => {
+    const { buildSemanticTargetGraph, resolveSemanticTargetAtPoint, moveSemanticTarget } = targeting!;
+    const el = await mount('Lead paragraph.\n\nTrailing paragraph.\n');
+
+    const figure = document.createElement('figure');
+    figure.setAttribute('data-block-id', 'live-embed-1');
+    figure.setAttribute('data-html-embed', '');
+    figure.setAttribute('data-html-embed-phase', 'ready');
+    figure.innerHTML = '<div data-html-embed-clip=""><iframe data-html-embed-frame="inline"></iframe></div><figcaption><span>HTML · sandboxed</span></figcaption>';
+
+    const trailing = el.querySelector<HTMLElement>('[data-block-id]:last-of-type')!;
+    el.insertBefore(figure, trailing);
+
+    const graph = buildSemanticTargetGraph(el);
+    expect(graph.blockKeys).not.toContain('live-embed-1:block');
+    expect(graph.blockKeys).not.toContain('live-embed-1:code');
+    expect(graph.targets.some((t) => t.blockId === 'live-embed-1')).toBe(false);
+
+    expect(resolveSemanticTargetAtPoint(graph, figure)).toBeNull();
+    expect(resolveSemanticTargetAtPoint(graph, figure.querySelector('figcaption span')!)).toBeNull();
+
+    const lead = graph.byKey.get(graph.blockKeys[0]!)!;
+    const next = moveSemanticTarget(graph, lead, 'next-block');
+    expect(next.element.textContent).toBe('Trailing paragraph.');
+  });
 });

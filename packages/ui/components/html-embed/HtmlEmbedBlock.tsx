@@ -477,7 +477,7 @@ export function HtmlEmbedBlock({ block, host }: { block: Block; host: HtmlEmbedH
   }, [showCode, phase, block, height]);
 
   return (
-    <figure ref={figureRef} data-block-id={block.id} data-html-embed="" data-html-embed-phase={showCode ? 'code' : phase} data-html-embed-comments={mine.own.length > 0 ? mine.own.map((annotation) => annotation.id).join(' ') : undefined} className="relative my-4" {...(showCode || phase === 'failed' ? undefined : sourceLineAttrs(block))}>
+    <figure ref={figureRef} data-block-id={block.id} data-html-embed="" data-html-embed-phase={showCode ? 'code' : phase} data-pinpoint-ignore={showCode || phase === 'failed' ? undefined : ''} data-html-embed-comments={mine.own.length > 0 ? mine.own.map((annotation) => annotation.id).join(' ') : undefined} className="relative my-4" {...(showCode || phase === 'failed' ? undefined : sourceLineAttrs(block))}>
       {body ?? (
         <div className="relative">
           <div

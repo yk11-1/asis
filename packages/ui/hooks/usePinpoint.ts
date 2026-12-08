@@ -116,9 +116,28 @@ export function usePinpoint({
       clearHover();
     };
 
+    const handleMouseOut = (e: MouseEvent) => {
+      const related = e.relatedTarget;
+      if (
+        related === null
+        || (related instanceof Element && (
+          related.tagName === 'IFRAME'
+          || !!related.closest?.('[data-html-embed]:not([data-html-embed-phase="code"]):not([data-html-embed-phase="failed"])')
+        ))
+      ) {
+        clearHover();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      clearHover();
+    };
+
     container.addEventListener('mousemove', handleMouseMove);
     container.addEventListener('mouseleave', handleMouseLeave);
+    container.addEventListener('mouseout', handleMouseOut);
     container.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('blur', handleWindowBlur);
 
     return () => {
       observer.disconnect();
@@ -126,7 +145,9 @@ export function usePinpoint({
       hoverElementRef.current = null;
       container.removeEventListener('mousemove', handleMouseMove);
       container.removeEventListener('mouseleave', handleMouseLeave);
+      container.removeEventListener('mouseout', handleMouseOut);
       container.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, [clearHover, isActive, containerRef]);
 
