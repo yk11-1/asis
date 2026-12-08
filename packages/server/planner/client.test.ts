@@ -7,7 +7,7 @@ import { inboxTurnedOnPath } from "@plannotator/shared/inbox/turned-on";
 import { removeStubbedHtml, stubHookDistHtml } from "../../../tests/helpers/hook-dist-stub";
 import { NO_BROWSER } from "../../../tests/helpers/no-browser";
 import { startInboxServer, type InboxServer } from "../inbox";
-import { acquireSingleInstanceLock, createPlannerClient, ensureUnifiedServer, resolveDetachedSpawnArgs } from "./client";
+import { acquireSingleInstanceLock, createPlannerClient, ensureUnifiedServer, PlannerRequestError, resolveDetachedSpawnArgs } from "./client";
 import { daemonDir, daemonLogPath, readDaemonRegistry, writeDaemonRegistry } from "./registry";
 import { startPlannerDaemonServer, type PlannerDaemonServer } from "./server";
 import type { PlanRecord } from "./types";
@@ -665,4 +665,65 @@ test("CLI plan publish posts a non-blocking feedback-linked revision to a real i
   } finally {
     removeStubbedHtml(stubs);
   }
+});
+
+test("client.waitGate keeps gate alive across multiple long-poll chunks and resolves on approve", async () => {
+  const dataDir = makeRoot();
+  const server = await start(dataDir);
+  const client = createPlannerClient({ dataDir, waitChunkMs: 30 });
+  const opened = await client.openGate({ explicitPlanId: "multi-chunk-wait", cwd: dataDir, markdown: "# Multi-chunk\n" });
+
+  const waiting = client.waitGate(opened.gateId);
+  await Bun.sleep(200);
+
+  const planDetail = await client.getPlan(opened.planId);
+  expect(planDetail.plan).toMatchObject({ id: opened.planId, activeGateId: opened.gateId, status: "waiting" });
+  expect(await client.health()).toMatchObject({ ok: true, openGates: 1 });
+
+  const approveRes = await fetch(`http://127.0.0.1:${server.port}/api/planner/plans/${opened.planId}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedVersion: opened.version }),
+  });
+  expect(approveRes.status).toBe(200);
+  expect(await approveRes.json()).toMatchObject({ ok: true, delivery: "gate", gateId: opened.gateId });
+
+  expect(await waiting).toEqual({
+    gateId: opened.gateId,
+    planId: opened.planId,
+    version: opened.version,
+    approved: true,
+  });
+  expect(await client.health()).toMatchObject({ ok: true, openGates: 0 });
+});
+
+test("client.waitGate rejects 4xx gate errors immediately without retrying and aborts cleanly", async () => {
+  const dataDir = makeRoot();
+  const server = await start(dataDir);
+  const client = createPlannerClient({ dataDir, waitChunkMs: 30 });
+
+  await expect(client.waitGate("missing_gate_id")).rejects.toMatchObject({
+    name: "PlannerRequestError",
+    status: 404,
+    code: "gate_not_found",
+  });
+
+  const opened = await client.openGate({ explicitPlanId: "abort-chunk-wait", cwd: dataDir, markdown: "# Abort\n" });
+  const controller = new AbortController();
+  const waiting = client.waitGate(opened.gateId, { signal: controller.signal });
+  await Bun.sleep(15);
+  controller.abort(new Error("User cancelled"));
+  await expect(waiting).rejects.toThrow("User cancelled");
+
+  const deadline = performance.now() + 500;
+  let current: { activeGateId: string | null; status: string };
+  do {
+    current = (await client.getPlan(opened.planId)).plan;
+    if (current.activeGateId === null) break;
+    await Bun.sleep(10);
+  } while (performance.now() < deadline);
+  expect(current).toMatchObject({ status: "active", activeGateId: null });
+
+  await expect(client.waitGate(opened.gateId)).rejects.toBeInstanceOf(PlannerRequestError);
+  expect(await client.health()).toMatchObject({ ok: true, openGates: 0, port: server.port });
 });

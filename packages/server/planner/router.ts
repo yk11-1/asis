@@ -24,7 +24,7 @@ import {
   type PlannerT3LocalLike,
 } from "./feedback.ts";
 import { effectiveLatestThreadBinding } from "./identity.ts";
-import type { createGateHub } from "./gate-hub";
+import { MAX_GATE_WAIT_CHUNK_MS, type createGateHub } from "./gate-hub";
 import { PlanPathForbidden } from "./path-guard.ts";
 import type { createPlannerSseHub } from "./sse";
 import { createPlannerTabPresence, isPlannerTabPresenceState, normalizePlannerTabId, normalizePositiveInt } from "./tab-presence.ts";
@@ -873,7 +873,20 @@ export function createPlannerRouter({
       }
 
       if (waiting) {
-        const answer = await gateHub.waitForGate(id, req.signal, onOrphaned);
+        const rawWaitMs = url.searchParams.get("waitMs");
+        let waitMs: number | undefined;
+        if (rawWaitMs !== null) {
+          const parsed = normalizePositiveInt(rawWaitMs);
+          if (parsed === undefined) return fail("invalid_wait_ms", 400);
+          waitMs = Math.min(parsed, MAX_GATE_WAIT_CHUNK_MS);
+        }
+        const answer = await gateHub.waitForGate(id, req.signal, onOrphaned, waitMs !== undefined ? { waitMs } : undefined);
+        if (answer.ok && "pending" in answer) {
+          return Response.json(
+            { pending: true, gateId: answer.gateId, planId: answer.planId, version: answer.version },
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        }
         return answer.ok ? Response.json(answer.result) : Response.json({
           error: answer.error,
           ...("gateStatus" in answer ? { status: answer.gateStatus } : {}),

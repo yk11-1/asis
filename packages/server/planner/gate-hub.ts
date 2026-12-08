@@ -1,6 +1,16 @@
 import { randomBytes } from "node:crypto";
 import type { GateRecord, GateStatus, PlannerStoreLike, PlanRecord, PlanRoundRecord } from "./types.ts";
 
+export const DEFAULT_GATE_WAIT_CHUNK_MS = 25_000;
+export const MAX_GATE_WAIT_CHUNK_MS = 60_000;
+
+export interface GateWaitPending {
+  pending: true;
+  gateId: string;
+  planId: string;
+  version: number;
+}
+
 export interface GateDecisionPayload {
   approved: boolean;
   feedback?: string;
@@ -26,6 +36,7 @@ type GateClosed = { ok: false; status: 409; error: "gate_closed"; gateStatus: Ga
 type GateSupersededWait = { ok: false; status: 409; error: "gate_superseded"; gateStatus: "superseded" };
 type WaitResult =
   | { ok: true; result: GateDecisionResult }
+  | { ok: true; pending: true; gateId: string; planId: string; version: number }
   | GateNotFound
   | GateClosed
   | GateSupersededWait
@@ -61,13 +72,26 @@ const notFound = (): GateNotFound => ({ ok: false, status: 404, error: "gate_not
 const closed = (entry: Entry): GateClosed => ({ ok: false, status: 409, error: "gate_closed", gateStatus: entry.record.status });
 const superseded = (): GateSupersededWait => ({ ok: false, status: 409, error: "gate_superseded", gateStatus: "superseded" });
 
-export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTimeoutMs = 60_000 } = {}) {
+export function createGateHub({
+  resolvedRetentionMs = 5 * 60_000,
+  unattachedTimeoutMs = 60_000,
+  reconnectTimeoutMs = 15_000,
+} = {}) {
   const gates = new Map<string, Entry>();
   let stopped = false;
 
   function clearUnattachedTimer(entry: Entry) {
     clearTimeout(entry.unattachedTimer);
     entry.unattachedTimer = undefined;
+  }
+
+  function armUnattachedTimer(entry: Entry, delayMs: number) {
+    clearUnattachedTimer(entry);
+    entry.unattachedTimer = setTimeout(() => {
+      entry.unattachedTimer = undefined;
+      orphan(entry);
+    }, delayMs);
+    entry.unattachedTimer.unref?.();
   }
 
   function orphan(entry: Entry) {
@@ -120,11 +144,7 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
         createdAt: new Date().toISOString(),
       };
       const entry: Entry = { record, resolving: false, abortPending: false, waiter: null, onOrphaned };
-      entry.unattachedTimer = setTimeout(() => {
-        entry.unattachedTimer = undefined;
-        orphan(entry);
-      }, unattachedTimeoutMs);
-      entry.unattachedTimer.unref?.();
+      armUnattachedTimer(entry, unattachedTimeoutMs);
       gates.set(gateId, entry);
       return snapshot(record);
     },
@@ -251,7 +271,12 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       }
     },
 
-    async waitForGate(gateId: string, signal: AbortSignal, onOrphaned: (gate: GateRecord) => void | Promise<void>): Promise<WaitResult> {
+    async waitForGate(
+      gateId: string,
+      signal: AbortSignal,
+      onOrphaned: (gate: GateRecord) => void | Promise<void>,
+      options?: { waitMs?: number },
+    ): Promise<WaitResult> {
       const entry = gates.get(gateId);
       if (!entry) return notFound();
       if (entry.result) return { ok: true, result: entry.result };
@@ -263,16 +288,42 @@ export function createGateHub({ resolvedRetentionMs = 5 * 60_000, unattachedTime
       entry.abortPending = false;
       entry.onOrphaned = onOrphaned;
       return new Promise((resolve) => {
+        let chunkTimer: ReturnType<typeof setTimeout> | undefined;
         const finish = (result: WaitResult) => {
           if (entry.waiter !== finish) return;
+          clearTimeout(chunkTimer);
+          chunkTimer = undefined;
           entry.waiter = null;
           signal.removeEventListener("abort", onAbort);
           resolve(result);
         };
-        const onAbort = () => orphan(entry);
+        const onAbort = () => {
+          clearTimeout(chunkTimer);
+          chunkTimer = undefined;
+          orphan(entry);
+        };
         entry.waiter = finish;
-        if (signal.aborted) onAbort();
-        else signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (options?.waitMs !== undefined && options.waitMs > 0) {
+            chunkTimer = setTimeout(() => {
+              if (entry.waiter !== finish) return;
+              finish({
+                ok: true,
+                pending: true,
+                gateId: entry.record.gateId,
+                planId: entry.record.planId,
+                version: entry.record.version,
+              });
+              if (entry.record.status === "waiting" && !stopped) {
+                armUnattachedTimer(entry, reconnectTimeoutMs);
+              }
+            }, options.waitMs);
+            chunkTimer.unref?.();
+          }
+        }
       });
     },
 

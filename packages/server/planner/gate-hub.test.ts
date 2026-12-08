@@ -241,3 +241,125 @@ test("resolveGate preserves optional feedbackRef and formattedFeedback for gate 
     },
   });
 });
+
+test("chunked wait returns pending without orphaning and subsequent wait delivers decision", async () => {
+  const hub = createGateHub({ resolvedRetentionMs: 1000, reconnectTimeoutMs: 500 });
+  hubs.push(hub);
+  const dataDir = mkdtempSync(join(tmpdir(), "asis-planner-gates-"));
+  roots.push(dataDir);
+  const store = createPlannerStore({ dataDir });
+  const { plan } = await store.upsertPlanRound({ cwd: dataDir, explicitPlanId: "chunk-pending", markdown: "# Plan" });
+  const orphaned: string[] = [];
+  const gate = hub.openGate({ planId: plan.id, version: plan.version }, (g) => { orphaned.push(g.gateId); });
+  await store.setActiveGate(plan.id, gate.gateId, "waiting");
+
+  const first = await hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 20 });
+  expect(first).toEqual({ ok: true, pending: true, gateId: gate.gateId, planId: gate.planId, version: 1 });
+  expect(hub.isOpen(gate.gateId)).toBe(true);
+  expect(hub.openCount()).toBe(1);
+  expect(orphaned).toEqual([]);
+
+  const second = hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 500 });
+  expect((await hub.resolveGate(gate.gateId, { approved: true, expectedVersion: 1, feedback: "After chunk" }, store)).ok).toBe(true);
+  expect(await second).toEqual({
+    ok: true,
+    result: { gateId: gate.gateId, planId: gate.planId, version: 1, approved: true, feedback: "After chunk" },
+  });
+  expect(orphaned).toEqual([]);
+  expect(hub.openCount()).toBe(0);
+});
+
+test("decision arriving in the inter-chunk gap is retained for the next waitForGate", async () => {
+  const hub = createGateHub({ resolvedRetentionMs: 1000, reconnectTimeoutMs: 500 });
+  hubs.push(hub);
+  const dataDir = mkdtempSync(join(tmpdir(), "asis-planner-gates-"));
+  roots.push(dataDir);
+  const store = createPlannerStore({ dataDir });
+  const { plan } = await store.upsertPlanRound({ cwd: dataDir, explicitPlanId: "chunk-gap", markdown: "# Plan" });
+  const orphaned: string[] = [];
+  const gate = hub.openGate({ planId: plan.id, version: plan.version });
+  await store.setActiveGate(plan.id, gate.gateId, "waiting");
+
+  expect(await hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 15 })).toEqual({
+    ok: true, pending: true, gateId: gate.gateId, planId: gate.planId, version: 1,
+  });
+  expect((await hub.resolveGate(gate.gateId, { approved: false, expectedVersion: 1, feedback: "Gap decision" }, store)).ok).toBe(true);
+  expect(await hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 15 })).toEqual({
+    ok: true,
+    result: { gateId: gate.gateId, planId: gate.planId, version: 1, approved: false, feedback: "Gap decision" },
+  });
+  expect(orphaned).toEqual([]);
+});
+
+test("abandoned client that never reconnects after pending orphans after reconnectTimeoutMs", async () => {
+  const hub = createGateHub({ unattachedTimeoutMs: 5_000, reconnectTimeoutMs: 25 });
+  hubs.push(hub);
+  const { promise, resolve } = Promise.withResolvers<{ status: string; gateId: string }>();
+  const gate = hub.openGate({ planId: "abandoned-chunk", version: 1 }, resolve);
+
+  expect(await hub.waitForGate(gate.gateId, new AbortController().signal, resolve, { waitMs: 15 })).toEqual({
+    ok: true, pending: true, gateId: gate.gateId, planId: gate.planId, version: 1,
+  });
+  expect(hub.isOpen(gate.gateId)).toBe(true);
+  expect(await promise).toMatchObject({ gateId: gate.gateId, status: "orphaned" });
+  expect(hub.isOpen(gate.gateId)).toBe(false);
+  expect(hub.openCount()).toBe(0);
+});
+
+test("abort mid-chunk orphans immediately and detaches listeners", async () => {
+  const hub = createGateHub({ resolvedRetentionMs: 1000, reconnectTimeoutMs: 500 });
+  hubs.push(hub);
+  const gate = hub.openGate({ planId: "mid-chunk-abort", version: 1 });
+  const controller = new AbortController();
+  const add = spyOn(controller.signal, "addEventListener");
+  const remove = spyOn(controller.signal, "removeEventListener");
+  const orphaned: string[] = [];
+
+  const wait = hub.waitForGate(gate.gateId, controller.signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 5_000 });
+  controller.abort();
+  expect(await wait).toEqual({ ok: false, status: 499, error: "gate_orphaned", gateStatus: "orphaned" });
+  expect(orphaned).toEqual([gate.gateId]);
+  expect(hub.openCount()).toBe(0);
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0][1]]]);
+});
+
+test("chunk timeout while resolving does not orphan and next waitForGate receives stored result", async () => {
+  const hub = createGateHub({ resolvedRetentionMs: 1000, reconnectTimeoutMs: 10 });
+  hubs.push(hub);
+  const dataDir = mkdtempSync(join(tmpdir(), "asis-planner-gates-"));
+  roots.push(dataDir);
+  const store = createPlannerStore({ dataDir });
+  const { plan } = await store.upsertPlanRound({ cwd: dataDir, explicitPlanId: "chunk-resolving", markdown: "# Plan" });
+  const gate = hub.openGate({ planId: plan.id, version: plan.version });
+  await store.setActiveGate(plan.id, gate.gateId, "waiting");
+
+  const orphaned: string[] = [];
+  const applyStarted = Promise.withResolvers<void>();
+  const releaseApply = Promise.withResolvers<void>();
+
+  const wait1 = hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 15 });
+  const resolving = hub.resolveGate(gate.gateId, { approved: true, expectedVersion: 1, feedback: "Slow write" }, {
+    async applyDecision(input) {
+      applyStarted.resolve();
+      await releaseApply.promise;
+      return store.applyDecision(input);
+    },
+  });
+
+  await applyStarted.promise;
+  expect(await wait1).toEqual({ ok: true, pending: true, gateId: gate.gateId, planId: gate.planId, version: 1 });
+  // Let reconnectTimeoutMs elapse while applyDecision is still in flight.
+  await Bun.sleep(25);
+  expect(orphaned).toEqual([]);
+  expect(hub.isOpen(gate.gateId)).toBe(true);
+
+  releaseApply.resolve();
+  expect(await resolving).toMatchObject({ ok: true, gate: { status: "approved" } });
+  expect(orphaned).toEqual([]);
+  expect(await hub.waitForGate(gate.gateId, new AbortController().signal, (g) => { orphaned.push(g.gateId); }, { waitMs: 15 })).toEqual({
+    ok: true,
+    result: { gateId: gate.gateId, planId: gate.planId, version: 1, approved: true, feedback: "Slow write" },
+  });
+  expect(orphaned).toEqual([]);
+});

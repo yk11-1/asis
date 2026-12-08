@@ -16,7 +16,7 @@ import type {
   RepositoryConceptNotes,
   UpsertPlanRoundInput,
 } from "./types.ts";
-import type { GateDecisionResult } from "./gate-hub";
+import { DEFAULT_GATE_WAIT_CHUNK_MS, type GateDecisionResult, type GateWaitPending } from "./gate-hub";
 
 export class LegacyInboxDaemonError extends Error {
   readonly port: number;
@@ -214,6 +214,7 @@ interface EnsureOptions {
   dataDir?: string;
   env?: NodeJS.ProcessEnv;
   startTimeoutMs?: number;
+  waitChunkMs?: number;
   signal?: AbortSignal;
   spawnServer?: (options: SpawnOptions) => void | Promise<void>;
 }
@@ -463,7 +464,10 @@ export interface PublishedPlanRound {
 interface WaitOptions {
   signal?: AbortSignal;
 }
-interface OpenAndWaitOptions extends WaitOptions {
+interface WaitGateOptions extends WaitOptions {
+  waitMs?: number;
+}
+interface OpenAndWaitOptions extends WaitGateOptions {
   onOpened?: (gate: OpenedPlannerGate) => void | Promise<void>;
 }
 
@@ -555,8 +559,16 @@ export function createPlannerClient(options: EnsureOptions = {}) {
       `/plans/${encodeURIComponent(planId)}/rounds/${version}`,
       { signal },
     );
-  const waitGate = (gateId: string, { signal }: WaitOptions = {}) =>
-    request<GateDecisionResult>(`/gates/${encodeURIComponent(gateId)}/wait`, { signal }, true);
+  const waitGate = async (gateId: string, { signal, waitMs }: WaitGateOptions = {}): Promise<GateDecisionResult> => {
+    const chunkMs = waitMs ?? options.waitChunkMs ?? DEFAULT_GATE_WAIT_CHUNK_MS;
+    const path = `/gates/${encodeURIComponent(gateId)}/wait?waitMs=${encodeURIComponent(String(chunkMs))}`;
+    for (;;) {
+      signal?.throwIfAborted();
+      const response = await request<GateDecisionResult | GateWaitPending>(path, { signal }, true);
+      if ("pending" in response && response.pending === true) continue;
+      return response as GateDecisionResult;
+    }
+  };
   const updatePlan = (
     planId: string,
     patch: { title?: string; pinned?: boolean; status?: PlanStatus; bindThread?: string },
@@ -592,12 +604,15 @@ export function createPlannerClient(options: EnsureOptions = {}) {
     updatePlan,
     bindPlanThread,
     releaseBrowserLaunch,
-    async openAndWaitGate(input: UpsertPlanRoundInput, { signal, onOpened }: OpenAndWaitOptions = {}) {
+    async openAndWaitGate(input: UpsertPlanRoundInput, { signal, waitMs, onOpened }: OpenAndWaitOptions = {}) {
       signal?.throwIfAborted();
       const opened = await openGate(input, { signal });
       // Start the lease even when onOpened is slow.
       const lease = new AbortController();
-      const waiting = waitGate(opened.gateId, { signal: signal ? AbortSignal.any([signal, lease.signal]) : lease.signal });
+      const waiting = waitGate(opened.gateId, {
+        signal: signal ? AbortSignal.any([signal, lease.signal]) : lease.signal,
+        waitMs,
+      });
       void waiting.catch(() => {});
       try {
         await onOpened?.(opened);

@@ -1690,3 +1690,95 @@ test("POST /plans/:id/approve handles settled plans, orphaned activeGateId, and 
     plan: { id: settledPlan.planId, status: "settled" },
   });
 });
+
+test("GET /gates/:id/wait?waitMs returns pending chunks without orphaning and validates waitMs", async () => {
+  const { request, post, open, token, health } = await fixture();
+  const sse = await connectSse(request);
+  await sse.next("ready");
+
+  const gate = await open("router-chunk-wait", "# Chunked Wait\n");
+  await sse.next("plan.upserted");
+  await sse.next("gate.opened");
+
+  const chunk = await request(`/gates/${gate.gateId}/wait?waitMs=20`, { headers: token });
+  expect(chunk.status).toBe(200);
+  expect(chunk.headers.get("Cache-Control")).toBe("no-store");
+  expect(await chunk.json()).toEqual({
+    pending: true,
+    gateId: gate.gateId,
+    planId: gate.planId,
+    version: gate.version,
+  });
+
+  const detail = await (await request(`/plans/${gate.planId}`)).json() as { plan: { activeGateId: string | null; status: string } };
+  expect(detail.plan).toMatchObject({ activeGateId: gate.gateId, status: "waiting" });
+  expect(await health()).toMatchObject({ openGates: 1 });
+
+  for (const invalid of ["0", "-5", "abc", "1.5", ""]) {
+    const bad = await request(`/gates/${gate.gateId}/wait?waitMs=${encodeURIComponent(invalid)}`, { headers: token });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "invalid_wait_ms" });
+  }
+  expect(await health()).toMatchObject({ openGates: 1 });
+
+  // Resolve and verify no gate.orphaned SSE was emitted before resolution.
+  const nextChunk = request(`/gates/${gate.gateId}/wait?waitMs=999999`, { headers: token });
+  expect((await post(`/gates/${gate.gateId}/decision`, { approved: true, expectedVersion: gate.version })).status).toBe(200);
+  expect(await (await nextChunk).json()).toMatchObject({ gateId: gate.gateId, planId: gate.planId, approved: true });
+  expect(await sse.next("gate.resolved")).toMatchObject({ gate: { gateId: gate.gateId, status: "approved" } });
+  await sse.reader.cancel();
+});
+
+test("POST /plans/:id/approve and /feedback after a pending wait chunk resolve through the active gate", async () => {
+  const { request, post, open, token, health } = await fixture();
+
+  // 1. Approve after pending chunk.
+  const gateA = await open("w2-approve-after-pending", "# Plan A\n");
+  const pendingA = await request(`/gates/${gateA.gateId}/wait?waitMs=15`, { headers: token });
+  expect(pendingA.status).toBe(200);
+  expect(await pendingA.json()).toMatchObject({ pending: true, gateId: gateA.gateId });
+
+  const approveRes = await post(`/plans/${gateA.planId}/approve`, { expectedVersion: gateA.version });
+  expect(approveRes.status).toBe(200);
+  expect(await approveRes.json()).toMatchObject({
+    ok: true,
+    planId: gateA.planId,
+    version: gateA.version,
+    approved: true,
+    delivery: "gate",
+    gateId: gateA.gateId,
+    plan: { id: gateA.planId, status: "approved", activeGateId: null },
+  });
+  const nextA = await request(`/gates/${gateA.gateId}/wait?waitMs=15`, { headers: token });
+  expect(nextA.status).toBe(200);
+  expect(await nextA.json()).toMatchObject({ gateId: gateA.gateId, planId: gateA.planId, version: gateA.version, approved: true });
+
+  // 2. Feedback after pending chunk.
+  const gateB = await open("w2-feedback-after-pending", "# Plan B\n");
+  const pendingB = await request(`/gates/${gateB.gateId}/wait?waitMs=15`, { headers: token });
+  expect(pendingB.status).toBe(200);
+  expect(await pendingB.json()).toMatchObject({ pending: true, gateId: gateB.gateId });
+
+  const fbRes = await post(`/plans/${gateB.planId}/feedback`, {
+    idempotencyKey: "after-pending-fb",
+    expectedVersion: gateB.version,
+    feedback: "Revise after pending",
+  });
+  expect(fbRes.status).toBe(200);
+  expect(await fbRes.json()).toMatchObject({
+    ok: true,
+    delivery: "gate",
+    gateId: gateB.gateId,
+    plan: { id: gateB.planId, status: "active", activeGateId: null },
+  });
+  const nextB = await request(`/gates/${gateB.gateId}/wait?waitMs=15`, { headers: token });
+  expect(nextB.status).toBe(200);
+  expect(await nextB.json()).toMatchObject({
+    gateId: gateB.gateId,
+    planId: gateB.planId,
+    version: gateB.version,
+    approved: false,
+    feedback: "Revise after pending",
+  });
+  expect(await health()).toMatchObject({ openGates: 0 });
+});
