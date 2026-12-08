@@ -1,6 +1,6 @@
 /**
  * Writes the generated parts of the plannotator skill
- * (apps/skills/core/plannotator/SKILL.md) from their one source:
+ * (apps/skills/core/asis/SKILL.md) from their one source:
  *
  *   - Shape (packages/core/shape-skill.ts): the description phrase
  *     SHAPE_SKILL_DESCRIPTION_PHRASE, after "Guided Reviews,", and the section
@@ -20,14 +20,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SHAPE_SKILL_DESCRIPTION_PHRASE, SHAPE_SKILL_SECTION } from "../packages/core/shape-skill";
 
-export const PLANNOTATOR_SKILL_MD = join(import.meta.dir, "..", "apps", "skills", "core", "plannotator", "SKILL.md");
+export const PLANNOTATOR_SKILL_MD = join(import.meta.dir, "..", "apps", "skills", "core", "asis", "SKILL.md");
 
 /** Where the description phrase goes: right after this. */
 const DESCRIPTION_ANCHOR = "Guided Reviews, ";
 /** Where the section goes: right before this heading. */
 const SECTION_ANCHOR = "## Other subcommands\n";
 /** The section's heading. An old copy is found by it, whatever its text, and replaced. */
-export const SHAPE_SECTION_HEADING = "## plannotator shape";
+export const SHAPE_SECTION_HEADING = "## asis shape";
 /** An old copy of the phrase, whatever its words: "Shape boards (…), " right after the anchor: every copy, one after another or not. */
 const OLD_PHRASE = /(?<=Guided Reviews, )(?:Shape boards \([^)]*\), )+/g;
 

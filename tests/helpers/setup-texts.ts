@@ -37,10 +37,10 @@ const readsOnly = (command: string) => /^plannotator inbox (?:call )?--help$/.te
 /** An Inbox command (anything under `plannotator inbox`) that is not read-only. */
 export const inboxCommand = (command: string) => /^plannotator inbox(?:\s|$)/.test(bareCommand(command)) && !readsOnly(command);
 
-/** What a setup text must never give: `--background` to anyone, and bare `plannotator inbox` to an agent. */
+/** What a setup text must never give: `--background` to anyone, and bare `plannotator inbox` / `asis inbox` to an agent. */
 export function forbiddenCommand(command: string): string | null {
   const bare = bareCommand(command);
-  if (bare === OPEN_INBOX) return 'bare `plannotator inbox` serves in the foreground when no Inbox runs: it never returns in an agent\'s shell';
-  if (/^plannotator inbox\b.*\s--background(?:\s|$)/.test(bare)) return '`--background` is refused while the Inbox is off';
+  if (bare === OPEN_INBOX || bare === 'asis inbox') return 'bare `plannotator inbox` / `asis inbox` serves in the foreground when no Inbox runs: it never returns in an agent\'s shell';
+  if (/^(?:plannotator|asis) inbox\b.*\s--background(?:\s|$)/.test(bare)) return '`--background` is refused while the Inbox is off';
   return null;
 }

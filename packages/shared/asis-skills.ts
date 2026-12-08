@@ -53,7 +53,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "core",
     upstreamName: "plannotator",
     asisName: "asis",
-    sourceRelativeDir: "apps/skills/core/plannotator",
+    sourceRelativeDir: "apps/skills/core/asis",
     defaultModelInvocable: true,
     claudeInjection: false,
   },
@@ -61,7 +61,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "core",
     upstreamName: "plannotator-annotate",
     asisName: "asis-annotate",
-    sourceRelativeDir: "apps/skills/core/plannotator-annotate",
+    sourceRelativeDir: "apps/skills/core/asis-annotate",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -69,7 +69,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "core",
     upstreamName: "plannotator-review",
     asisName: "asis-review",
-    sourceRelativeDir: "apps/skills/core/plannotator-review",
+    sourceRelativeDir: "apps/skills/core/asis-review",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -77,7 +77,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "core",
     upstreamName: "plannotator-last",
     asisName: "asis-last",
-    sourceRelativeDir: "apps/skills/core/plannotator-last",
+    sourceRelativeDir: "apps/skills/core/asis-last",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -85,7 +85,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "core",
     upstreamName: "plannotator-inbox",
     asisName: "asis-inbox",
-    sourceRelativeDir: "apps/skills/core/plannotator-inbox",
+    sourceRelativeDir: "apps/skills/core/asis-inbox",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -94,7 +94,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "claude",
     upstreamName: "plannotator-annotate",
     asisName: "asis-annotate",
-    sourceRelativeDir: "apps/skills/claude/plannotator-annotate",
+    sourceRelativeDir: "apps/skills/claude/asis-annotate",
     defaultModelInvocable: false,
     claudeInjection: true,
   },
@@ -102,7 +102,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "claude",
     upstreamName: "plannotator-review",
     asisName: "asis-review",
-    sourceRelativeDir: "apps/skills/claude/plannotator-review",
+    sourceRelativeDir: "apps/skills/claude/asis-review",
     defaultModelInvocable: false,
     claudeInjection: true,
   },
@@ -110,7 +110,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "claude",
     upstreamName: "plannotator-last",
     asisName: "asis-last",
-    sourceRelativeDir: "apps/skills/claude/plannotator-last",
+    sourceRelativeDir: "apps/skills/claude/asis-last",
     defaultModelInvocable: false,
     claudeInjection: true,
   },
@@ -118,7 +118,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "claude",
     upstreamName: "plannotator-inbox",
     asisName: "asis-inbox",
-    sourceRelativeDir: "apps/skills/claude/plannotator-inbox",
+    sourceRelativeDir: "apps/skills/claude/asis-inbox",
     defaultModelInvocable: false,
     claudeInjection: true,
   },
@@ -127,7 +127,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "extra",
     upstreamName: "plannotator-setup-goal",
     asisName: "asis-setup-goal",
-    sourceRelativeDir: "apps/skills/extra/plannotator-setup-goal",
+    sourceRelativeDir: "apps/skills/extra/asis-setup-goal",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -135,7 +135,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "extra",
     upstreamName: "plannotator-visual-explainer",
     asisName: "asis-visual-explainer",
-    sourceRelativeDir: "apps/skills/extra/plannotator-visual-explainer",
+    sourceRelativeDir: "apps/skills/extra/asis-visual-explainer",
     defaultModelInvocable: true,
     claudeInjection: false,
   },
@@ -143,7 +143,7 @@ export const ASIS_SKILL_ENTRIES: readonly AsisSkillEntrySpec[] = [
     scope: "extra",
     upstreamName: "plannotator-compound",
     asisName: "asis-compound",
-    sourceRelativeDir: "apps/skills/extra/plannotator-compound",
+    sourceRelativeDir: "apps/skills/extra/asis-compound",
     defaultModelInvocable: false,
     claudeInjection: false,
   },
@@ -173,6 +173,8 @@ const CLI_SUBCOMMANDS = [
   "sessions",
   "theme",
   "inbox",
+  "daemon",
+  "plan",
   "notes",
   "routine",
   "t3",
@@ -351,7 +353,7 @@ function rewriteFrontmatter(
     }
 
     if (/^allowed-tools:\s*/.test(line) && entry.scope === "claude") {
-      out.push(line.replace(/Bash\(plannotator:/g, `Bash(${bin}:`));
+      out.push(line.replace(/Bash\((?:plannotator|asis):/g, `Bash(${bin}:`));
       i++;
       continue;
     }
@@ -369,7 +371,7 @@ function rewriteFrontmatter(
       i++;
       while (i < lines.length && /^[ \t]+/.test(lines[i]!)) i++;
       out.push(
-        `description: "Reference for using Asis (the \`${bin}\` CLI or a verified Asis-backed host tool): plan review, code review, reviewing and annotating HTML files, markdown, config files, URLs, folders, and running local apps, annotating the last assistant message, browsing archived plan decisions, exporting or sharing Guided Reviews, and the Asis Inbox (messages and questions the person answers later, without blocking you). Invoke when asked to use Asis (for example, to review or annotate an HTML file, plan, or diff with Asis) for anything not covered by a more specific ${bin}-* skill, and before you leave the person a decision, a question or finished work in the Asis Inbox (if another agent started you, report to it instead)."`,
+        `description: "Reference for using Asis (the \`${bin}\` CLI or a verified Asis-backed host tool): plan review, code review, reviewing and annotating HTML files, markdown, config files, URLs, folders, and running local apps, annotating the last assistant message, browsing archived plan decisions, exporting or sharing Guided Reviews, and the Asis Inbox (messages and questions the person answers later, without blocking you). Invoke when asked to use Asis (for example, to review or annotate an HTML file, plan, or diff with Asis) for anything not covered by a more specific asis-* skill, and before you leave the person a decision, a question or finished work in the Asis Inbox (if another agent started you, report to it instead)."`,
       );
       continue;
     }
@@ -405,35 +407,41 @@ function rewriteFrontmatter(
  * MCP tool names `plannotator` / `plannotator_inbox`, `.plannotator` data-dir
  * directory names, and third-party repo URLs like `nicobailon/visual-explainer`).
  */
+const BIN_PLACEHOLDER = "\u0000ASIS_BIN\u0000";
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function rewriteProseAndCommands(text: string, bin: string = "asis"): string {
   const SUBCMD_RE = new RegExp(
-    `\\bplannotator(\\s+(?:${CLI_SUBCOMMAND_PATTERN}|<command>|--help))`,
+    `(?<![A-Za-z0-9_./-])(?:plannotator|asis)(\\s+(?:(?:${CLI_SUBCOMMAND_PATTERN})\\b|<command>|--(?:help|version)(?![A-Za-z0-9_-])))`,
     "g",
   );
-  const BIN_UPPER = bin.toUpperCase().replace(/[^A-Z0-9_]/g, "_");
 
   let out = text;
 
   // 1. Dynamic context injection & Claude allowed-tools
-  out = out.replace(/!`plannotator\b/g, `!\`${bin}`);
-  out = out.replace(/Bash\(plannotator:/g, `Bash(${bin}:`);
+  out = out.replace(/!`(?:plannotator|asis)(?![A-Za-z0-9_./-])/g, `!\`${BIN_PLACEHOLDER}`);
+  out = out.replace(/Bash\((?:plannotator|asis):/g, `Bash(${BIN_PLACEHOLDER}:`);
 
   // 2. CLI invocations with subcommands / --help / <command>
-  out = out.replace(SUBCMD_RE, `${bin}$1`);
+  out = out.replace(SUBCMD_RE, `${BIN_PLACEHOLDER}$1`);
 
-  // 3. Piped feedback invocation & heredoc delimiter
-  out = out.replace(/(\|\s*)plannotator(\s+feedback\b)/g, `$1${bin}$2`);
-  out = out.replace(/\bPLANNOTATOR_FEEDBACK_END\b/g, `${BIN_UPPER}_FEEDBACK_END`);
+  // 3. Piped feedback invocation & heredoc delimiter (heredoc marker stays ASIS_FEEDBACK_END)
+  out = out.replace(/(\|\s*)(?:plannotator|asis)(\s+feedback\b)/g, `$1${BIN_PLACEHOLDER}$2`);
+  out = out.replace(/\bPLANNOTATOR_FEEDBACK_END\b/g, "ASIS_FEEDBACK_END");
 
-  // 4. Bare binary mentions in CLI docs
-  out = out.replace(/`plannotator`(\s+binary\b)/g, `\`${bin}\`$1`);
-  out = out.replace(/(\bbare\s+)`plannotator`/gi, `$1\`${bin}\``);
-  out = out.replace(/`plannotator`(\s+skill\b)/g, `\`${bin}\`$1`);
+  // 4. Bare binary / CLI mentions use the configured executable; skill name stays `asis`
+  out = out.replace(/`(?:plannotator|asis)`(\s+(?:binary|CLI)\b)/g, `\`${BIN_PLACEHOLDER}\`$1`);
+  out = out.replace(/(\bbare\s+)`(?:plannotator|asis)`/gi, `$1\`${BIN_PLACEHOLDER}\``);
+  out = out.replace(/`plannotator`(\s+skill\b)/g, "`asis`$1");
 
-  // 5. Skill & slash-command identifiers (keep `<meta name="plannotator-theme">` and `plannotator_inbox` MCP tool intact)
+  // 5. Skill & slash-command identifiers stay `asis-*` regardless of custom binary name
+  //    (keep `<meta name="plannotator-theme">` and `plannotator_inbox` MCP tool intact)
   out = out.replace(
     /\bplannotator-(annotate|review|last|inbox|setup-goal|visual-explainer|compound|\*)(?![a-z0-9_-])/g,
-    `${bin}-$1`,
+    "asis-$1",
   );
 
   // 6. Stale upstream relative link inside visual-explainer/references/pr-components.md
@@ -442,10 +450,10 @@ export function rewriteProseAndCommands(text: string, bin: string = "asis"): str
     "design-system.md",
   );
 
-  // 7. Environment variables documented in the CLI reference (keep ASIS_* primary)
+  // 7. Environment variables documented in the CLI reference stay ASIS_* (what the runtime reads)
   out = out.replace(
     /\bPLANNOTATOR_(REMOTE|PORT|ORIGIN|AI|SHARE|DATA_DIR|BROWSER|UPDATE_CHECK|GIT_REMOTE_CHECK|BITBUCKET_TOKEN|BITBUCKET_EMAIL|FORGEJO_TOKEN|FORGEJO_URL)\b/g,
-    `${BIN_UPPER}_$1`,
+    "ASIS_$1",
   );
 
   // 8. Brand prose: Plannotator -> Asis (capitalized display brand)
@@ -456,7 +464,7 @@ export function rewriteProseAndCommands(text: string, bin: string = "asis"): str
   // identify the backing installation.
   out = out.replace(
     /Check your tools before you run any command below\. If you have a tool named `plannotator` \([^\n]+\), always call it/g,
-    `Use a hosted tool only when the host configuration confirms that it routes to Asis. A tool name or MCP prefix alone is insufficient. If the route is unknown, use the \`${bin}\` CLI. For a verified Asis-backed \`plannotator\` tool, call it`,
+    `Use a hosted tool only when the host configuration confirms that it routes to Asis. A tool name or MCP prefix alone is insufficient. If the route is unknown, use the \`${BIN_PLACEHOLDER}\` CLI. For a verified Asis-backed \`plannotator\` tool, call it`,
   );
   out = out.replace(
     /(?<!Asis-backed )`(plannotator|plannotator_inbox)` (host )?tool\b/g,
@@ -464,14 +472,14 @@ export function rewriteProseAndCommands(text: string, bin: string = "asis"): str
   );
   out = out.replace(
     "Nothing. Plan review opens automatically on plan exit via hooks.",
-    `If the host's plan-exit hook is configured for Asis, let it open the review. Otherwise use \`${bin} annotate <saved-plan> --gate --json\`.`,
+    `If the host's plan-exit hook is configured for Asis, let it open the review. Otherwise use \`${BIN_PLACEHOLDER} annotate <saved-plan> --gate --json\`.`,
   );
   out = out.replace(
     "If the plan is being handed off through the host agent's native plan flow, do not launch `annotate`; let the plan-exit hook open the approval UI automatically.",
     "For a native plan handoff, let the hook open the approval UI if it is configured for Asis.",
   );
 
-  return out;
+  return out.replaceAll(BIN_PLACEHOLDER, bin);
 }
 
 export function transformSkillMarkdown(
@@ -488,7 +496,7 @@ export function transformSkillMarkdown(
       ? rewriteFrontmatter(frontmatterLines, entry, modelInvocable, bin)
       : "";
   let rewrittenBody = rewriteProseAndCommands(body, bin);
-  if (rewrittenBody.includes("`plannotator_inbox`")) {
+  if (rewrittenBody.includes("`plannotator_inbox`") && !rewrittenBody.includes("Use a hosted Inbox tool only when")) {
     rewrittenBody = `\nUse a hosted Inbox tool only when its configuration confirms that it connects to Asis. If the route is unknown, use \`${bin} inbox mcp\`.\n` + rewrittenBody;
   }
   return `${rewrittenFrontmatter}${rewrittenBody}`;
@@ -563,10 +571,18 @@ export function generateAsisSkillEntry(
   const bin = validateBinaryCommand(options.binaryCommand ?? "asis");
   const modelInvocable =
     entry.asisName === "asis" ? true : Boolean(options.modelInvocable);
-  const srcSkillDir = join(repoRoot, entry.sourceRelativeDir);
-  if (!existsSync(srcSkillDir)) {
-    throw new Error(`Missing source skill directory: ${srcSkillDir}`);
+  const nativeSrcDir = join(repoRoot, entry.sourceRelativeDir);
+  const legacyRelativeDir = `apps/skills/${entry.scope}/${entry.upstreamName}`;
+  const legacySrcDir = join(repoRoot, legacyRelativeDir);
+  const resolvedSourceRelativeDir = existsSync(nativeSrcDir)
+    ? entry.sourceRelativeDir
+    : existsSync(legacySrcDir)
+      ? legacyRelativeDir
+      : null;
+  if (!resolvedSourceRelativeDir) {
+    throw new Error(`Missing source skill directory: ${nativeSrcDir}`);
   }
+  const srcSkillDir = join(repoRoot, resolvedSourceRelativeDir);
 
   if (options.clean !== false) {
     rmSync(destSkillDir, { recursive: true, force: true });
@@ -641,7 +657,7 @@ export function generateAsisSkillEntry(
     skillName: entry.asisName,
     scope: entry.scope,
     upstreamSkillName: entry.upstreamName,
-    sourceRelativePath: entry.sourceRelativeDir,
+    sourceRelativePath: resolvedSourceRelativeDir,
     binaryCommand: bin,
     modelInvocable,
     sourceContentSha256: sha256Buffer(sourceSkillMd),
@@ -708,6 +724,10 @@ const UPSTREAM_CLI_LEAK_RE = new RegExp(
   `(?:!\\\`plannotator\\b|Bash\\(plannotator:|\\bplannotator\\s+(?:${CLI_SUBCOMMAND_PATTERN})\\b|\\|\\s*plannotator\\b)`,
 );
 
+const DEFAULT_ASIS_CLI_LEAK_RE = new RegExp(
+  `(?:!\\\`asis(?![A-Za-z0-9_./-])|Bash\\(asis:|(?<![A-Za-z0-9_./-])asis\\s+(?:(?:${CLI_SUBCOMMAND_PATTERN})\\b|<command>|--(?:help|version)(?![A-Za-z0-9_-]))|\\|\\s*asis(?![A-Za-z0-9_./-])|\`asis\`\\s+(?:binary|CLI)\\b|\\b[Bb]are\\s+\`asis\`)`,
+);
+
 function parseFrontmatterName(skillMd: string): string | null {
   const { frontmatterLines } = splitFrontmatter(skillMd);
   for (const line of frontmatterLines) {
@@ -717,11 +737,20 @@ function parseFrontmatterName(skillMd: string): string | null {
   return null;
 }
 
-export function findCliLeaksInText(text: string): string[] {
+export function findCliLeaksInText(text: string, expectedBin: string = "asis"): string[] {
+  const expectedBinMaskRe =
+    expectedBin !== "asis" && expectedBin.includes("asis")
+      ? new RegExp(`(?<=^|[\\s\`(|:])${escapeRegExp(expectedBin)}(?=$|[\\s\`)|:])`, "g")
+      : null;
   const leaks: string[] = [];
   for (const line of text.split("\n")) {
     if (UPSTREAM_CLI_LEAK_RE.test(line)) {
       leaks.push(line.trim());
+    } else if (expectedBin !== "asis") {
+      const candidate = expectedBinMaskRe ? line.replace(expectedBinMaskRe, "__EXPECTED_BIN__") : line;
+      if (DEFAULT_ASIS_CLI_LEAK_RE.test(candidate)) {
+        leaks.push(line.trim());
+      }
     }
   }
   return leaks;
@@ -836,7 +865,7 @@ export function validateAsisSkillDir(
       }
     }
 
-    for (const leak of findCliLeaksInText(skillMd)) {
+    for (const leak of findCliLeaksInText(skillMd, expectedBin)) {
       errors.push(`Upstream CLI command leak in SKILL.md: ${leak}`);
     }
   }
@@ -844,7 +873,7 @@ export function validateAsisSkillDir(
   const openaiYamlPath = join(skillDir, "agents", "openai.yaml");
   if (existsSync(openaiYamlPath)) {
     const yaml = readFileSync(openaiYamlPath, "utf8");
-    for (const leak of findCliLeaksInText(yaml)) {
+    for (const leak of findCliLeaksInText(yaml, expectedBin)) {
       errors.push(`Upstream CLI command leak in agents/openai.yaml: ${leak}`);
     }
     const implicitMatch = yaml.match(/allow_implicit_invocation:\s*(true|false)/);
@@ -863,7 +892,7 @@ export function validateAsisSkillDir(
     for (const file of listFilesDeterministic(refsDir)) {
       if (!file.endsWith(".md")) continue;
       const content = readFileSync(join(refsDir, file), "utf8");
-      for (const leak of findCliLeaksInText(content)) {
+      for (const leak of findCliLeaksInText(content, expectedBin)) {
         errors.push(`Upstream CLI command leak in references/${file}: ${leak}`);
       }
     }

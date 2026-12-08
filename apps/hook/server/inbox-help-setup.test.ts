@@ -77,10 +77,10 @@ describe("the off line", () => {
   });
 });
 
-describe("the plannotator skill", () => {
-  const skill = readFileSync(resolve(here, "../../skills/core/plannotator/SKILL.md"), "utf8");
+describe("the asis skill", () => {
+  const skill = readFileSync(resolve(here, "../../skills/core/asis/SKILL.md"), "utf8");
 
   test("its Inbox section never tells an agent to run a refused or blocking command", () => {
-    expect(forbiddenRuns(section(skill, "## plannotator inbox"))).toEqual([]);
+    expect(forbiddenRuns(section(skill, "## asis inbox"))).toEqual([]);
   });
 });

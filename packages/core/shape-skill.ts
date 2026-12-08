@@ -9,7 +9,7 @@
  *     With Shape off (or never set) it is not listed, so no agent reads a word of it.
  *   - `plannotator shape --help` (`SHAPE_COMMAND_USAGE` in apps/hook/server/cli.ts):
  *     `SHAPE_HELP_INTRO` + `SHAPE_GUIDE`. The CLI prints it only while Shape is on.
- *   - the `## plannotator shape` section of apps/skills/core/plannotator/SKILL.md
+ *   - the `## plannotator shape` section of apps/skills/core/asis/SKILL.md
  *     (`SHAPE_SKILL_SECTION`, `SHAPE_SKILL_DESCRIPTION_PHRASE`), written there by
  *     `bun run gen:skills` (scripts/gen-skill-sections.ts) once `shape` is released.
  *
@@ -197,22 +197,22 @@ export const SHAPE_HELP_INTRO = [
  */
 export const SHAPE_SKILL_DESCRIPTION_PHRASE = "Shape boards (a picture of the work the person can point at and correct),";
 
-export const SHAPE_SKILL_SECTION = `## plannotator shape
+export const SHAPE_SKILL_SECTION = `## asis shape
 
-When the person asks for Shape, a board, or to "shape" a piece of work, run \`plannotator shape --help\` first and follow it. It is the whole guide: how to open Shape in their browser (or bring up the page that is already open), how to draw the board, and how to keep it current. If it says Shape is off, it also says how to turn it on: run that only because the person asked for Shape.
+When the person asks for Shape, a board, or to "shape" a piece of work, run \`asis shape --help\` first and follow it. It is the whole guide: how to open Shape in their browser (or bring up the page that is already open), how to draw the board, and how to keep it current. If it says Shape is off, it also says how to turn it on: run that only because the person asked for Shape.
 `;
 
 /** The Inbox-only part of `/shape`: the thread it draws, and the thread's ids on each update. */
 const THREAD_STEPS = `# Shape: draw this thread as a living board
 
-DRAFT. The person wants to see the work in this thread the way you see it, so they can say "yes, that's it" or point at the part that is wrong. Draw it as a board: a JSON file you store with \`plannotator shape update\`. The board opens from this thread's header in the Plannotator Inbox. You keep it current: each update is a new version, and the board shows what changed.
+DRAFT. The person wants to see the work in this thread the way you see it, so they can say "yes, that's it" or point at the part that is wrong. Draw it as a board: a JSON file you store with \`asis shape update\`. The board opens from this thread's header in the Asis Inbox. You keep it current: each update is a new version, and the board shows what changed.
 
 ## Steps
 
 1. Read the whole thread (\`read_thread\`, every message). Note: what the work makes, what is settled, what is open and whose call it is, and what happens next. Then pick the one idea to draw; the rest goes behind numbers or in your message to the person.
 2. Write the board as JSON (the format is below) in a scratch file, such as \`/tmp/shape-<topic>.json\`.
 3. Check that the Picture and How it works agree before you update.
-4. Store it: \`plannotator shape update --file /tmp/shape-<topic>.json --thread <the thread's id: thread_id from read_thread> --through <the latest message id you read>\`. It prints \`{ id, v }\`. Keep the id.
+4. Store it: \`asis shape update --file /tmp/shape-<topic>.json --thread <the thread's id: thread_id from read_thread> --through <the latest message id you read>\`. It prints \`{ id, v }\`. Keep the id.
 5. If it is refused, fix what it lists and run it again. Each problem names its field.
 6. Tell the person in one line that the board is up (v1), in this thread.
 
@@ -221,7 +221,7 @@ Every later update in this thread also takes \`--through <the latest message id 
 
 const BODY = `${THREAD_STEPS}
 ${SHAPE_GUIDE}
-\`plannotator shape --help\` lists every command.
+\`asis shape --help\` lists every command.
 `;
 
 export const SHAPE_SKILL: ShapeSkillText = {

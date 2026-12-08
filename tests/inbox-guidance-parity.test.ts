@@ -79,11 +79,11 @@ const CLAUDE_CODE_TOOL = "mcp__plannotator__plannotator_inbox";
  * themselves give the model the shared one.
  */
 const COMMAND_FILES = [
-  "apps/skills/claude/plannotator-inbox/SKILL.md",
-  "apps/skills/core/plannotator-inbox/SKILL.md",
+  "apps/skills/claude/asis-inbox/SKILL.md",
+  "apps/skills/core/asis-inbox/SKILL.md",
 ] as const;
 const INBOX_COMMANDS: Record<string, string> = {
-  ...Object.fromEntries(COMMAND_FILES.map((path) => [`/plannotator-inbox: ${path}`, readFileSync(join(root, path), "utf8")])),
+  ...Object.fromEntries(COMMAND_FILES.map((path) => [`/asis-inbox: ${path}`, readFileSync(join(root, path), "utf8")])),
   "/plannotator-inbox briefing: Claude Code mod": INBOX_COMMAND_BRIEFING,
 };
 const inboxCommands = Object.keys(INBOX_COMMANDS);
@@ -105,7 +105,7 @@ const SURFACES: Record<string, string> = {
     platform: "linux",
     agentEnvironment: createAgentEnvironmentFor({ platform: "linux", homeDir: home, env: { HOME: home, PATH: "" } }),
   }),
-  "plannotator skill": readFileSync(join(root, "apps/skills/core/plannotator/SKILL.md"), "utf8"),
+  "asis skill": readFileSync(join(root, "apps/skills/core/asis/SKILL.md"), "utf8"),
   ...INBOX_COMMANDS,
 };
 
@@ -120,7 +120,7 @@ const SENTENCES = {
 
 type Sentence = keyof typeof SENTENCES;
 const reminders = ["reminder: Claude Code (session start, compaction hook)", "reminder: Pi, OpenCode 2", "reminder: OpenCode 1 (no wake)"];
-const prose = ["note (opt-in)", "plannotator inbox --help", "plannotator skill"];
+const prose = ["note (opt-in)", "plannotator inbox --help", "asis skill"];
 
 /** Where a core sentence may be missing or reworded, and why. Anything else must carry it verbatim. */
 const EXCEPTIONS: Record<Sentence, Record<string, string>> = {
@@ -139,13 +139,13 @@ const EXCEPTIONS: Record<Sentence, Record<string, string>> = {
   "subagent reports to its agent": {
     ...Object.fromEntries(reminders.map((s) => [s, "main sessions only: no subagent gets the reminder"])),
     "note (opt-in)": "the note is read by the main agent; every tool and MCP surface carries the line",
-    "plannotator skill": "in the skill's description, lowercase in parentheses (checked below)",
+    "asis skill": "in the skill's description, lowercase in parentheses (checked below)",
     ...Object.fromEntries(inboxCommands.map((s) => [s, "the person types it in their own session, never a subagent"])),
   },
   "reply_to check": {
     ...Object.fromEntries(reminders.map((s) => [s, "the post-compaction thread list carries it instead"])),
     "MCP instructions: Codex, Gemini, Cursor, Grok, MCP clients": "MCP clients read it on the reply_to and read_thread descriptions (inbox-mcp.ts)",
-    "plannotator skill": "the skill defers the reply_to rules to --help",
+    "asis skill": "the skill defers the reply_to rules to --help",
     ...Object.fromEntries(inboxCommands.map((s) => [s, "the briefing defers the reply_to rules to --help"])),
   },
 };
@@ -239,18 +239,24 @@ describe("Inbox guidance parity across harnesses", () => {
     expect(field.description).toContain("Pass an idempotency_key so a retry never posts twice.");
   });
 
-  test("every /plannotator-inbox copy carries the shared briefing's lines word for word", () => {
+  test("every /asis-inbox and mod briefing copy carries the shared briefing's lines word for word", () => {
     const bullets = INBOX_COMMAND_BRIEFING.split("\n").filter((line) => line.startsWith("- "));
     expect(bullets.length).toBeGreaterThan(5);
+    const toAsisBullet = (line: string) =>
+      line
+        .replace("a `plannotator_inbox` tool", "a Asis-backed `plannotator_inbox` tool")
+        .replaceAll("plannotator inbox", "asis inbox")
+        .replace("The `plannotator` skill", "The `asis` skill");
     for (const [surface, text] of Object.entries(INBOX_COMMANDS)) {
-      const missing = bullets.filter((line) => !text.includes(line));
+      const expectedBullets = surface.startsWith("/asis-inbox:") ? bullets.map(toAsisBullet) : bullets;
+      const missing = expectedBullets.filter((line) => !text.includes(line));
       expect([surface, missing]).toEqual([surface, []]);
       expect([surface, text.includes(INBOX_BRIEFING_FROM_NOW_ON)]).toEqual([surface, true]);
     }
   });
 
   test("the command copies still open the Inbox, and their ending starts and resumes no work", () => {
-    for (const path of COMMAND_FILES) expect([path, INBOX_COMMANDS[`/plannotator-inbox: ${path}`]!.includes("plannotator inbox --open")]).toEqual([path, true]);
+    for (const path of COMMAND_FILES) expect([path, INBOX_COMMANDS[`/asis-inbox: ${path}`]!.includes("asis inbox --open")]).toEqual([path, true]);
     for (const surface of inboxCommandTurns) {
       expect([surface, INBOX_COMMANDS[surface]!.includes("This command starts no new work and resumes none: do anything else the person asked in the same message, otherwise stop there.")]).toEqual([surface, true]);
     }
@@ -278,7 +284,7 @@ describe("Inbox guidance parity across harnesses", () => {
     // The skill has no body field: it carries the rule's sentence on looks (the rule's second) and the delegation line.
     const looks = INBOX_PICTURES_RULE.slice(INBOX_PICTURES_RULE.indexOf("When the person picks between looks"), INBOX_PICTURES_RULE.indexOf(" Above the question"));
     expect(looks).toStartWith("When the person picks between looks");
-    expect(SURFACES["plannotator skill"]).toContain(`${looks} ${INBOX_DELEGATED_OPTIONS_RULE}`);
+    expect(SURFACES["asis skill"]).toContain(`${looks} ${INBOX_DELEGATED_OPTIONS_RULE}`);
     for (const [surface, text] of Object.entries(SURFACES)) {
       expect([surface, /screenshot or image usually reads fastest|short summary, files in `attachments`|put the files to read in `attachments`/.test(text)]).toEqual([surface, false]);
     }
@@ -295,16 +301,17 @@ describe("Inbox guidance parity across harnesses", () => {
       "tool: the Claude Code mod": modBody,
       "MCP send_message (Codex, Gemini, Cursor, MCP clients)": mcpBody,
       "plannotator inbox --help": SURFACES["plannotator inbox --help"]!,
-      "plannotator skill": SURFACES["plannotator skill"]!,
+      "asis skill": SURFACES["asis skill"]!,
     };
     for (const [surface, text] of Object.entries(surfaces)) {
-      expect([surface, text.includes(INBOX_CHANGE_RULE)]).toEqual([surface, true]);
+      const expectedRule = surface === "asis skill" ? INBOX_CHANGE_RULE.replaceAll("plannotator inbox", "asis inbox") : INBOX_CHANGE_RULE;
+      expect([surface, text.includes(expectedRule)]).toEqual([surface, true]);
     }
     // Right after the pictures rule on every body.
     for (const body of [toolBody, modBody, mcpBody]) expect(body).toContain(`${INBOX_PICTURES_RULE}\n${INBOX_CHANGE_RULE}`);
   });
 
   test("the skill's description carries the subagent rule", () => {
-    expect(SURFACES["plannotator skill"]).toContain(`(${INBOX_SUBAGENT_RULE.charAt(0).toLowerCase()}${INBOX_SUBAGENT_RULE.slice(1, -1)})`);
+    expect(SURFACES["asis skill"]).toContain(`(${INBOX_SUBAGENT_RULE.charAt(0).toLowerCase()}${INBOX_SUBAGENT_RULE.slice(1, -1)})`);
   });
 });

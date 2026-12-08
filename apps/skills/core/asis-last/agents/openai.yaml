@@ -1,0 +1,5 @@
+interface:
+  display_name: "Asis Last"
+  short_description: "Annotate the latest assistant message in Asis."
+policy:
+  allow_implicit_invocation: false

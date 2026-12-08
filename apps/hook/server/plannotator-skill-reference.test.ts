@@ -1,6 +1,6 @@
 /**
  * Freshness guard for the plannotator knowledge skill
- * (apps/skills/core/plannotator/SKILL.md).
+ * (apps/skills/core/asis/SKILL.md).
  *
  * The failure this catches: the skill is a prose copy of the CLI surface, and
  * prose copies drift. What each assertion actually covers differs, so do not
@@ -19,7 +19,7 @@
  *     Making that bidirectional needs per-subcommand flag scoping (a global
  *     "every flag must be documented" set would demand the skill list every
  *     flag of every subcommand) and is deliberately left as follow-up.
- *   - Origins: BIDIRECTIONAL on values. The PLANNOTATOR_ORIGIN row must name
+ *   - Origins: BIDIRECTIONAL on values. The ASIS_ORIGIN row must name
  *     every AGENT_CONFIG key and no key the config does not have, so adding
  *     an origin (like oh-my-pi, #1373) cannot silently leave the row stale.
  *
@@ -49,7 +49,7 @@ const SKILL_MD_PATH = join(
   "..",
   "skills",
   "core",
-  "plannotator",
+  "asis",
   "SKILL.md",
 );
 
@@ -59,7 +59,7 @@ const ANNOTATE_SKILL_MD_PATH = join(
   "..",
   "skills",
   "core",
-  "plannotator-annotate",
+  "asis-annotate",
   "SKILL.md",
 );
 
@@ -158,9 +158,9 @@ for (const m of skillDoc.matchAll(/(?<![\w-])--[a-z][a-z0-9-]*/g)) {
 
 describe("plannotator knowledge skill freshness", () => {
   test("file approval guidance enables the annotate gate", () => {
-    expect(skillDoc).toContain("plannotator annotate <file> --gate --json");
+    expect(skillDoc).toContain("asis annotate <file> --gate --json");
     expect(annotateSkillDoc).toContain(
-      "plannotator annotate <path-or-url> --gate --json",
+      "asis annotate <path-or-url> --gate --json",
     );
     expect(annotateSkillDoc).toContain(
       "`--json` only changes the output format and does not enable approval by itself",
@@ -184,7 +184,7 @@ describe("plannotator knowledge skill freshness", () => {
     for (const sub of documentedSubcommands) {
       expect(
         cliSubcommands.has(sub),
-        `SKILL.md documents \`plannotator ${sub}\` but the CLI has no such subcommand — update apps/skills/core/plannotator/SKILL.md`,
+        `SKILL.md documents \`plannotator ${sub}\` but the CLI has no such subcommand — update apps/skills/core/asis/SKILL.md`,
       ).toBe(true);
     }
   });
@@ -193,21 +193,21 @@ describe("plannotator knowledge skill freshness", () => {
     for (const flag of documentedFlags) {
       expect(
         cliFlags.has(flag),
-        `SKILL.md mentions ${flag} but no CLI usage text or parser accepts it — update apps/skills/core/plannotator/SKILL.md`,
+        `SKILL.md mentions ${flag} but no CLI usage text or parser accepts it — update apps/skills/core/asis/SKILL.md`,
       ).toBe(true);
     }
   });
 
-  test("the PLANNOTATOR_ORIGIN row names exactly the origins AGENT_CONFIG defines", () => {
+  test("the ASIS_ORIGIN row names exactly the origins AGENT_CONFIG defines", () => {
     // #1373 added oh-my-pi and left this row stale. AGENT_CONFIG is the one
     // list of valid origins, so bind the row to it in both directions: a new
     // origin must be added here, and the row may not invent one.
     const row = skillDoc
       .split("\n")
-      .find((line) => line.includes("`PLANNOTATOR_ORIGIN`"));
+      .find((line) => line.includes("`ASIS_ORIGIN`"));
     expect(
       row,
-      "SKILL.md no longer has a `PLANNOTATOR_ORIGIN` row — this guard cannot pass vacuously",
+      "SKILL.md no longer has a `ASIS_ORIGIN` row — this guard cannot pass vacuously",
     ).toBeDefined();
 
     const documentedOrigins = new Set(
@@ -216,13 +216,13 @@ describe("plannotator knowledge skill freshness", () => {
     for (const origin of Object.keys(AGENT_CONFIG)) {
       expect(
         documentedOrigins.has(origin),
-        `AGENT_CONFIG defines the origin \`${origin}\` but the PLANNOTATOR_ORIGIN row in apps/skills/core/plannotator/SKILL.md does not list it`,
+        `AGENT_CONFIG defines the origin \`${origin}\` but the ASIS_ORIGIN row in apps/skills/core/asis/SKILL.md does not list it`,
       ).toBe(true);
     }
     for (const origin of documentedOrigins) {
       expect(
         origin in AGENT_CONFIG,
-        `The PLANNOTATOR_ORIGIN row in apps/skills/core/plannotator/SKILL.md lists \`${origin}\`, which is not an AGENT_CONFIG origin`,
+        `The ASIS_ORIGIN row in apps/skills/core/asis/SKILL.md lists \`${origin}\`, which is not an AGENT_CONFIG origin`,
       ).toBe(true);
     }
   });
@@ -249,7 +249,7 @@ describe("plannotator knowledge skill freshness", () => {
     for (const sub of userFacing) {
       expect(
         documentedSubcommands.has(sub),
-        `CLI subcommand \`asis ${sub}\` is not documented in apps/skills/core/plannotator/SKILL.md — add it (a fenced \`plannotator ${sub}\` usage line)`,
+        `CLI subcommand \`asis ${sub}\` is not documented in apps/skills/core/asis/SKILL.md — add it (a fenced \`plannotator ${sub}\` usage line)`,
       ).toBe(true);
     }
   });
@@ -265,8 +265,12 @@ describe("plannotator knowledge skill freshness", () => {
     if (!(sub in SUBCOMMAND_HELP)) {
       leaks.push(`HIDDEN_SUBCOMMANDS names \`${sub}\`, which has no SUBCOMMAND_HELP entry — remove it from the set`);
     }
-    if (documentedSubcommands.has(sub) || skillDoc.toLowerCase().includes(`plannotator ${sub}`)) {
-      leaks.push(`\`${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but apps/skills/core/plannotator/SKILL.md documents it`);
+    if (
+      documentedSubcommands.has(sub) ||
+      skillDoc.toLowerCase().includes(`asis ${sub}`) ||
+      skillDoc.toLowerCase().includes(`plannotator ${sub}`)
+    ) {
+      leaks.push(`\`${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but apps/skills/core/asis/SKILL.md documents it`);
     }
     if (formatTopLevelHelp().includes(`asis ${sub}`) || formatTopLevelHelp().includes(`plannotator ${sub}`)) {
       leaks.push(`\`${sub}\` is unreleased (HIDDEN_SUBCOMMANDS in cli.ts) but \`asis --help\` lists it`);
@@ -344,7 +348,7 @@ describe("plannotator skill: question authoring section", () => {
     const section = skillSection(skillDoc);
     expect(
       section,
-      `apps/skills/core/plannotator/SKILL.md has no "${heading}" section — paste QUESTION_AUTHORING_GUIDE from packages/core/question-block.ts`,
+      `apps/skills/core/asis/SKILL.md has no "${heading}" section — paste QUESTION_AUTHORING_GUIDE from packages/core/question-block.ts`,
     ).not.toBeNull();
     expect(section!.trim()).toBe(QUESTION_AUTHORING_GUIDE.trim());
   });
@@ -359,7 +363,7 @@ describe("plannotator skill: question authoring section", () => {
 });
 
 /**
- * The "## plannotator shape" section and the description's Shape phrase are the
+ * The "## asis shape" section and the description's Shape phrase are the
  * owner's approved words (approval "shape-skill"), kept in
  * packages/core/shape-skill.ts and written into SKILL.md by `bun run gen:skills`
  * (scripts/gen-skill-sections.ts). What regresses: someone edits the copy in
@@ -370,7 +374,7 @@ describe("plannotator skill: Shape section", () => {
   const shapeReleased = !HIDDEN_SUBCOMMANDS.has("shape");
   const heading = SHAPE_SKILL_SECTION.split("\n", 1)[0]!;
   const descriptionOf = (doc: string) => doc.split("\n").find((line) => line.startsWith("description: ")) ?? "";
-  const phraseIn = (doc: string) => descriptionOf(doc).includes(`Guided Reviews, ${SHAPE_SKILL_DESCRIPTION_PHRASE} and the Plannotator Inbox`);
+  const phraseIn = (doc: string) => descriptionOf(doc).includes(`Guided Reviews, ${SHAPE_SKILL_DESCRIPTION_PHRASE} and the Asis Inbox`);
   const sectionText = (doc: string) => {
     const at = skillSectionOf(doc, heading);
     return at ? doc.slice(at.start, at.end) : null;
@@ -379,7 +383,7 @@ describe("plannotator skill: Shape section", () => {
   test("SKILL.md is exactly what `bun run gen:skills` writes", () => {
     expect(
       renderSkillSections(skillDoc, { shapeReleased }) === skillDoc,
-      "apps/skills/core/plannotator/SKILL.md is out of date with packages/core/shape-skill.ts — run `bun run gen:skills`",
+      "apps/skills/core/asis/SKILL.md is out of date with packages/core/shape-skill.ts — run `bun run gen:skills`",
     ).toBe(true);
   });
 
@@ -407,7 +411,7 @@ describe("plannotator skill: Shape section", () => {
     // Hiding it again takes both out and gives back the skill without them.
     const hidden = renderSkillSections(released, { shapeReleased: false });
     expect(hidden).not.toContain(SHAPE_SKILL_DESCRIPTION_PHRASE);
-    expect(hidden.toLowerCase()).not.toContain("plannotator shape");
+    expect(hidden.toLowerCase()).not.toContain("asis shape");
   });
 
   test("an old copy with other words (a source change since the last run) is replaced, not kept beside the new one", () => {
@@ -415,7 +419,7 @@ describe("plannotator skill: Shape section", () => {
     const stale = released
       // Two old copies one after another (two runs that each failed to take the last one out).
       .replace(SHAPE_SKILL_DESCRIPTION_PHRASE, "Shape boards (an older wording), Shape boards (an even older one),")
-      .replace(SHAPE_SKILL_SECTION, "## plannotator shape\n\nAn older section.\n\n```bash\nplannotator shape --help\n```\n");
+      .replace(SHAPE_SKILL_SECTION, "## asis shape\n\nAn older section.\n\n```bash\nplannotator shape --help\n```\n");
     expect(stale).not.toBe(released);
     expect(renderSkillSections(stale, { shapeReleased: true })).toBe(released);
     expect(renderSkillSections(stale, { shapeReleased: false })).toBe(renderSkillSections(skillDoc, { shapeReleased: false }));
@@ -429,7 +433,7 @@ describe("plannotator skill: Shape section", () => {
 test("no shipped skill teaches thread steps, which are off by default", () => {
   const root = join(import.meta.dir, "../../skills");
   const skills = [...new Bun.Glob("**/SKILL.md").scanSync({ cwd: root })];
-  expect(skills).toContain(join("core", "plannotator", "SKILL.md"));
+  expect(skills).toContain(join("core", "asis", "SKILL.md"));
   const feature = /`steps`|inbox steps|thread steps|steps action|steps_off|steps field|\bsteps\s*:\s*\[/i;
   for (const skill of skills) {
     const text = readFileSync(join(root, skill), "utf-8");

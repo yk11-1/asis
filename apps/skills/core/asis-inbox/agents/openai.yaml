@@ -1,0 +1,5 @@
+interface:
+  display_name: "Asis Inbox"
+  short_description: "Open the Asis Inbox, show its address, and use it."
+policy:
+  allow_implicit_invocation: false

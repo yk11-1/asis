@@ -31,6 +31,7 @@ import {
   findCliLeaksInText,
   generateAsisSkills,
   inspectSkillProvenance,
+  rewriteProseAndCommands,
   validateAsisSkillDir,
   type AsisSkillProvenance,
 } from "./asis-skills";
@@ -299,7 +300,7 @@ describe("provenance, permissions, and leak-free validation", () => {
     const stagedScript = join(
       stagedSkills,
       "extra",
-      "plannotator-compound",
+      "asis-compound",
       "scripts",
       "extract_exit_plan_mode_outcomes.py",
     );
@@ -326,7 +327,10 @@ describe("provenance, permissions, and leak-free validation", () => {
     const out = makeTempDir("asis-provenance-");
     generateAsisSkills({ repoRoot: REPO_ROOT, outDir: out });
 
-    const upstreamVisual = join(REPO_ROOT, "apps", "skills", "extra", "plannotator-visual-explainer");
+    const upstreamVisual = join(makeTempDir("upstream-fixture-"), "plannotator-visual-explainer");
+    cpSync(join(REPO_ROOT, "apps", "skills", "extra", "asis-visual-explainer"), upstreamVisual, { recursive: true });
+    const upstreamSkill = join(upstreamVisual, "SKILL.md");
+    writeFileSync(upstreamSkill, readFileSync(upstreamSkill, "utf8").replace("name: asis-visual-explainer", "name: plannotator-visual-explainer"));
     const asisVisual = join(out, "extra", "asis-visual-explainer");
 
     // Auxiliary reference file `diagram-shell.md` has identical content in a neutral file,
@@ -345,7 +349,7 @@ describe("provenance, permissions, and leak-free validation", () => {
 
     // Identical bytes of report-template.html across upstream & asis-compound
     const upstreamTemplate = readFileSync(
-      join(REPO_ROOT, "apps", "skills", "extra", "plannotator-compound", "assets", "report-template.html"),
+      join(REPO_ROOT, "apps", "skills", "extra", "asis-compound", "assets", "report-template.html"),
     );
     const asisTemplate = readFileSync(
       join(out, "extra", "asis-compound", "assets", "report-template.html"),
@@ -353,8 +357,8 @@ describe("provenance, permissions, and leak-free validation", () => {
     expect(sha256(upstreamTemplate)).toBe(sha256(asisTemplate));
     expect(inspectSkillProvenance(join(out, "extra", "asis-compound")).origin).toBe("asis-fork");
     expect(
-      inspectSkillProvenance(join(REPO_ROOT, "apps", "skills", "extra", "plannotator-compound")).origin,
-    ).toBe("plannotator-upstream");
+      inspectSkillProvenance(join(REPO_ROOT, "apps", "skills", "extra", "asis-compound")).origin,
+    ).toBe("unknown");
 
     // Tampering with a file inside the generated skill is detected via provenance hash check
     const provPath = join(asisVisual, ASIS_PROVENANCE_FILENAME);
@@ -899,6 +903,12 @@ body { background: var(--background); color: var(--foreground); font-family: sys
     );
     expect(compoundMd).toContain("asis data-dir");
     expect(fallbackMd).toContain("asis data-dir");
+    const generatedReportTemplate = readFileSync(
+      join(compoundDir, "assets", "report-template.html"),
+      "utf8",
+    );
+    expect(generatedReportTemplate).toContain("Asis archive");
+    expect(generatedReportTemplate).not.toMatch(/plannotator|backnotprop/i);
 
     const { binEnv, dataDir } = setupRealAsisShimOnPath(sandbox);
 
@@ -1142,4 +1152,92 @@ body { background: var(--background); color: var(--foreground); font-family: sys
     expect(savedReport).toContain(`${coveragePct}%`);
     expect(hasHostThemeOptIn(savedReport)).toBe(true);
   }, 30_000);
+
+  test("custom binaryCommand rewrites native asis executable mentions and rejects unrewritten asis leaks", () => {
+    const out = makeTempDir("asis-skills-custom-bin-");
+    const generated = generateAsisSkills({
+      repoRoot: REPO_ROOT,
+      outDir: out,
+      binaryCommand: "asis-local",
+    });
+    expect(generated.length).toBe(12);
+
+    for (const item of generated) {
+      const check = validateAsisSkillDir(item.destDir, {
+        expectedBinaryCommand: "asis-local",
+      });
+      expect(check.valid, `${item.entry.scope}/${item.entry.asisName}: ${check.errors.join("; ")}`).toBe(true);
+    }
+
+    const coreSkillMd = readFileSync(join(out, "core", "asis", "SKILL.md"), "utf8");
+    expect(coreSkillMd).toContain("`asis-local` CLI");
+    expect(coreSkillMd).toContain("`asis-local` binary");
+    expect(coreSkillMd).toContain("bare `asis-local`");
+    expect(coreSkillMd).toContain("ASIS_SHARE");
+    expect(coreSkillMd).not.toContain("ASIS_LOCAL_SHARE");
+    expect(coreSkillMd).not.toContain("`asis` CLI");
+    expect(coreSkillMd).not.toContain("`asis` binary");
+    expect(coreSkillMd).not.toContain("bare `asis`");
+
+    const goalYaml = readFileSync(join(out, "extra", "asis-setup-goal", "agents", "openai.yaml"), "utf8");
+    expect(goalYaml).toContain("$asis-setup-goal");
+    expect(goalYaml).not.toContain("$asis-local-setup-goal");
+
+    // Custom binary names ending in `asis` (e.g. `dev.asis`, `dev+asis`) must not double-rewrite or trip leak detection
+    for (const customBin of ["dev.asis", "dev+asis"]) {
+      const customOut = makeTempDir(`asis-skills-custom-${customBin.replace(/[^a-z0-9]/gi, "_")}-`);
+      const customGenerated = generateAsisSkills({
+        repoRoot: REPO_ROOT,
+        outDir: customOut,
+        binaryCommand: customBin,
+      });
+      expect(customGenerated.length).toBe(12);
+      for (const item of customGenerated) {
+        const check = validateAsisSkillDir(item.destDir, {
+          expectedBinaryCommand: customBin,
+        });
+        expect(check.valid, `${customBin} ${item.entry.scope}/${item.entry.asisName}: ${check.errors.join("; ")}`).toBe(true);
+      }
+      const claudeReviewMd = readFileSync(join(customOut, "claude", "asis-review", "SKILL.md"), "utf8");
+      expect(claudeReviewMd).toContain(`!\`${customBin} review $ARGUMENTS\``);
+      expect(claudeReviewMd).not.toContain(`${customBin.slice(0, -4)}${customBin}`);
+    }
+
+    // Injecting an unrewritten `asis` command, `--version`, or `<command>` template must be flagged by validateAsisSkillDir
+    expect(findCliLeaksInText("Run `asis review`.", "review").length).toBe(1);
+    expect(findCliLeaksInText("Run `asis --version`.", "dev+asis").length).toBe(1);
+    expect(rewriteProseAndCommands("Run `asis --version`.", "dev+asis")).toBe("Run `dev+asis --version`.");
+
+    const annotatePath = join(out, "core", "asis-annotate", "SKILL.md");
+    const leaked = `${readFileSync(annotatePath, "utf8")}\nRun \`asis <command>\`.\n`;
+    writeFileSync(annotatePath, leaked, "utf8");
+    const leakedCheck = validateAsisSkillDir(join(out, "core", "asis-annotate"), {
+      expectedBinaryCommand: "asis-local",
+    });
+    expect(leakedCheck.valid).toBe(false);
+    expect(leakedCheck.errors.some((e) => e.includes("Upstream CLI command leak in SKILL.md"))).toBe(true);
+  });
+
+  test("supports legacy pre-rename apps/skills/plannotator* source checkouts via repoRoot", () => {
+    const legacyRepo = makeTempDir("asis-legacy-skills-source-");
+    for (const entry of ASIS_SKILL_ENTRIES) {
+      cpSync(
+        join(REPO_ROOT, entry.sourceRelativeDir),
+        join(legacyRepo, "apps", "skills", entry.scope, entry.upstreamName),
+        { recursive: true },
+      );
+    }
+
+    const out = makeTempDir("asis-skills-from-legacy-");
+    const generated = generateAsisSkills({
+      repoRoot: legacyRepo,
+      outDir: out,
+    });
+    expect(generated.length).toBe(12);
+    for (const item of generated) {
+      expect(item.provenance.sourceRelativePath).toBe(`apps/skills/${item.entry.scope}/${item.entry.upstreamName}`);
+      const check = validateAsisSkillDir(item.destDir);
+      expect(check.valid, `${item.entry.scope}/${item.entry.asisName}: ${check.errors.join("; ")}`).toBe(true);
+    }
+  });
 });

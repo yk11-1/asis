@@ -41,29 +41,24 @@ function shippedFiles(): string[] {
 /** Text that describes the default data dir, or warns against writing it. `source` is a repo path or `cli:<subcommand>`. */
 const ALLOWED: Array<{ source: string; contains: string; why: string }> = [
   {
-    source: "apps/skills/core/plannotator/SKILL.md",
+    source: "apps/skills/core/asis/SKILL.md",
     contains: "Never write a path such as `~/.plannotator/...` from memory",
     why: "warns against the hardcoded path",
   },
   {
-    source: "apps/skills/core/plannotator/SKILL.md",
+    source: "apps/skills/core/asis/SKILL.md",
     contains: "Unset, the default is `~/.plannotator` or `$XDG_DATA_HOME/plannotator`",
-    why: "describes the default and points at plannotator data-dir",
+    why: "describes the default and points at asis data-dir",
   },
   {
     source: "cli:data-dir",
-    contains: "else ~/.plannotator when it exists,",
+    contains: "or ~/.plannotator when it exists (migrated or legacy), or $XDG_DATA_HOME/asis",
     why: "the data-dir command's own description of the rule",
   },
   {
     source: "cli:data-dir",
     contains: "~/.plannotator.",
     why: "the data-dir command's own description of the rule",
-  },
-  {
-    source: "cli:data-dir",
-    contains: "Agents: use this path instead of writing ~/.plannotator.",
-    why: "warns against the hardcoded path",
   },
 ];
 
@@ -91,8 +86,8 @@ describe("shipped agent instructions never hardcode the data directory", () => {
     // The compound skill is the one that broke installs; if the walk stops
     // reaching it, every other assertion here passes vacuously.
     const files = shippedFiles();
-    expect(files).toContain("apps/skills/extra/plannotator-compound/SKILL.md");
-    expect(files).toContain("apps/skills/core/plannotator/SKILL.md");
+    expect(files).toContain("apps/skills/extra/asis-compound/SKILL.md");
+    expect(files).toContain("apps/skills/core/asis/SKILL.md");
   });
 
   test("every mention is an allowlisted description of the default", () => {

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Asis Review"
+  short_description: "Open Asis code review for local changes or a PR."
+policy:
+  allow_implicit_invocation: false
